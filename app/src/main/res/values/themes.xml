@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.NexTV" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowBackground">@color/nextv_background</item>
+        <item name="android:colorBackground">@color/nextv_background</item>
+        <item name="android:statusBarColor">@color/nextv_background</item>
+        <item name="android:navigationBarColor">@color/nextv_background</item>
+    </style>
+</resources>

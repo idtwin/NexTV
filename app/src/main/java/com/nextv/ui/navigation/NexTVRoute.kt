@@ -1,0 +1,94 @@
+package com.nextv.ui.navigation
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarViewWeek
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.ui.graphics.vector.ImageVector
+import kotlinx.serialization.Serializable
+
+/**
+ * Typed navigation destinations for the 8 top-level NexTV rail routes.
+ */
+@Serializable
+sealed interface NexTVRoute {
+    @Serializable
+    data object Home : NexTVRoute
+
+    @Serializable
+    data object LiveTv : NexTVRoute
+
+    @Serializable
+    data object Epg : NexTVRoute
+
+    @Serializable
+    data object VodMovies : NexTVRoute
+
+    @Serializable
+    data object VodSeries : NexTVRoute
+
+    @Serializable
+    data object SearchTorrents : NexTVRoute
+
+    @Serializable
+    data object Favorites : NexTVRoute
+
+    @Serializable
+    data object Settings : NexTVRoute
+}
+
+data class NexTVNavItem(
+    val route: NexTVRoute,
+    val label: String,
+    val icon: ImageVector,
+    val accentIsLiveRed: Boolean = false,
+)
+
+val NexTVNavItems: List<NexTVNavItem> = listOf(
+    NexTVNavItem(
+        route = NexTVRoute.Home,
+        label = "Home",
+        icon = Icons.Rounded.Home,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.LiveTv,
+        label = "Live TV (IPTV)",
+        icon = Icons.Rounded.LiveTv,
+        accentIsLiveRed = true,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.Epg,
+        label = "TV Guide (EPG)",
+        icon = Icons.Rounded.CalendarViewWeek,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.VodMovies,
+        label = "On-Demand Movies (Debrid)",
+        icon = Icons.Rounded.Movie,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.VodSeries,
+        label = "TV Series",
+        icon = Icons.Rounded.Tv,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.SearchTorrents,
+        label = "Debrid Search & Torrents",
+        icon = Icons.Rounded.Search,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.Favorites,
+        label = "Favorites",
+        icon = Icons.Rounded.Favorite,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.Settings,
+        label = "Settings",
+        icon = Icons.Rounded.Settings,
+    ),
+)

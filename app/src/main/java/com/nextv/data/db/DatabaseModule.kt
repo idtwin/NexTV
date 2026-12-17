@@ -1,0 +1,47 @@
+package com.nextv.data.db
+
+import android.content.Context
+import androidx.room.Room
+import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.dao.CategoryDao
+import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.dao.WatchProgressDao
+import dagger.Module
+import dagger.Provides
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+object DatabaseModule {
+    @Provides
+    @Singleton
+    fun provideNexTVDatabase(
+        @ApplicationContext context: Context,
+    ): NexTVDatabase =
+        Room
+            .databaseBuilder(context, NexTVDatabase::class.java, "nextv.db")
+            .build()
+
+    @Provides
+    fun provideIptvSourceDao(db: NexTVDatabase): IptvSourceDao = db.iptvSourceDao()
+
+    @Provides
+    fun provideCategoryDao(db: NexTVDatabase): CategoryDao = db.categoryDao()
+
+    @Provides
+    fun provideChannelDao(db: NexTVDatabase): ChannelDao = db.channelDao()
+
+    @Provides
+    fun provideEpgProgramDao(db: NexTVDatabase): EpgProgramDao = db.epgProgramDao()
+
+    @Provides
+    fun provideWatchProgressDao(db: NexTVDatabase): WatchProgressDao = db.watchProgressDao()
+
+    @Provides
+    fun provideAddonDao(db: NexTVDatabase): AddonDao = db.addonDao()
+}
