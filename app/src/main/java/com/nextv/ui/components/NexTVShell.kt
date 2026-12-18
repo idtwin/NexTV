@@ -23,6 +23,8 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nextv.core.model.SystemStatus
+import com.nextv.player.PlaybackPreviewDialog
+import com.nextv.player.PlaybackRequest
 import com.nextv.ui.navigation.NexTVNavHost
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
@@ -49,6 +51,7 @@ fun NexTVShell(
 
     var isContentFocused by remember { mutableStateOf(false) }
     var focusContentTrigger by remember { mutableIntStateOf(0) }
+    var activePlaybackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
 
     val navigateToRoute: (NexTVRoute) -> Unit = remember(navController) {
         { targetRoute ->
@@ -115,11 +118,21 @@ fun NexTVShell(
                         navigateToRoute(target)
                         focusContentTrigger++
                     },
+                    onLaunchPlayback = { request ->
+                        activePlaybackRequest = request
+                    },
                 )
-                BackHandler(enabled = isContentFocused) {
+                BackHandler(enabled = isContentFocused && activePlaybackRequest == null) {
                     runCatching { activeRailFocusRequester.requestFocus() }
                 }
             }
         }
+    }
+
+    activePlaybackRequest?.let { request ->
+        PlaybackPreviewDialog(
+            request = request,
+            onDismiss = { activePlaybackRequest = null },
+        )
     }
 }

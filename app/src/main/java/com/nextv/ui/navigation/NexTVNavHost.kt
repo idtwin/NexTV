@@ -14,6 +14,7 @@ import com.nextv.feature.search.SearchTorrentsScreen
 import com.nextv.feature.settings.SettingsScreen
 import com.nextv.feature.vod.MoviesScreen
 import com.nextv.feature.vod.SeriesScreen
+import com.nextv.player.PlaybackRequest
 
 @Composable
 fun NexTVNavHost(
@@ -21,6 +22,7 @@ fun NexTVNavHost(
     contentFocusRequester: FocusRequester,
     activeRailFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
+    onLaunchPlayback: (PlaybackRequest) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     NavHost(
@@ -33,6 +35,7 @@ fun NexTVNavHost(
                 contentFocusRequester = contentFocusRequester,
                 railFocusRequester = activeRailFocusRequester,
                 onNavigateToRoute = onNavigateToRoute,
+                onLaunchPlayback = onLaunchPlayback,
             )
         }
         composable<NexTVRoute.LiveTv> {
@@ -40,6 +43,7 @@ fun NexTVNavHost(
                 contentFocusRequester = contentFocusRequester,
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                onLaunchPlayback = onLaunchPlayback,
             )
         }
         composable<NexTVRoute.Epg> {
@@ -47,6 +51,7 @@ fun NexTVNavHost(
                 contentFocusRequester = contentFocusRequester,
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                onLaunchPlayback = onLaunchPlayback,
             )
         }
         composable<NexTVRoute.VodMovies> {

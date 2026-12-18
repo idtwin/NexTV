@@ -1,10 +1,44 @@
 package com.nextv
 
 import android.app.Application
+import coil3.ImageLoader
+import coil3.PlatformContext
+import coil3.SingletonImageLoader
+import coil3.disk.DiskCache
+import coil3.disk.directory
+import coil3.memory.MemoryCache
+import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.crossfade
 import dagger.hilt.android.HiltAndroidApp
 
 /**
- * Root application class configuring Hilt dependency injection for NexTV.
+ * Root application class configuring Hilt dependency injection and bounded Coil 3 TV caching.
  */
 @HiltAndroidApp
-class NexTVApplication : Application()
+class NexTVApplication : Application(), SingletonImageLoader.Factory {
+
+    override fun newImageLoader(context: PlatformContext): ImageLoader =
+        ImageLoader.Builder(context)
+            .components {
+                add(OkHttpNetworkFetcherFactory())
+            }
+            .memoryCache {
+                MemoryCache.Builder()
+                    .maxSizePercent(context, MAX_MEMORY_CACHE_PERCENT)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve(DISK_CACHE_DIR))
+                    .maxSizeBytes(MAX_DISK_CACHE_BYTES)
+                    .build()
+            }
+            .crossfade(true)
+            .build()
+
+    private companion object {
+        const val MAX_MEMORY_CACHE_PERCENT = 0.15
+        const val MAX_DISK_CACHE_BYTES = 100L * 1024L * 1024L
+        const val DISK_CACHE_DIR = "nextv_image_cache"
+    }
+}

@@ -1,51 +1,488 @@
 package com.nextv.feature.livetv
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.PlaylistPlay
 import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.SettingsInputAntenna
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import com.nextv.ui.components.PlaceholderScreenScaffold
-import com.nextv.ui.components.ScreenActionPanel
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.theme.NexTVAmber
+import com.nextv.ui.theme.NexTVBackground
+import com.nextv.ui.theme.NexTVBorder
+import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.theme.NexTVSurface
+import com.nextv.ui.theme.NexTVSurfaceElevated
+import com.nextv.ui.theme.NexTVTextMuted
+import com.nextv.ui.theme.NexTVTextPrimary
+import com.nextv.ui.theme.NexTVTextSecondary
 
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun LiveTvScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
+    onLaunchPlayback: (PlaybackRequest) -> Unit,
+    viewModel: LiveTvViewModel = hiltViewModel(),
 ) {
-    PlaceholderScreenScaffold(
-        title = "Live TV (IPTV)",
-        subtitle = "No IPTV sources configured yet. Import your own Xtream Codes portal or M3U playlist to browse live channels.",
-        primaryPanel = ScreenActionPanel(
-            title = "Add IPTV Source",
-            description = "Store your Xtream Codes login or M3U playlist URL locally with encrypted credentials.",
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    if (uiState.totalChannelCount == 0) {
+        LiveTvEmptyState(
+            title = "Live TV (IPTV)",
+            message = "No IPTV channels are synced yet. Configure Xtream Codes or M3U/XMLTV in Settings and run Sync Now.",
             actionLabel = "Go to Settings",
-            icon = Icons.Rounded.AddCircleOutline,
-            accentColor = NexTVLiveRed,
-            onClick = onOpenSettings,
+            contentFocusRequester = contentFocusRequester,
+            railFocusRequester = railFocusRequester,
+            onAction = onOpenSettings,
+        )
+        return
+    }
+
+    val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+    val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexTVBackground)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = "Live TV Channels",
+                style = MaterialTheme.typography.headlineMedium,
+                color = NexTVTextPrimary,
+            )
+            Text(
+                text = "${uiState.channels.size} showing • ${uiState.totalChannelCount} total",
+                style = MaterialTheme.typography.labelMedium,
+                color = NexTVTextSecondary,
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .width(204.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
+            ) {
+                itemsIndexed(
+                    items = uiState.categories,
+                    key = { _, category -> category.id },
+                ) { index, category ->
+                    val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
+                    val isSelected = category.id == uiState.selectedCategoryId
+                    val isLast = index == uiState.categories.lastIndex
+
+                    CategoryFilterCard(
+                        category = category,
+                        isSelected = isSelected,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .focusRequester(requester)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.focusRequester(contentFocusRequester)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .focusProperties {
+                                left = railFocusRequester
+                                if (isLast) {
+                                    down = FocusRequester.Cancel
+                                }
+                            }
+                            .onFocusChanged { focusState ->
+                                if (focusState.isFocused && !isSelected) {
+                                    viewModel.selectCategory(category.id)
+                                }
+                            },
+                        onClick = { viewModel.selectCategory(category.id) },
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NexTVSurface)
+                    .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
+                    .padding(14.dp),
+            ) {
+                if (uiState.channels.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = if (uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID) {
+                                "No favorite channels yet"
+                            } else {
+                                "No channels in this category"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NexTVTextPrimary,
+                        )
+                        Text(
+                            text = "Select the star icon on any channel row to pin it to Favorites.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NexTVTextSecondary,
+                        )
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = uiState.channels,
+                            key = { _, row -> row.channel.id },
+                        ) { _, row ->
+                            ChannelBrowserRow(
+                                row = row,
+                                categoryFocusRequester = activeCategoryRequester,
+                                onPlay = { onLaunchPlayback(row.playbackRequest) },
+                                onToggleFavorite = {
+                                    viewModel.toggleFavorite(
+                                        channelId = row.channel.id,
+                                        isCurrentlyFavorite = row.channel.isFavorite,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun CategoryFilterCard(
+    category: LiveTvCategoryItem,
+    isSelected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (isSelected) NexTVSurface else Color.Transparent,
+            contentColor = if (isSelected) NexTVTextPrimary else NexTVTextSecondary,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
         ),
-        secondaryPanels = listOf(
-            ScreenActionPanel(
-                title = "Xtream Codes API",
-                description = "Supports live categories, channel logos, and automatic XMLTV matching.",
-                actionLabel = "Ready in Phase 2",
-                icon = Icons.Rounded.SettingsInputAntenna,
-                accentColor = NexTVAmber,
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, if (isSelected) NexTVBorder else Color.Transparent),
+                shape = shape,
             ),
-            ScreenActionPanel(
-                title = "Streaming M3U Parser",
-                description = "Low-memory Dispatchers.IO parser built for large channel lineups.",
-                actionLabel = "Ready in Phase 2",
-                icon = Icons.AutoMirrored.Rounded.PlaylistPlay,
-                accentColor = NexTVAmber,
-            ),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
-        contentFocusRequester = contentFocusRequester,
-        railFocusRequester = railFocusRequester,
-        statusSummary = "0 channels indexed in Room. Bring your own IPTV source in Settings.",
-    )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = category.name,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Text(
+                text = category.channelCount.toString(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isSelected) NexTVAmber else NexTVTextMuted,
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ChannelBrowserRow(
+    row: LiveTvChannelRowUi,
+    categoryFocusRequester: FocusRequester,
+    onPlay: () -> Unit,
+    onToggleFavorite: () -> Unit,
+) {
+    val rowShape = RoundedCornerShape(10.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Surface(
+            onClick = onPlay,
+            modifier = Modifier
+                .weight(1f)
+                .height(68.dp)
+                .focusProperties { left = categoryFocusRequester },
+            shape = ClickableSurfaceDefaults.shape(shape = rowShape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = NexTVBackground,
+                contentColor = NexTVTextPrimary,
+                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContentColor = NexTVTextPrimary,
+            ),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = rowShape),
+                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = rowShape),
+            ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "%03d".format(row.displayNumber),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NexTVAmber,
+                    modifier = Modifier.width(36.dp),
+                )
+
+                NexTVAsyncImage(
+                    url = row.channel.logoUrl,
+                    contentDescription = row.channel.name,
+                    fallbackIcon = Icons.Rounded.LiveTv,
+                    fallbackLabel = row.channel.name,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp)),
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = row.channel.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NexTVTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!row.currentProgramTimeRange.isNullOrBlank()) {
+                            Text(
+                                text = row.currentProgramTimeRange,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NexTVTextSecondary,
+                                modifier = Modifier.padding(start = 8.dp),
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = row.currentProgramTitle,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (row.hasGuideData) NexTVTextSecondary else NexTVTextMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .clip(RoundedCornerShape(2.dp))
+                            .background(NexTVBorder),
+                    ) {
+                        if (row.hasGuideData && row.progressFraction > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(row.progressFraction.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(NexTVLiveRed),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val favShape = RoundedCornerShape(10.dp)
+        Surface(
+            onClick = onToggleFavorite,
+            modifier = Modifier.size(width = 52.dp, height = 68.dp),
+            shape = ClickableSurfaceDefaults.shape(shape = favShape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = NexTVBackground,
+                contentColor = if (row.channel.isFavorite) NexTVAmber else NexTVTextSecondary,
+                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContentColor = NexTVAmber,
+            ),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = favShape),
+                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = favShape),
+            ),
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = if (row.channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                    contentDescription = if (row.channel.isFavorite) "Remove favorite" else "Add favorite",
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun LiveTvEmptyState(
+    title: String,
+    message: String,
+    actionLabel: String,
+    contentFocusRequester: FocusRequester,
+    railFocusRequester: FocusRequester,
+    onAction: () -> Unit,
+) {
+    val cardShape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexTVBackground)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            onClick = onAction,
+            modifier = Modifier
+                .width(560.dp)
+                .focusRequester(contentFocusRequester)
+                .focusProperties { left = railFocusRequester },
+            shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = NexTVSurface,
+                contentColor = NexTVTextPrimary,
+                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContentColor = NexTVTextPrimary,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = cardShape),
+                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AddCircleOutline,
+                        contentDescription = null,
+                        tint = NexTVLiveRed,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = NexTVTextPrimary,
+                    )
+                }
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = NexTVTextSecondary,
+                )
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NexTVLiveRed,
+                )
+            }
+        }
+    }
 }

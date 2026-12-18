@@ -16,6 +16,9 @@ interface CategoryDao {
     @Upsert
     suspend fun upsertAll(categories: List<CategoryEntity>): List<Long>
 
+    @Query("SELECT * FROM categories ORDER BY sortOrder ASC, name ASC")
+    fun getAll(): Flow<List<CategoryEntity>>
+
     @Query("SELECT * FROM categories WHERE sourceId = :sourceId ORDER BY sortOrder ASC, name ASC")
     fun getBySource(sourceId: Long): Flow<List<CategoryEntity>>
 

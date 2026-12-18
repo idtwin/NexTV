@@ -1,51 +1,750 @@
 package com.nextv.feature.epg
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
-import com.nextv.ui.components.PlaceholderScreenScaffold
-import com.nextv.ui.components.ScreenActionPanel
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.theme.NexTVAmber
+import com.nextv.ui.theme.NexTVBackground
+import com.nextv.ui.theme.NexTVBorder
+import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.theme.NexTVSurface
+import com.nextv.ui.theme.NexTVSurfaceElevated
+import com.nextv.ui.theme.NexTVTextMuted
+import com.nextv.ui.theme.NexTVTextPrimary
+import com.nextv.ui.theme.NexTVTextSecondary
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
+private val PinnedChannelColumnWidth = 148.dp
+private val EpgRowHeight = 58.dp
+private val TimeRulerHeight = 32.dp
+
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun EpgScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
+    onLaunchPlayback: (PlaybackRequest) -> Unit,
+    viewModel: EpgViewModel = hiltViewModel(),
 ) {
-    PlaceholderScreenScaffold(
-        title = "TV Guide (EPG)",
-        subtitle = "Program schedules appear here once an XMLTV guide feed is configured and synced.",
-        primaryPanel = ScreenActionPanel(
-            title = "Connect XMLTV Feed",
-            description = "Attach an XMLTV URL alongside your IPTV source to display live and upcoming broadcasts across the grid.",
-            actionLabel = "Configure EPG",
-            icon = Icons.Rounded.CalendarViewWeek,
-            accentColor = NexTVAmber,
-            onClick = onOpenSettings,
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    if (uiState.rows.isEmpty()) {
+        EpgEmptyState(
+            contentFocusRequester = contentFocusRequester,
+            railFocusRequester = railFocusRequester,
+            onConfigure = onOpenSettings,
+        )
+        return
+    }
+
+    val coroutineScope = rememberCoroutineScope()
+    val density = LocalDensity.current
+    val lazyListState = rememberLazyListState()
+    val cellFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val horizontalScrollPx = remember { Animatable(0f) }
+
+    var viewportWidthPx by remember { mutableIntStateOf(0) }
+    var preserveNextAnchor by remember { mutableStateOf(false) }
+    var pendingVerticalFocusKey by remember { mutableStateOf<String?>(null) }
+
+    val timeline = uiState.timeline
+    val totalTimelineWidthPx = with(density) { timeline.totalWidthDp.dp.toPx() }
+    val edgePaddingPx = with(density) { 28.dp.toPx() }
+    val slotWidthDp = (timeline.dpPerMinute * 30f).dp
+
+    val ensureCellVisible: (EpgProgramCell) -> Unit = { cell ->
+        if (viewportWidthPx > 0) {
+            val startPx = with(density) { cell.startOffsetDp.dp.toPx() }
+            val endPx = startPx + with(density) { cell.widthDp.dp.toPx() }
+            val maxScroll = maxOf(0f, totalTimelineWidthPx - viewportWidthPx.toFloat())
+            val current = horizontalScrollPx.value
+            val desired = when {
+                startPx - edgePaddingPx < current -> startPx - edgePaddingPx
+                endPx + edgePaddingPx > current + viewportWidthPx -> endPx + edgePaddingPx - viewportWidthPx
+                else -> current
+            }.coerceIn(0f, maxScroll)
+
+            if (kotlin.math.abs(desired - current) > 1f) {
+                coroutineScope.launch {
+                    horizontalScrollPx.animateTo(desired, animationSpec = tween(durationMillis = 160))
+                }
+            }
+        }
+    }
+
+    val initialEntryKey = remember(uiState.rows) {
+        val firstRow = uiState.rows.firstOrNull() ?: return@remember null
+        val bestIdx = EpgGridBuilder.findBestCellIndexForAnchor(firstRow.cells, timeline.nowMs)
+        firstRow.cells.getOrNull(bestIdx)?.cellKey
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexTVBackground)
+            .padding(horizontal = 20.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        EpgDetailHeader(
+            channel = uiState.focusedChannel,
+            cell = uiState.focusedCell,
+            nowMs = timeline.nowMs,
+            futureNotice = uiState.futureNotice,
+        )
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(TimeRulerHeight),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(PinnedChannelColumnWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NexTVSurface)
+                    .border(1.dp, NexTVBorder, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 10.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    text = "CHANNELS",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = NexTVTextSecondary,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clipToBounds()
+                    .onSizeChanged { viewportWidthPx = it.width },
+            ) {
+                Row(
+                    modifier = Modifier
+                        .wrapContentWidth(unbounded = true, align = Alignment.Start)
+                        .width(timeline.totalWidthDp.dp)
+                        .fillMaxHeight()
+                        .offset { IntOffset(-horizontalScrollPx.value.roundToInt(), 0) },
+                ) {
+                    timeline.halfHourTicks.forEach { tickMs ->
+                        val isCurrentHalfHour = tickMs == EpgGridBuilder.floorToHalfHour(timeline.nowMs)
+                        Box(
+                            modifier = Modifier
+                                .width(slotWidthDp)
+                                .fillMaxHeight()
+                                .border(
+                                    width = 0.5.dp,
+                                    color = NexTVBorder,
+                                )
+                                .background(
+                                    if (isCurrentHalfHour) NexTVAmber.copy(alpha = 0.14f) else NexTVSurface,
+                                )
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.CenterStart,
+                        ) {
+                            Text(
+                                text = EpgQueryHelper.formatClock(tickMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCurrentHalfHour) NexTVAmber else NexTVTextSecondary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            val nowPx = with(density) { timeline.nowOffsetDp.dp.toPx() }
+                            IntOffset((nowPx - horizontalScrollPx.value).roundToInt(), 0)
+                        }
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(NexTVLiveRed),
+                )
+            }
+        }
+
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            itemsIndexed(
+                items = uiState.rows,
+                key = { _, row -> row.channel.id },
+            ) { rowIndex, row ->
+                val isChannelFocused = uiState.focusedChannel?.id == row.channel.id
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(EpgRowHeight),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    EpgPinnedChannelCell(
+                        channel = row.channel,
+                        isFocused = isChannelFocused,
+                        modifier = Modifier
+                            .width(PinnedChannelColumnWidth)
+                            .fillMaxHeight(),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clipToBounds(),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .wrapContentWidth(unbounded = true, align = Alignment.Start)
+                                .width(timeline.totalWidthDp.dp)
+                                .fillMaxHeight()
+                                .offset { IntOffset(-horizontalScrollPx.value.roundToInt(), 0) },
+                        ) {
+                            row.cells.forEachIndexed { cellIndex, cell ->
+                                val cellRequester = cellFocusRequesters.getOrPut(cell.cellKey) { FocusRequester() }
+                                DisposableEffect(cell.cellKey) {
+                                    onDispose {
+                                        cellFocusRequesters.remove(cell.cellKey)
+                                    }
+                                }
+
+                                LaunchedEffect(cell.cellKey, pendingVerticalFocusKey) {
+                                    if (pendingVerticalFocusKey == cell.cellKey) {
+                                        pendingVerticalFocusKey = null
+                                        runCatching { cellRequester.requestFocus() }
+                                    }
+                                }
+
+                                EpgProgramGridCell(
+                                    cell = cell,
+                                    modifier = Modifier
+                                        .width(cell.widthDp.dp)
+                                        .fillMaxHeight()
+                                        .padding(end = 4.dp)
+                                        .focusRequester(cellRequester)
+                                        .then(
+                                            if (cell.cellKey == initialEntryKey) {
+                                                Modifier.focusRequester(contentFocusRequester)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .then(
+                                            if (cellIndex == 0) {
+                                                Modifier.focusProperties { left = railFocusRequester }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .onFocusChanged { state ->
+                                            if (state.isFocused) {
+                                                val preserve = preserveNextAnchor
+                                                preserveNextAnchor = false
+                                                viewModel.onCellFocused(
+                                                    channel = row.channel,
+                                                    cell = cell,
+                                                    preserveAnchor = preserve,
+                                                )
+                                                ensureCellVisible(cell)
+                                            }
+                                        }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type != KeyEventType.KeyDown) {
+                                                return@onPreviewKeyEvent false
+                                            }
+                                            when (keyEvent.key) {
+                                                Key.DirectionUp -> {
+                                                    if (rowIndex > 0) {
+                                                        val targetRow = uiState.rows[rowIndex - 1]
+                                                        val targetIdx = EpgGridBuilder.findBestCellIndexForAnchor(
+                                                            cells = targetRow.cells,
+                                                            anchorEpochMs = uiState.anchorEpochMs,
+                                                        )
+                                                        val targetCell = targetRow.cells.getOrNull(targetIdx)
+                                                        if (targetCell != null) {
+                                                            preserveNextAnchor = true
+                                                            val visible = lazyListState.layoutInfo.visibleItemsInfo.any {
+                                                                it.index == rowIndex - 1
+                                                            }
+                                                            val targetReq = cellFocusRequesters[targetCell.cellKey]
+                                                            if (visible && targetReq != null) {
+                                                                runCatching { targetReq.requestFocus() }
+                                                            } else {
+                                                                pendingVerticalFocusKey = targetCell.cellKey
+                                                                coroutineScope.launch {
+                                                                    lazyListState.animateScrollToItem(rowIndex - 1)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    true
+                                                }
+
+                                                Key.DirectionDown -> {
+                                                    if (rowIndex < uiState.rows.lastIndex) {
+                                                        val targetRow = uiState.rows[rowIndex + 1]
+                                                        val targetIdx = EpgGridBuilder.findBestCellIndexForAnchor(
+                                                            cells = targetRow.cells,
+                                                            anchorEpochMs = uiState.anchorEpochMs,
+                                                        )
+                                                        val targetCell = targetRow.cells.getOrNull(targetIdx)
+                                                        if (targetCell != null) {
+                                                            preserveNextAnchor = true
+                                                            val visible = lazyListState.layoutInfo.visibleItemsInfo.any {
+                                                                it.index == rowIndex + 1
+                                                            }
+                                                            val targetReq = cellFocusRequesters[targetCell.cellKey]
+                                                            if (visible && targetReq != null) {
+                                                                runCatching { targetReq.requestFocus() }
+                                                            } else {
+                                                                pendingVerticalFocusKey = targetCell.cellKey
+                                                                coroutineScope.launch {
+                                                                    lazyListState.animateScrollToItem(rowIndex + 1)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    true
+                                                }
+
+                                                else -> false
+                                            }
+                                        },
+                                    onClick = {
+                                        if (cell.isFuture && !cell.isPlaceholder) {
+                                            viewModel.onFutureProgramSelected(row.channel, cell)
+                                        } else {
+                                            onLaunchPlayback(
+                                                PlaybackRequest.LiveChannel(
+                                                    channelId = row.channel.id,
+                                                    streamUrl = row.channel.streamUrl,
+                                                    channelName = row.channel.name,
+                                                    logoUrl = row.channel.logoUrl,
+                                                    currentProgramTitle = cell.title.takeUnless { cell.isPlaceholder },
+                                                ),
+                                            )
+                                        }
+                                    },
+                                )
+                            }
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    val nowPx = with(density) { timeline.nowOffsetDp.dp.toPx() }
+                                    IntOffset((nowPx - horizontalScrollPx.value).roundToInt(), 0)
+                                }
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(NexTVLiveRed.copy(alpha = 0.8f)),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgDetailHeader(
+    channel: ChannelEntity?,
+    cell: EpgProgramCell?,
+    nowMs: Long,
+    futureNotice: EpgFutureNotice?,
+) {
+    val badgeText: String
+    val badgeColor: Color
+    when {
+        cell == null || cell.isPlaceholder -> {
+            badgeText = "GUIDE"
+            badgeColor = NexTVTextSecondary
+        }
+        cell.isLiveNow -> {
+            badgeText = "LIVE"
+            badgeColor = NexTVLiveRed
+        }
+        cell.isFuture -> {
+            badgeText = "UPCOMING"
+            badgeColor = NexTVAmber
+        }
+        else -> {
+            badgeText = "AIRED"
+            badgeColor = NexTVTextMuted
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(98.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(NexTVSurface)
+            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp))
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            NexTVAsyncImage(
+                url = channel?.logoUrl,
+                contentDescription = channel?.name,
+                fallbackIcon = Icons.Rounded.LiveTv,
+                fallbackLabel = channel?.name,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(8.dp)),
+            )
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(badgeColor.copy(alpha = 0.2f))
+                            .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 7.dp, vertical = 1.dp),
+                    ) {
+                        Text(
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = badgeColor,
+                        )
+                    }
+                    Text(
+                        text = channel?.name.orEmpty(),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NexTVAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (cell != null) {
+                        Text(
+                            text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NexTVTextSecondary,
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                Text(
+                    text = cell?.title ?: EpgGridBuilder.NO_GUIDE_TITLE,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = NexTVTextPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                val desc = cell?.description
+                val synopsis: String = when {
+                    futureNotice != null ->
+                        "Scheduled: ${futureNotice.programTitle} on ${futureNotice.channelName} (${futureNotice.timeRange}) — select a Live slot to watch now."
+                    !desc.isNullOrBlank() -> desc
+                    cell?.isFuture == true && !cell.isPlaceholder ->
+                        "Upcoming broadcast — select for details or switch to LIVE block to tune in."
+                    else -> "Use D-pad arrows to scan channels and half-hour schedule slots."
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (futureNotice != null) {
+                        Icon(
+                            imageVector = Icons.Rounded.NotificationsActive,
+                            contentDescription = null,
+                            tint = NexTVAmber,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = synopsis,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (futureNotice != null) NexTVAmber else NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+
+        val liveFraction = if (cell != null && cell.isLiveNow) {
+            EpgQueryHelper.computeElapsedProgress(cell.startEpoch, cell.endEpoch, nowMs)
+        } else {
+            0f
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(RoundedCornerShape(2.dp))
+                .background(NexTVBorder),
+        ) {
+            if (liveFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(liveFraction)
+                        .fillMaxHeight()
+                        .background(NexTVLiveRed),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgPinnedChannelCell(
+    channel: ChannelEntity,
+    isFocused: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isFocused) NexTVSurfaceElevated else NexTVSurface)
+            .border(
+                width = 1.dp,
+                color = if (isFocused) NexTVAmber.copy(alpha = 0.75f) else NexTVBorder,
+                shape = RoundedCornerShape(8.dp),
+            )
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        NexTVAsyncImage(
+            url = channel.logoUrl,
+            contentDescription = channel.name,
+            fallbackIcon = Icons.Rounded.LiveTv,
+            fallbackLabel = channel.name,
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(6.dp)),
+        )
+        Text(
+            text = channel.name,
+            style = MaterialTheme.typography.titleSmall,
+            color = if (isFocused) NexTVTextPrimary else NexTVTextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgProgramGridCell(
+    cell: EpgProgramCell,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    val containerColor = when {
+        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.16f)
+        cell.isPlaceholder -> NexTVBackground
+        else -> NexTVSurface
+    }
+    val borderColor = when {
+        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.55f)
+        else -> NexTVBorder
+    }
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = containerColor,
+            contentColor = if (cell.isPlaceholder || cell.isPast) NexTVTextMuted else NexTVTextPrimary,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
         ),
-        secondaryPanels = listOf(
-            ScreenActionPanel(
-                title = "Time-Window Index",
-                description = "Room epg_programs table is indexed by channel, start time, and end time.",
-                actionLabel = "Schema Active",
-                icon = Icons.Rounded.Schedule,
-                accentColor = NexTVLiveRed,
-            ),
-            ScreenActionPanel(
-                title = "Streaming XMLTV",
-                description = "XmlPullParser ingests schedules incrementally without holding full XML trees in RAM.",
-                actionLabel = "Ready in Phase 2",
-                icon = Icons.Rounded.Sync,
-                accentColor = NexTVAmber,
-            ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, borderColor), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
-        contentFocusRequester = contentFocusRequester,
-        railFocusRequester = railFocusRequester,
-        statusSummary = "EPG database table ready; awaiting user XMLTV source sync.",
-    )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
+            Text(
+                text = cell.title,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (!cell.isPlaceholder) {
+                Text(
+                    text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (cell.isLiveNow) NexTVAmber else NexTVTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgEmptyState(
+    contentFocusRequester: FocusRequester,
+    railFocusRequester: FocusRequester,
+    onConfigure: () -> Unit,
+) {
+    val cardShape = RoundedCornerShape(14.dp)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexTVBackground)
+            .padding(24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Surface(
+            onClick = onConfigure,
+            modifier = Modifier
+                .width(560.dp)
+                .focusRequester(contentFocusRequester)
+                .focusProperties { left = railFocusRequester },
+            shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = NexTVSurface,
+                contentColor = NexTVTextPrimary,
+                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContentColor = NexTVTextPrimary,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = cardShape),
+                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
+            ),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarViewWeek,
+                        contentDescription = null,
+                        tint = NexTVAmber,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = "TV Guide (EPG)",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = NexTVTextPrimary,
+                    )
+                }
+                Text(
+                    text = "Sync your IPTV source and XMLTV feed in Settings to browse live channels and upcoming half-hour program listings.",
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = NexTVTextSecondary,
+                )
+                Text(
+                    text = "Configure EPG",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = NexTVAmber,
+                )
+            }
+        }
+    }
 }
