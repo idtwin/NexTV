@@ -40,6 +40,12 @@ sealed interface NexTVRoute {
 
     @Serializable
     data object Settings : NexTVRoute
+
+    @Serializable
+    data class VodDetail(
+        val tmdbId: Long,
+        val mediaType: String,
+    ) : NexTVRoute
 }
 
 data class NexTVNavItem(

@@ -23,6 +23,7 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nextv.core.model.SystemStatus
+import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.player.PlaybackPreviewDialog
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.navigation.NexTVNavHost
@@ -37,11 +38,17 @@ fun NexTVShell(
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val activeRoute = remember(backStackEntry) {
+    val isDetailRoute = backStackEntry?.destination?.hasRoute(NexTVRoute.VodDetail::class) == true
+    val matchedTopLevel = remember(backStackEntry) {
         NexTVNavItems.firstOrNull { item ->
             backStackEntry?.destination?.hasRoute(item.route::class) == true
-        }?.route ?: NexTVRoute.Home
+        }?.route
     }
+    var lastTopLevelRoute by remember { mutableStateOf<NexTVRoute>(NexTVRoute.Home) }
+    if (matchedTopLevel != null && matchedTopLevel != lastTopLevelRoute) {
+        lastTopLevelRoute = matchedTopLevel
+    }
+    val activeRoute = matchedTopLevel ?: lastTopLevelRoute
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -61,6 +68,26 @@ fun NexTVShell(
                 }
                 launchSingleTop = true
                 restoreState = true
+            }
+        }
+    }
+    val navigateToVodDetail: (Long, String) -> Unit = remember(navController) {
+        { tmdbId, mediaType ->
+            navController.navigate(
+                NexTVRoute.VodDetail(
+                    tmdbId = tmdbId,
+                    mediaType = normalizeVodMediaType(mediaType),
+                ),
+            ) {
+                launchSingleTop = true
+            }
+            focusContentTrigger++
+        }
+    }
+    val navigateBackFromDetail: () -> Unit = remember(navController) {
+        {
+            if (navController.popBackStack()) {
+                focusContentTrigger++
             }
         }
     }
@@ -93,7 +120,7 @@ fun NexTVShell(
                 activeRoute = activeRoute,
                 railFocusRequesters = railFocusRequesters,
                 onSelectRoute = { route ->
-                    if (route != activeRoute) {
+                    if (route != activeRoute || isDetailRoute) {
                         navigateToRoute(route)
                     }
                 },
@@ -118,11 +145,13 @@ fun NexTVShell(
                         navigateToRoute(target)
                         focusContentTrigger++
                     },
+                    onOpenVodDetail = navigateToVodDetail,
+                    onNavigateBack = navigateBackFromDetail,
                     onLaunchPlayback = { request ->
                         activePlaybackRequest = request
                     },
                 )
-                BackHandler(enabled = isContentFocused && activePlaybackRequest == null) {
+                BackHandler(enabled = isContentFocused && activePlaybackRequest == null && !isDetailRoute) {
                     runCatching { activeRailFocusRequester.requestFocus() }
                 }
             }

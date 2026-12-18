@@ -51,6 +51,8 @@ sealed interface HomeStreamingHero {
     ) : HomeStreamingHero
 
     data class TrendingSpotlight(
+        val tmdbId: Long,
+        val mediaType: String,
         val title: String,
         val overview: String,
         val mediaTypeLabel: String,
@@ -73,6 +75,7 @@ data class HomeLiveChannelCard(
 data class HomeOnDemandItem(
     val key: String,
     val tmdbId: Long,
+    val mediaType: String,
     val title: String,
     val mediaTypeLabel: String,
     val yearLabel: String?,
@@ -376,9 +379,11 @@ class HomeViewModel internal constructor(
 
         val spotlight = tmdbState.items.firstOrNull() ?: return null
         return HomeStreamingHero.TrendingSpotlight(
+            tmdbId = spotlight.tmdbId,
+            mediaType = spotlight.mediaType,
             title = spotlight.title,
             overview = tmdbState.topMovieOverview?.takeIf { it.isNotBlank() }
-                ?: "Trending on TMDB this week. Resolve BYO Real-Debrid sources in Phase 5B.",
+                ?: "Trending on TMDB this week. Select to view details and resolve Debrid streams.",
             mediaTypeLabel = spotlight.mediaTypeLabel,
             yearLabel = spotlight.yearLabel,
             ratingLabel = spotlight.ratingLabel,
@@ -392,6 +397,7 @@ class HomeViewModel internal constructor(
         isSeries: Boolean,
     ): HomeOnDemandItem {
         val typeTag = if (isSeries) "SERIES" else "MOVIE"
+        val normalizedType = if (isSeries) "tv" else "movie"
         val cleanTitle = dto.displayTitle.ifBlank { "Untitled" }
         val year = (dto.releaseDate ?: dto.firstAirDate)
             ?.trim()
@@ -404,6 +410,7 @@ class HomeViewModel internal constructor(
         return HomeOnDemandItem(
             key = mediaKey,
             tmdbId = dto.id,
+            mediaType = normalizedType,
             title = cleanTitle,
             mediaTypeLabel = typeTag,
             yearLabel = year,

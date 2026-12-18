@@ -9,12 +9,14 @@ import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
+import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 
 @Database(
@@ -25,8 +27,9 @@ import com.nextv.data.db.entity.WatchProgressEntity
         EpgProgramEntity::class,
         WatchProgressEntity::class,
         AddonEntity::class,
+        VodFavoriteEntity::class,
     ],
-    version = 3,
+    version = 4,
     exportSchema = false,
 )
 abstract class NexTVDatabase : RoomDatabase() {
@@ -42,6 +45,8 @@ abstract class NexTVDatabase : RoomDatabase() {
 
     abstract fun addonDao(): AddonDao
 
+    abstract fun vodFavoriteDao(): VodFavoriteDao
+
     companion object {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -52,6 +57,29 @@ abstract class NexTVDatabase : RoomDatabase() {
         val MIGRATION_2_3: Migration = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE addons ADD COLUMN resourcesJson TEXT")
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vod_favorites` (
+                        `mediaKey` TEXT NOT NULL,
+                        `tmdbId` INTEGER NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `posterUrl` TEXT,
+                        `backdropUrl` TEXT,
+                        `releaseYear` TEXT,
+                        `rating` REAL,
+                        `addedAtEpoch` INTEGER NOT NULL,
+                        PRIMARY KEY(`mediaKey`)
+                    )
+                    """.trimIndent(),
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_favorites_addedAtEpoch` ON `vod_favorites` (`addedAtEpoch`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_favorites_tmdbId_mediaType` ON `vod_favorites` (`tmdbId`, `mediaType`)")
             }
         }
     }

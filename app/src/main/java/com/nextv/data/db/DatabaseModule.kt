@@ -7,6 +7,7 @@ import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import dagger.Module
 import dagger.Provides
@@ -28,6 +29,7 @@ object DatabaseModule {
             .addMigrations(
                 NexTVDatabase.MIGRATION_1_2,
                 NexTVDatabase.MIGRATION_2_3,
+                NexTVDatabase.MIGRATION_3_4,
             )
             .build()
 
@@ -48,4 +50,7 @@ object DatabaseModule {
 
     @Provides
     fun provideAddonDao(db: NexTVDatabase): AddonDao = db.addonDao()
+
+    @Provides
+    fun provideVodFavoriteDao(db: NexTVDatabase): VodFavoriteDao = db.vodFavoriteDao()
 }

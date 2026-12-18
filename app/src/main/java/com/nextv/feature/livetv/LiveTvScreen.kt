@@ -32,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -84,6 +85,8 @@ fun LiveTvScreen(
 
     val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
+    val channelListRequester = remember(uiState.selectedCategoryId) { FocusRequester() }
+    val firstChannelRequester = remember(uiState.selectedCategoryId) { FocusRequester() }
 
     Column(
         modifier = Modifier
@@ -146,6 +149,11 @@ fun LiveTvScreen(
                             )
                             .focusProperties {
                                 left = railFocusRequester
+                                right = if (uiState.channels.isNotEmpty()) {
+                                    channelListRequester
+                                } else {
+                                    FocusRequester.Cancel
+                                }
                                 if (isLast) {
                                     down = FocusRequester.Cancel
                                 }
@@ -194,16 +202,24 @@ fun LiveTvScreen(
                     }
                 } else {
                     LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusRequester(channelListRequester)
+                            .focusRestorer(firstChannelRequester),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         itemsIndexed(
                             items = uiState.channels,
                             key = { _, row -> row.channel.id },
-                        ) { _, row ->
+                        ) { index, row ->
                             ChannelBrowserRow(
                                 row = row,
                                 categoryFocusRequester = activeCategoryRequester,
+                                rowModifier = if (index == 0) {
+                                    Modifier.focusRequester(firstChannelRequester)
+                                } else {
+                                    Modifier
+                                },
                                 onPlay = { onLaunchPlayback(row.playbackRequest) },
                                 onToggleFavorite = {
                                     viewModel.toggleFavorite(
@@ -277,6 +293,7 @@ private fun CategoryFilterCard(
 private fun ChannelBrowserRow(
     row: LiveTvChannelRowUi,
     categoryFocusRequester: FocusRequester,
+    rowModifier: Modifier = Modifier,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
 ) {
@@ -288,9 +305,9 @@ private fun ChannelBrowserRow(
     ) {
         Surface(
             onClick = onPlay,
-            modifier = Modifier
+            modifier = rowModifier
                 .weight(1f)
-                .height(68.dp)
+                .height(70.dp)
                 .focusProperties { left = categoryFocusRequester },
             shape = ClickableSurfaceDefaults.shape(shape = rowShape),
             colors = ClickableSurfaceDefaults.colors(
@@ -331,17 +348,26 @@ private fun ChannelBrowserRow(
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
+                    Text(
+                        text = row.channel.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = NexTVTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = row.channel.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = NexTVTextPrimary,
+                            text = row.currentProgramTitle,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (row.hasGuideData) NexTVTextSecondary else NexTVTextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -355,14 +381,6 @@ private fun ChannelBrowserRow(
                             )
                         }
                     }
-
-                    Text(
-                        text = row.currentProgramTitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (row.hasGuideData) NexTVTextSecondary else NexTVTextMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
 
                     Box(
                         modifier = Modifier
@@ -387,7 +405,7 @@ private fun ChannelBrowserRow(
         val favShape = RoundedCornerShape(10.dp)
         Surface(
             onClick = onToggleFavorite,
-            modifier = Modifier.size(width = 52.dp, height = 68.dp),
+            modifier = Modifier.size(width = 52.dp, height = 70.dp),
             shape = ClickableSurfaceDefaults.shape(shape = favShape),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = NexTVBackground,

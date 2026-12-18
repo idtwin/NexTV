@@ -8,6 +8,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,7 @@ import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
@@ -81,8 +83,8 @@ import com.nextv.ui.theme.NexTVTextSecondary
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
-private val PinnedChannelColumnWidth = 148.dp
-private val EpgRowHeight = 58.dp
+private val PinnedChannelColumnWidth = 176.dp
+private val EpgRowHeight = 62.dp
 private val TimeRulerHeight = 32.dp
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -229,12 +231,25 @@ fun EpgScreen(
                     modifier = Modifier
                         .offset {
                             val nowPx = with(density) { timeline.nowOffsetDp.dp.toPx() }
-                            IntOffset((nowPx - horizontalScrollPx.value).roundToInt(), 0)
+                            IntOffset((nowPx - horizontalScrollPx.value - with(density) { 2.dp.toPx() }).roundToInt(), 0)
                         }
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .background(NexTVLiveRed),
-                )
+                        .fillMaxHeight(),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(NexTVLiveRed),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .width(2.dp)
+                            .fillMaxHeight()
+                            .background(NexTVLiveRed),
+                    )
+                }
             }
         }
 
@@ -243,7 +258,8 @@ fun EpgScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(top = 2.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             itemsIndexed(
                 items = uiState.rows,
@@ -263,7 +279,8 @@ fun EpgScreen(
                         isFocused = isChannelFocused,
                         modifier = Modifier
                             .width(PinnedChannelColumnWidth)
-                            .fillMaxHeight(),
+                            .fillMaxHeight()
+                            .padding(vertical = 3.dp),
                     )
 
                     Box(
@@ -294,12 +311,17 @@ fun EpgScreen(
                                     }
                                 }
 
+                                val nowInCellDp = (timeline.nowOffsetDp - cell.startOffsetDp).takeIf { offset ->
+                                    offset >= 0f && offset <= cell.widthDp
+                                }
+
                                 EpgProgramGridCell(
                                     cell = cell,
+                                    nowOffsetInCellDp = nowInCellDp,
                                     modifier = Modifier
                                         .width(cell.widthDp.dp)
                                         .fillMaxHeight()
-                                        .padding(end = 4.dp)
+                                        .padding(top = 3.dp, bottom = 3.dp, end = 4.dp)
                                         .focusRequester(cellRequester)
                                         .then(
                                             if (cell.cellKey == initialEntryKey) {
@@ -407,17 +429,6 @@ fun EpgScreen(
                                 )
                             }
                         }
-
-                        Box(
-                            modifier = Modifier
-                                .offset {
-                                    val nowPx = with(density) { timeline.nowOffsetDp.dp.toPx() }
-                                    IntOffset((nowPx - horizontalScrollPx.value).roundToInt(), 0)
-                                }
-                                .width(2.dp)
-                                .fillMaxHeight()
-                                .background(NexTVLiveRed.copy(alpha = 0.8f)),
-                        )
                     }
                 }
             }
@@ -626,9 +637,11 @@ private fun EpgPinnedChannelCell(
 @Composable
 private fun EpgProgramGridCell(
     cell: EpgProgramCell,
+    nowOffsetInCellDp: Float?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val density = LocalDensity.current
     val shape = RoundedCornerShape(8.dp)
     val containerColor = when {
         cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.16f)
@@ -644,6 +657,7 @@ private fun EpgProgramGridCell(
         onClick = onClick,
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
             contentColor = if (cell.isPlaceholder || cell.isPast) NexTVTextMuted else NexTVTextPrimary,
@@ -655,26 +669,39 @@ private fun EpgProgramGridCell(
             focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.Center,
-        ) {
-            Text(
-                text = cell.title,
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (!cell.isPlaceholder) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (nowOffsetInCellDp != null) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            IntOffset(with(density) { nowOffsetInCellDp.dp.roundToPx() }, 0)
+                        }
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .background(NexTVLiveRed.copy(alpha = 0.42f)),
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.Center,
+            ) {
                 Text(
-                    text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (cell.isLiveNow) NexTVAmber else NexTVTextSecondary,
+                    text = cell.title,
+                    style = MaterialTheme.typography.titleSmall,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (!cell.isPlaceholder) {
+                    Text(
+                        text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (cell.isLiveNow) NexTVAmber else NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

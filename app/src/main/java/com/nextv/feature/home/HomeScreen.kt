@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,10 +71,12 @@ fun HomeScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
+    onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val epgNowCellFocusRequester = remember { FocusRequester() }
 
     LazyColumn(
         modifier = Modifier
@@ -107,6 +111,7 @@ fun HomeScreen(
                         .weight(1f)
                         .fillMaxHeight(),
                     onPlay = onLaunchPlayback,
+                    onOpenDetail = onOpenVodDetail,
                     onConfigure = { onNavigateToRoute(NexTVRoute.Settings) },
                 )
             }
@@ -187,7 +192,7 @@ fun HomeScreen(
                                     } else {
                                         Modifier
                                     },
-                                    onClick = { onLaunchPlayback(item.playbackRequest) },
+                                    onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
                                 )
                             }
                         }
@@ -202,7 +207,12 @@ fun HomeScreen(
                             accentColor = NexTVAmber,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusProperties { left = railFocusRequester },
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    if (uiState.epgPreview.rows.isNotEmpty()) {
+                                        down = epgNowCellFocusRequester
+                                    }
+                                },
                             onClick = viewModel::retryTmdbFetch,
                         )
                     }
@@ -216,7 +226,12 @@ fun HomeScreen(
                             accentColor = NexTVAmber,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .focusProperties { left = railFocusRequester },
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    if (uiState.epgPreview.rows.isNotEmpty()) {
+                                        down = epgNowCellFocusRequester
+                                    }
+                                },
                             onClick = { onNavigateToRoute(NexTVRoute.Settings) },
                         )
                     }
@@ -235,6 +250,7 @@ fun HomeScreen(
                 EpgPreviewStrip(
                     preview = uiState.epgPreview,
                     railFocusRequester = railFocusRequester,
+                    firstNowCellFocusRequester = epgNowCellFocusRequester,
                     onOpenGuide = { onNavigateToRoute(NexTVRoute.Epg) },
                     onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 )
@@ -386,6 +402,7 @@ private fun StreamingHeroCard(
     isTmdbLoading: Boolean,
     modifier: Modifier = Modifier,
     onPlay: (PlaybackRequest) -> Unit,
+    onOpenDetail: (Long, String) -> Unit,
     onConfigure: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
@@ -393,7 +410,7 @@ private fun StreamingHeroCard(
         onClick = {
             when (hero) {
                 is HomeStreamingHero.ContinueWatching -> onPlay(hero.playbackRequest)
-                is HomeStreamingHero.TrendingSpotlight -> onPlay(hero.playbackRequest)
+                is HomeStreamingHero.TrendingSpotlight -> onOpenDetail(hero.tmdbId, hero.mediaType)
                 null -> onConfigure()
             }
         },
@@ -777,6 +794,7 @@ private fun OnDemandPosterCard(
 private fun EpgPreviewStrip(
     preview: HomeEpgPreview,
     railFocusRequester: FocusRequester,
+    firstNowCellFocusRequester: FocusRequester,
     onOpenGuide: () -> Unit,
     onOpenSettings: () -> Unit,
 ) {
@@ -827,7 +845,7 @@ private fun EpgPreviewStrip(
             }
         }
 
-        preview.rows.forEach { row ->
+        preview.rows.forEachIndexed { rowIndex, row ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -862,6 +880,13 @@ private fun EpgPreviewStrip(
                         modifier = Modifier
                             .weight(1f)
                             .height(40.dp)
+                            .then(
+                                if (rowIndex == 0 && cell.slotIndex == 0) {
+                                    Modifier.focusRequester(firstNowCellFocusRequester)
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .then(
                                 if (cell.slotIndex == 0) {
                                     Modifier.focusProperties { left = railFocusRequester }
@@ -929,7 +954,7 @@ private fun CompactSectionCtaCard(
     val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.height(78.dp),
+        modifier = modifier.heightIn(min = 82.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = NexTVSurface,
@@ -945,7 +970,7 @@ private fun CompactSectionCtaCard(
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
+                .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -958,7 +983,7 @@ private fun CompactSectionCtaCard(
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = title,
@@ -971,7 +996,7 @@ private fun CompactSectionCtaCard(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
                     color = NexTVTextSecondary,
-                    maxLines = 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }

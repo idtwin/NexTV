@@ -46,6 +46,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -164,9 +165,9 @@ class HomeViewModelTest {
             ),
         )
 
-        var tmdbRequestCount = 0
+        val tmdbRequestCount = AtomicInteger(0)
         val tmdbClient = createMockTmdbClient { request ->
-            tmdbRequestCount++
+            tmdbRequestCount.incrementAndGet()
             when (request.url.encodedPath) {
                 "/3/trending/movie/week" -> respondJson(
                     """
@@ -239,7 +240,7 @@ class HomeViewModelTest {
         assertEquals(listOf("MOVIE", "SERIES"), state.onDemandItems.map { it.mediaTypeLabel })
         assertEquals("★ 8.4", state.onDemandItems[0].ratingLabel)
         assertEquals("2026", state.onDemandItems[0].yearLabel)
-        assertEquals(2, tmdbRequestCount)
+        assertEquals(2, tmdbRequestCount.get())
 
         // EPG preview strip contains 3 half-hour slots + live documentary entry
         assertEquals(3, state.epgPreview.slotLabels.size)

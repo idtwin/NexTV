@@ -1,0 +1,188 @@
+package com.nextv.feature.favorites
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.VodFavoriteDao
+import com.nextv.data.db.dao.WatchProgressDao
+import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.db.entity.WatchProgressEntity
+import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.feature.epg.EpgGridBuilder
+import com.nextv.feature.vod.VodPosterItem
+import com.nextv.feature.vod.toVodPosterItem
+import com.nextv.player.PlaybackRequest
+import com.nextv.player.formatDurationMs
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import javax.inject.Inject
+
+data class ContinueWatchingCardUi(
+    val mediaKey: String,
+    val title: String,
+    val mediaTypeLabel: String,
+    val posterUrl: String?,
+    val progressFraction: Float,
+    val remainingLabel: String,
+    val playbackRequest: PlaybackRequest.VodStream,
+)
+
+data class FavoriteChannelCardUi(
+    val channel: ChannelEntity,
+    val programTitle: String,
+    val programSubtitle: String,
+    val progressFraction: Float,
+    val hasGuideData: Boolean,
+    val playbackRequest: PlaybackRequest.LiveChannel,
+)
+
+data class FavoritesUiState(
+    val continueWatching: List<ContinueWatchingCardUi> = emptyList(),
+    val favoriteChannels: List<FavoriteChannelCardUi> = emptyList(),
+    val watchlistItems: List<VodPosterItem> = emptyList(),
+)
+
+@HiltViewModel
+class FavoritesViewModel internal constructor(
+    private val watchProgressDao: WatchProgressDao,
+    private val channelDao: ChannelDao,
+    epgProgramDao: EpgProgramDao,
+    private val vodFavoriteDao: VodFavoriteDao,
+    private val epgQueryHelper: EpgQueryHelper,
+    private val nowProvider: () -> Long,
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        watchProgressDao: WatchProgressDao,
+        channelDao: ChannelDao,
+        epgProgramDao: EpgProgramDao,
+        vodFavoriteDao: VodFavoriteDao,
+        epgQueryHelper: EpgQueryHelper,
+    ) : this(
+        watchProgressDao = watchProgressDao,
+        channelDao = channelDao,
+        epgProgramDao = epgProgramDao,
+        vodFavoriteDao = vodFavoriteDao,
+        epgQueryHelper = epgQueryHelper,
+        nowProvider = System::currentTimeMillis,
+    )
+
+    val uiState: StateFlow<FavoritesUiState> = combine(
+        watchProgressDao.getRecent(MAX_PROGRESS_ITEMS),
+        channelDao.getFavorites(),
+        epgProgramDao.observeCount(),
+        vodFavoriteDao.getAll(),
+    ) { progressList, favChannels, _, vodFavorites ->
+        val nowMs = nowProvider()
+        val continueCards = progressList
+            .filterNot { it.isCompleted }
+            .map { it.toContinueCard() }
+
+        val epgIds = favChannels.mapNotNull { it.epgChannelId?.trim()?.takeIf(String::isNotEmpty) }
+        val programsByEpgId = if (epgIds.isEmpty()) {
+            emptyMap()
+        } else {
+            val anchor = EpgGridBuilder.floorToHalfHour(nowMs)
+            epgQueryHelper.loadProgramsInWindow(
+                epgChannelIds = epgIds,
+                windowStartEpoch = anchor,
+                windowEndEpoch = anchor + EpgGridBuilder.HALF_HOUR_MS,
+            )
+        }
+
+        val channelCards = favChannels.map { channel ->
+            val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+            val progress = activeProgram?.let {
+                EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
+            } ?: 0f
+            val subtitle = activeProgram?.let { EpgQueryHelper.formatClockRange(it.startEpoch, it.endEpoch) }
+                ?: "No guide data"
+
+            FavoriteChannelCardUi(
+                channel = channel,
+                programTitle = activeProgram?.title ?: "Live Broadcast",
+                programSubtitle = subtitle,
+                progressFraction = progress,
+                hasGuideData = activeProgram != null,
+                playbackRequest = PlaybackRequest.LiveChannel(
+                    channelId = channel.id,
+                    streamUrl = channel.streamUrl,
+                    channelName = channel.name,
+                    logoUrl = channel.logoUrl,
+                    currentProgramTitle = activeProgram?.title,
+                ),
+            )
+        }
+
+        val watchlistCards = vodFavorites.map { it.toVodPosterItem() }
+
+        FavoritesUiState(
+            continueWatching = continueCards,
+            favoriteChannels = channelCards,
+            watchlistItems = watchlistCards,
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = FavoritesUiState(),
+    )
+
+    fun removeWatchProgress(mediaKey: String) {
+        viewModelScope.launch {
+            watchProgressDao.deleteByMediaKey(mediaKey)
+        }
+    }
+
+    fun removeFavoriteChannel(channelId: Long) {
+        viewModelScope.launch {
+            channelDao.setFavorite(channelId = channelId, isFavorite = false)
+        }
+    }
+
+    fun removeVodFavorite(mediaKey: String) {
+        viewModelScope.launch {
+            vodFavoriteDao.deleteByMediaKey(mediaKey)
+        }
+    }
+
+    private fun WatchProgressEntity.toContinueCard(): ContinueWatchingCardUi {
+        val fraction = if (durationMs > 0L) {
+            (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0.1f
+        }
+        val remaining = if (durationMs > positionMs) {
+            val leftMin = ((durationMs - positionMs) / 60_000L).coerceAtLeast(1L)
+            "${leftMin}m left"
+        } else {
+            "Resume ${formatDurationMs(positionMs)}"
+        }
+        return ContinueWatchingCardUi(
+            mediaKey = mediaKey,
+            title = title,
+            mediaTypeLabel = mediaType.uppercase().ifBlank { "VOD" },
+            posterUrl = posterUrl,
+            progressFraction = fraction,
+            remainingLabel = remaining,
+            playbackRequest = PlaybackRequest.VodStream(
+                mediaKey = mediaKey,
+                title = title,
+                streamUrl = "",
+                posterUrl = posterUrl,
+                backdropUrl = posterUrl,
+                resumePositionMs = positionMs,
+            ),
+        )
+    }
+
+    private companion object {
+        const val MAX_PROGRESS_ITEMS = 20
+    }
+}

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -231,6 +232,7 @@ fun PlaybackPreviewDialog(
                         .height(40.dp)
                         .focusRequester(closeFocusRequester),
                     shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
                     colors = ClickableSurfaceDefaults.colors(
                         containerColor = NexTVSurfaceElevated,
                         contentColor = NexTVTextPrimary,
@@ -243,7 +245,9 @@ fun PlaybackPreviewDialog(
                     ),
                 ) {
                     Box(
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 24.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
