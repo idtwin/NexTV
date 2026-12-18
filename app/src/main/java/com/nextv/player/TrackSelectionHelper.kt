@@ -179,6 +179,43 @@ object TrackSelectionHelper {
         return parts.takeIf { it.isNotEmpty() }?.joinToString(" • ")
     }
 
+    fun extractStreamBadges(
+        videoFormat: Format?,
+        audioFormat: Format? = null,
+    ): List<String> {
+        val badges = mutableListOf<String>()
+        videoFormat?.let { vf ->
+            formatResolution(vf.width, vf.height)?.let(badges::add)
+            formatHdrBadge(vf)?.let(badges::add)
+            formatVideoCodec(vf.sampleMimeType, vf.codecs)?.let(badges::add)
+        }
+        audioFormat?.let { af ->
+            val mime = af.sampleMimeType?.lowercase().orEmpty()
+            val codec = af.codecs?.lowercase().orEmpty()
+            val isAtmos = mime == MimeTypes.AUDIO_E_AC3_JOC || codec.contains("ec+3")
+            if (isAtmos) {
+                badges.add("Atmos")
+            }
+            val channels = formatChannels(af.channelCount)
+            if (af.channelCount >= 6 && channels != null) {
+                badges.add(channels)
+            } else if (!isAtmos) {
+                formatAudioCodec(af.sampleMimeType, af.codecs)?.let(badges::add)
+            }
+        }
+        return badges.distinct()
+    }
+
+    private fun formatHdrBadge(format: Format): String? {
+        val mime = format.sampleMimeType?.lowercase().orEmpty()
+        if (mime == MimeTypes.VIDEO_DOLBY_VISION) return "DV"
+        val transfer = format.colorInfo?.colorTransfer ?: return null
+        return when (transfer) {
+            C.COLOR_TRANSFER_ST2084, C.COLOR_TRANSFER_HLG -> "HDR"
+            else -> null
+        }
+    }
+
     private fun formatResolution(width: Int, height: Int): String? = when {
         height >= 2000 || width >= 3600 -> "4K"
         height >= 1000 || width >= 1800 -> "1080p"

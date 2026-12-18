@@ -21,6 +21,7 @@ import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbEpisodeDto
 import com.nextv.data.metadata.TmdbMovieDetailDto
 import com.nextv.data.metadata.TmdbTvDetailDto
+import com.nextv.player.NextEpisodeHint
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.SubtitleTrackOption
 import com.nextv.ui.navigation.NexTVRoute
@@ -101,6 +102,7 @@ data class StreamPickerState(
     val errorMessage: String? = null,
     val needsAddonsSetup: Boolean = false,
     val needsRealDebridSetup: Boolean = false,
+    val nextEpisodeHint: NextEpisodeHint? = null,
 )
 
 data class VodDetailUiState(
@@ -304,6 +306,14 @@ class VodDetailViewModel internal constructor(
         } else {
             displayTitle
         }
+        val seasonEpisodes = seasonCache[episode.seasonNumber] ?: _uiState.value.episodes
+        val followingEpisodes = seasonEpisodes
+            .filter { it.seasonNumber == episode.seasonNumber && it.episodeNumber > episode.episodeNumber }
+            .sortedBy { it.episodeNumber }
+        val nextEpisodeHint = buildNextEpisodeHint(
+            detail = detail,
+            followingEpisodes = followingEpisodes,
+        )
         fetchStreamsInternal(
             addonType = "series",
             imdbId = detail.imdbId,
@@ -312,6 +322,7 @@ class VodDetailViewModel internal constructor(
             queryTitle = displayTitle,
             playbackTitle = episodePlaybackTitle,
             playbackMediaKey = "tv:${detail.tmdbId}:s${episode.seasonNumber}:e${episode.episodeNumber}",
+            nextEpisodeHint = nextEpisodeHint,
         )
     }
 
@@ -340,6 +351,7 @@ class VodDetailViewModel internal constructor(
                             mediaType = detail.mediaType,
                             fallbackCandidates = remaining,
                             externalSubtitles = currentPicker.externalSubtitles,
+                            nextEpisodeHint = currentPicker.nextEpisodeHint,
                         ),
                     )
                 }
@@ -397,6 +409,7 @@ class VodDetailViewModel internal constructor(
                             mediaType = detail.mediaType,
                             fallbackCandidates = remainingFallbacks,
                             externalSubtitles = currentPicker.externalSubtitles,
+                            nextEpisodeHint = currentPicker.nextEpisodeHint,
                         ),
                     )
                 }
@@ -547,6 +560,7 @@ class VodDetailViewModel internal constructor(
         queryTitle: String,
         playbackTitle: String,
         playbackMediaKey: String,
+        nextEpisodeHint: NextEpisodeHint? = null,
     ) {
         streamJob?.cancel()
         resolveJob?.cancel()
@@ -559,6 +573,7 @@ class VodDetailViewModel internal constructor(
                         playbackTitle = playbackTitle,
                         playbackMediaKey = playbackMediaKey,
                         isLoadingStreams = true,
+                        nextEpisodeHint = nextEpisodeHint,
                     ),
                 )
             }
@@ -670,6 +685,38 @@ class VodDetailViewModel internal constructor(
                 }
             }
         }
+    }
+
+    private fun buildNextEpisodeHint(
+        detail: VodDetailContent,
+        followingEpisodes: List<VodEpisodeUi>,
+    ): NextEpisodeHint? {
+        if (followingEpisodes.isEmpty()) return null
+        var tail = emptyList<NextEpisodeHint>()
+        for (idx in followingEpisodes.indices.reversed()) {
+            val ep = followingEpisodes[idx]
+            val episodeTag = "S%02dE%02d".format(ep.seasonNumber, ep.episodeNumber)
+            val displayTitle = "${detail.title} • $episodeTag"
+            val streamTitle = if (ep.name.isNotBlank()) {
+                "$displayTitle • ${ep.name}"
+            } else {
+                displayTitle
+            }
+            val hint = NextEpisodeHint(
+                tmdbId = detail.tmdbId,
+                imdbId = detail.imdbId,
+                seasonNumber = ep.seasonNumber,
+                episodeNumber = ep.episodeNumber,
+                episodeTitle = ep.name,
+                backdropUrl = ep.stillUrl ?: detail.backdropUrl,
+                streamTitle = streamTitle,
+                seriesTitle = detail.title,
+                posterUrl = detail.posterUrl,
+                remainingEpisodesInSeason = tail,
+            )
+            tail = listOf(hint) + tail
+        }
+        return tail.firstOrNull()
     }
 
     private fun TmdbMovieDetailDto.toDetailContent(): VodDetailContent {

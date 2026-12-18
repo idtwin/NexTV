@@ -2,6 +2,7 @@ package com.nextv.player
 
 import android.app.Application
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 import androidx.media3.common.Format
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.TrackGroup
@@ -103,5 +104,28 @@ class TrackSelectionHelperTest {
         val disabledSubsUi = TrackSelectionHelper.extractSubtitleTracks(tracks, isTextDisabled = true)
         assertTrue(disabledSubsUi[0].isSelected)
         assertFalse(disabledSubsUi[2].isSelected)
+    }
+
+    @Test
+    fun extractStreamBadges_detectsResolutionHdrCodecAndSurround() {
+        val hdrColorInfo = ColorInfo.Builder()
+            .setColorTransfer(C.COLOR_TRANSFER_ST2084)
+            .build()
+        val videoFormat = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(3840)
+            .setHeight(2160)
+            .setColorInfo(hdrColorInfo)
+            .build()
+        val audioFormat = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_E_AC3)
+            .setChannelCount(6)
+            .build()
+
+        val badges = TrackSelectionHelper.extractStreamBadges(
+            videoFormat = videoFormat,
+            audioFormat = audioFormat,
+        )
+        assertEquals(listOf("4K", "HDR", "HEVC", "5.1"), badges)
     }
 }

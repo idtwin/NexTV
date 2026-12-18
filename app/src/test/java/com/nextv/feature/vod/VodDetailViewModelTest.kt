@@ -377,6 +377,26 @@ class VodDetailViewModelTest {
         }
         assertEquals("tv:202:s1:e2", resolved.pendingPlaybackRequest?.mediaKey)
         assertEquals("https://cdn.series.example.invalid/s01e02.mp4", resolved.pendingPlaybackRequest?.streamUrl)
+        assertEquals(null, resolved.pendingPlaybackRequest?.nextEpisodeHint)
+
+        viewModel.consumePlaybackRequest()
+        val episode1 = loaded.episodes[0]
+        viewModel.findStreamsForEpisode(episode1)
+        val ep1Picker = withTimeout(5_000L) {
+            viewModel.uiState.first { it.streamPicker.isOpen && !it.streamPicker.isLoadingStreams }
+        }
+        assertEquals(1, ep1Picker.streamPicker.options.size)
+        viewModel.selectStreamOption(0)
+        val ep1Resolved = withTimeout(5_000L) {
+            viewModel.uiState.first { it.pendingPlaybackRequest != null }
+        }
+        val nextHint = ep1Resolved.pendingPlaybackRequest?.nextEpisodeHint
+        assertNotNull(nextHint)
+        assertEquals(202L, nextHint?.tmdbId)
+        assertEquals("tt9988776", nextHint?.imdbId)
+        assertEquals(1, nextHint?.seasonNumber)
+        assertEquals(2, nextHint?.episodeNumber)
+        assertEquals("Second Watch", nextHint?.episodeTitle)
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =

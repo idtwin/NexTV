@@ -1,0 +1,823 @@
+package com.nextv.player.ui
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.Forward10
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.common.text.Cue
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
+import com.nextv.core.crypto.SubtitleScale
+import com.nextv.player.HudFocusTarget
+import com.nextv.player.LiveChannelProgramSummary
+import com.nextv.player.PlayerUiState
+import com.nextv.player.formatDurationMs
+import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.theme.NexTVLiveRed
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlin.math.roundToInt
+
+@Composable
+internal fun CinematicPlayerHud(
+    uiState: PlayerUiState,
+    hudInteractable: Boolean,
+    scrubberFocusRequester: FocusRequester,
+    playPauseFocusRequester: FocusRequester,
+    onFocusTargetChanged: (HudFocusTarget) -> Unit,
+    onInteract: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSeekBack: () -> Unit,
+    onSeekForward: () -> Unit,
+    onOpenChannels: () -> Unit,
+    onOpenAudioSheet: () -> Unit,
+    onOpenSubtitleSheet: () -> Unit,
+    onPlayNextEpisode: () -> Unit,
+    onExit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
+    var currentTime by remember { mutableStateOf(LocalTime.now()) }
+    LaunchedEffect(Unit) {
+        while (isActive) {
+            currentTime = LocalTime.now()
+            delay(CLOCK_REFRESH_MS)
+        }
+    }
+
+    val badges = remember(uiState.streamBadges, uiState.videoAudioBadge) {
+        if (uiState.streamBadges.isNotEmpty()) {
+            uiState.streamBadges
+        } else {
+            uiState.videoAudioBadge
+                ?.split("•")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+        }
+    }
+
+    val remainingMs = (uiState.durationMs - uiState.currentPositionMs).coerceAtLeast(0L)
+    val endsAtLabel = remember(uiState.isLive, uiState.durationMs, currentTime, remainingMs / 60_000L) {
+        if (!uiState.isLive && uiState.durationMs > 0L) {
+            val finish = currentTime.plusSeconds(remainingMs / 1_000L)
+            "Ends at ${finish.format(clockFormatter)}"
+        } else {
+            null
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .focusProperties { canFocus = hudInteractable },
+    ) {
+        // Top obsidian vignette bar
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .background(CinematicGlassTokens.GlassTopScrim)
+                .padding(start = 42.dp, end = 42.dp, top = 26.dp, bottom = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                if (uiState.isLive) {
+                    NexTVAsyncImage(
+                        url = uiState.logoOrArtworkUrl,
+                        contentDescription = uiState.title,
+                        fallbackIcon = Icons.Rounded.LiveTv,
+                        fallbackLabel = uiState.title,
+                        containerColor = CinematicGlassTokens.GlassFill,
+                        modifier = Modifier
+                            .size(52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(12.dp)),
+                    )
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        if (uiState.isLive) {
+                            LivePulsePill()
+                        }
+                        Text(
+                            text = uiState.title,
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CinematicGlassTokens.GlassTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    uiState.subtitleText?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CinematicGlassTokens.GlassTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    badges.forEach { badge ->
+                        GlassBadgePill(text = badge)
+                    }
+                    GlassBadgePill(
+                        text = currentTime.format(clockFormatter),
+                        fillColor = CinematicGlassTokens.GlassPanelBackdropSoft,
+                    )
+                }
+                endsAtLabel?.let { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = CinematicGlassTokens.GlassTextSecondary,
+                    )
+                }
+            }
+        }
+
+        // Bottom obsidian vignette control deck
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(CinematicGlassTokens.GlassBottomScrim)
+                .padding(start = 42.dp, end = 42.dp, top = 56.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            if (uiState.isLive) {
+                uiState.currentLiveInfo?.let { info ->
+                    CinematicLiveInfoBanner(
+                        info = info,
+                        streamBadges = emptyList(),
+                    )
+                }
+            } else {
+                CinematicTimelineScrubber(
+                    currentPositionMs = uiState.currentPositionMs,
+                    bufferedPositionMs = uiState.bufferedPositionMs,
+                    durationMs = uiState.durationMs,
+                    scrubberFocusRequester = scrubberFocusRequester,
+                    downFocusRequester = playPauseFocusRequester,
+                    onFocused = {
+                        onFocusTargetChanged(HudFocusTarget.TIMELINE_SCRUBBER)
+                        onInteract()
+                    },
+                )
+            }
+
+            val rowModifier = if (!uiState.isLive) {
+                Modifier
+                    .fillMaxWidth()
+                    .focusProperties { up = scrubberFocusRequester }
+            } else {
+                Modifier.fillMaxWidth()
+            }
+
+            Row(
+                modifier = rowModifier,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    GlassPillButton(
+                        label = if (uiState.isPaused) "Play" else "Pause",
+                        icon = if (uiState.isPaused) {
+                            Icons.Rounded.PlayArrow
+                        } else {
+                            Icons.Rounded.Pause
+                        },
+                        isPrimary = true,
+                        modifier = Modifier
+                            .focusRequester(playPauseFocusRequester)
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.PLAY_PAUSE)
+                                    onInteract()
+                                }
+                            },
+                        onClick = onTogglePlayPause,
+                    )
+
+                    if (!uiState.isLive) {
+                        GlassPillButton(
+                            label = "-10s",
+                            icon = Icons.Rounded.Replay10,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
+                            onClick = onSeekBack,
+                        )
+
+                        GlassPillButton(
+                            label = "+10s",
+                            icon = Icons.Rounded.Forward10,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
+                            onClick = onSeekForward,
+                        )
+                    } else {
+                        GlassPillButton(
+                            label = "Channels",
+                            icon = Icons.AutoMirrored.Rounded.List,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
+                            onClick = onOpenChannels,
+                        )
+                    }
+
+                    GlassPillButton(
+                        label = "Audio",
+                        icon = Icons.Rounded.GraphicEq,
+                        modifier = Modifier.onFocusChanged {
+                            if (it.isFocused) {
+                                onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                onInteract()
+                            }
+                        },
+                        onClick = onOpenAudioSheet,
+                    )
+
+                    GlassPillButton(
+                        label = "Subtitles",
+                        icon = Icons.Rounded.Subtitles,
+                        modifier = Modifier.onFocusChanged {
+                            if (it.isFocused) {
+                                onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                onInteract()
+                            }
+                        },
+                        onClick = onOpenSubtitleSheet,
+                    )
+
+                    if (!uiState.isLive && uiState.nextEpisodeHint != null) {
+                        GlassPillButton(
+                            label = "Next Episode",
+                            icon = Icons.Rounded.SkipNext,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
+                            onClick = onPlayNextEpisode,
+                        )
+                    }
+                }
+
+                GlassPillButton(
+                    label = "Exit",
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentColor = CinematicGlassTokens.GlassTextSecondary,
+                    modifier = Modifier.onFocusChanged {
+                        if (it.isFocused) {
+                            onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                            onInteract()
+                        }
+                    },
+                    onClick = onExit,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CinematicTimelineScrubber(
+    currentPositionMs: Long,
+    bufferedPositionMs: Long,
+    durationMs: Long,
+    scrubberFocusRequester: FocusRequester,
+    downFocusRequester: FocusRequester,
+    onFocused: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isFocused by remember { mutableStateOf(false) }
+
+    val safeDuration = durationMs.coerceAtLeast(0L)
+    val playedFraction = if (safeDuration > 0L) {
+        (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val bufferedFraction = if (safeDuration > 0L) {
+        (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(playedFraction, 1f)
+    } else {
+        playedFraction
+    }
+    val remainingMs = (safeDuration - currentPositionMs).coerceAtLeast(0L)
+
+    val trackHeight by animateDpAsState(
+        targetValue = if (isFocused) 7.dp else 4.dp,
+        label = "scrubberTrackHeight",
+    )
+    val thumbSize by animateDpAsState(
+        targetValue = if (isFocused) 18.dp else 10.dp,
+        label = "scrubberThumbSize",
+    )
+    val focusFrameBorder by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.72f) else Color.Transparent,
+        label = "scrubberFocusFrame",
+    )
+    val focusFrameFill by animateColorAsState(
+        targetValue = if (isFocused) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+        label = "scrubberFocusFill",
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(34.dp)
+                .clip(CinematicGlassTokens.PillShape)
+                .background(focusFrameFill)
+                .border(1.5.dp, focusFrameBorder, CinematicGlassTokens.PillShape)
+                .padding(horizontal = 14.dp)
+                .focusRequester(scrubberFocusRequester)
+                .focusProperties { down = downFocusRequester }
+                .onFocusChanged { focusState ->
+                    isFocused = focusState.isFocused
+                    if (focusState.isFocused) {
+                        onFocused()
+                    }
+                }
+                .focusable(),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+            val thumbCenterPx = trackWidthPx * playedFraction
+
+            // Track background
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(trackHeight)
+                    .clip(CinematicGlassTokens.PillShape)
+                    .background(Color.White.copy(alpha = 0.22f)),
+            ) {
+                if (bufferedFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(bufferedFraction)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.42f)),
+                    )
+                }
+                if (playedFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(playedFraction)
+                            .fillMaxHeight()
+                            .background(Color.White),
+                    )
+                }
+            }
+
+            if (isFocused) {
+                Box(
+                    modifier = Modifier
+                        .offset {
+                            val haloHalfPx = 15.dp.toPx()
+                            IntOffset(
+                                x = (thumbCenterPx - haloHalfPx).roundToInt(),
+                                y = 0,
+                            )
+                        }
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.radialGradient(
+                                colors = listOf(
+                                    Color.White.copy(alpha = 0.45f),
+                                    Color.Transparent,
+                                ),
+                            ),
+                        ),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset {
+                        val thumbHalfPx = (thumbSize / 2).toPx()
+                        IntOffset(
+                            x = (thumbCenterPx - thumbHalfPx).roundToInt(),
+                            y = 0,
+                        )
+                    }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = formatDurationMs(currentPositionMs),
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = CinematicGlassTokens.GlassTextPrimary,
+            )
+            Text(
+                text = if (safeDuration > 0L) "-${formatDurationMs(remainingMs)}" else "--:--",
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                color = CinematicGlassTokens.GlassTextSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun CinematicQuickSeekFeedback(
+    visible: Boolean,
+    centerPillText: String?,
+    isPausedPill: Boolean,
+    showMiniProgress: Boolean,
+    currentPositionMs: Long,
+    bufferedPositionMs: Long,
+    durationMs: Long,
+    modifier: Modifier = Modifier,
+) {
+    Box(modifier = modifier.fillMaxSize()) {
+        AnimatedVisibility(
+            visible = visible && !centerPillText.isNullOrBlank(),
+            enter = fadeIn() + scaleIn(initialScale = 0.92f),
+            exit = fadeOut() + scaleOut(targetScale = 0.92f),
+            modifier = Modifier.align(Alignment.Center),
+        ) {
+            Row(
+                modifier = Modifier
+                    .clip(CinematicGlassTokens.PillShape)
+                    .background(CinematicGlassTokens.GlassPanelBackdrop)
+                    .background(CinematicGlassTokens.GlassPanelHighlight)
+                    .border(1.dp, CinematicGlassTokens.GlassBorderSelected, CinematicGlassTokens.PillShape)
+                    .padding(horizontal = 24.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (isPausedPill) {
+                    Icon(
+                        imageVector = Icons.Rounded.Pause,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+                Text(
+                    text = centerPillText.orEmpty(),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = visible && showMiniProgress && durationMs > 0L,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth(),
+        ) {
+            val safeDuration = durationMs.coerceAtLeast(1L)
+            val played = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+            val buffered = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(played, 1f)
+            val remaining = (safeDuration - currentPositionMs).coerceAtLeast(0L)
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CinematicGlassTokens.GlassBottomScrim)
+                    .padding(horizontal = 42.dp, vertical = 26.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(CinematicGlassTokens.PillShape)
+                        .background(Color.White.copy(alpha = 0.22f)),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(buffered)
+                            .fillMaxHeight()
+                            .background(Color.White.copy(alpha = 0.40f)),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(played)
+                            .fillMaxHeight()
+                            .background(Color.White),
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = formatDurationMs(currentPositionMs),
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = CinematicGlassTokens.GlassTextPrimary,
+                    )
+                    Text(
+                        text = "-${formatDurationMs(remaining)}",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = CinematicGlassTokens.GlassTextSecondary,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CinematicLiveInfoBanner(
+    info: LiveChannelProgramSummary,
+    streamBadges: List<String>,
+    modifier: Modifier = Modifier,
+) {
+    GlassModalSurface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                NexTVAsyncImage(
+                    url = info.channel.logoUrl,
+                    contentDescription = info.channel.name,
+                    fallbackIcon = Icons.Rounded.LiveTv,
+                    fallbackLabel = info.channel.name,
+                    containerColor = CinematicGlassTokens.GlassFill,
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(12.dp)),
+                )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LivePulsePill()
+                        GlassBadgePill(
+                            text = info.displayNumber.toString().padStart(3, '0'),
+                            fillColor = CinematicGlassTokens.GlassFill,
+                        )
+                        Text(
+                            text = info.channel.name,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CinematicGlassTokens.GlassTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text(
+                            text = info.currentTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = CinematicGlassTokens.GlassTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        info.currentTimeRange?.let { range ->
+                            Text(
+                                text = range,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = CinematicGlassTokens.GlassTextSecondary,
+                            )
+                        }
+                    }
+
+                    info.nextTitle?.let { upcoming ->
+                        val nextTime = info.nextTimeRange?.let { " • $it" }.orEmpty()
+                        Text(
+                            text = "Up Next: $upcoming$nextTime",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = CinematicGlassTokens.GlassTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                if (streamBadges.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        streamBadges.forEach { badge ->
+                            GlassBadgePill(text = badge)
+                        }
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CinematicGlassTokens.PillShape)
+                    .background(Color.White.copy(alpha = 0.20f)),
+            ) {
+                if (info.elapsedFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(info.elapsedFraction.coerceIn(0f, 1f))
+                            .fillMaxHeight()
+                            .background(Color.White),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CinematicSubtitlesOverlay(
+    cues: List<Cue>,
+    scale: SubtitleScale,
+    modifier: Modifier = Modifier,
+) {
+    val fontSize = subtitleFontSize(scale)
+    val lineText = remember(cues) {
+        cues.mapNotNull { it.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
+            .joinToString("\n")
+    }
+    if (lineText.isEmpty()) return
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.Black.copy(alpha = 0.72f))
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(
+            text = lineText,
+            color = Color.White,
+            fontSize = fontSize,
+            lineHeight = fontSize * 1.25f,
+            fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@Composable
+private fun LivePulsePill() {
+    Row(
+        modifier = Modifier
+            .clip(CinematicGlassTokens.PillShape)
+            .background(NexTVLiveRed.copy(alpha = 0.26f))
+            .border(1.dp, NexTVLiveRed.copy(alpha = 0.80f), CinematicGlassTokens.PillShape)
+            .padding(horizontal = 9.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(NexTVLiveRed),
+        )
+        Text(
+            text = "LIVE",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+        )
+    }
+}
+
+internal fun subtitleFontSize(scale: SubtitleScale) = when (scale) {
+    SubtitleScale.SMALL -> 18.sp
+    SubtitleScale.MEDIUM -> 24.sp
+    SubtitleScale.LARGE -> 32.sp
+}
+
+private const val CLOCK_REFRESH_MS = 15_000L

@@ -10,6 +10,19 @@ data class SubtitleTrackOption(
     val mimeType: String? = null,
 )
 
+data class NextEpisodeHint(
+    val tmdbId: Long,
+    val imdbId: String?,
+    val seasonNumber: Int,
+    val episodeNumber: Int,
+    val episodeTitle: String,
+    val backdropUrl: String? = null,
+    val streamTitle: String,
+    val seriesTitle: String = "",
+    val posterUrl: String? = null,
+    val remainingEpisodesInSeason: List<NextEpisodeHint> = emptyList(),
+)
+
 /**
  * Playable media handoff contract shared between NexTV UI surfaces and the Media3 player.
  */
@@ -34,6 +47,7 @@ sealed interface PlaybackRequest {
         val mediaType: String = "movie",
         val fallbackCandidates: List<DebridCandidate> = emptyList(),
         val externalSubtitles: List<SubtitleTrackOption> = emptyList(),
+        val nextEpisodeHint: NextEpisodeHint? = null,
     ) : PlaybackRequest
 }
 

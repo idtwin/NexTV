@@ -9,40 +9,26 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.List
-import androidx.compose.material.icons.rounded.FastForward
-import androidx.compose.material.icons.rounded.FastRewind
-import androidx.compose.material.icons.rounded.Pause
-import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -51,30 +37,25 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.text.Cue
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
-import androidx.media3.ui.compose.material3.indicator.ProgressSlider
-import androidx.tv.material3.Icon
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
-import com.nextv.core.crypto.SubtitleScale
-import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVTextPrimary
-import com.nextv.ui.theme.NexTVTextSecondary
+import com.nextv.player.ui.CinematicChannelDrawer
+import com.nextv.player.ui.CinematicErrorOverlay
+import com.nextv.player.ui.CinematicLiveInfoBanner
+import com.nextv.player.ui.CinematicNextEpisodePickerSheet
+import com.nextv.player.ui.CinematicPlayerHud
+import com.nextv.player.ui.CinematicQuickSeekFeedback
+import com.nextv.player.ui.CinematicResumeDialog
+import com.nextv.player.ui.CinematicSubtitlesOverlay
+import com.nextv.player.ui.CinematicTrackSheet
+import com.nextv.player.ui.CinematicUpNextCard
+import com.nextv.player.ui.GlassStatusPill
 import kotlinx.coroutines.delay
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -88,15 +69,27 @@ fun PlayerScreen(
     val activePlayer by viewModel.player.collectAsStateWithLifecycle()
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val rootFocusRequester = remember { FocusRequester() }
+    val hiddenSurfaceFocusRequester = remember { FocusRequester() }
+    val scrubberFocusRequester = remember { FocusRequester() }
     val hudPlayPauseRequester = remember { FocusRequester() }
     val drawerActiveRequester = remember { FocusRequester() }
     val trackTabRequester = remember { FocusRequester() }
     val resumeButtonRequester = remember { FocusRequester() }
     val errorPrimaryRequester = remember { FocusRequester() }
+    val upNextPlayNowRequester = remember { FocusRequester() }
+    val nextEpisodeOptionRequester = remember { FocusRequester() }
+
+    val handledKeyDowns = remember { mutableSetOf<Key>() }
 
     var hudVisible by remember(request) { mutableStateOf(request is PlaybackRequest.VodStream) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
+    var hudFocusRequestSerial by remember { mutableIntStateOf(0) }
+    var pendingHudFocusTarget by remember { mutableStateOf(HudFocusTarget.PLAY_PAUSE) }
+    var focusedHudTarget by remember { mutableStateOf(HudFocusTarget.PLAY_PAUSE) }
+
+    var quickSeekDeltaMs by remember { mutableLongStateOf(0L) }
+    var quickSeekShowMiniProgress by remember { mutableStateOf(false) }
+    var quickSeekTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(request) {
         viewModel.startPlayback(request)
@@ -120,6 +113,7 @@ fun PlayerScreen(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            handledKeyDowns.clear()
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.exitPlayback()
         }
@@ -138,144 +132,253 @@ fun PlayerScreen(
         }
     }
 
-    val modalOpen = uiState.pendingResumePositionMs != null ||
-        uiState.errorMessage != null ||
-        uiState.showTrackPicker ||
-        uiState.showChannelDrawer
+    val isBlockingModalOpen = uiState.pendingResumePositionMs != null || uiState.errorMessage != null
+    val isOverlayOpen = uiState.showTrackPicker || uiState.showChannelDrawer || uiState.nextEpisodePicker.isOpen
+    val uiMode = when {
+        isBlockingModalOpen -> PlayerUiMode.MODAL_BLOCKING
+        isOverlayOpen -> PlayerUiMode.OVERLAY_OPEN
+        hudVisible -> PlayerUiMode.HUD_VISIBLE
+        else -> PlayerUiMode.HUD_HIDDEN
+    }
 
+    LaunchedEffect(quickSeekTick) {
+        if (quickSeekTick > 0) {
+            delay(QUICK_SEEK_FEEDBACK_MS)
+            quickSeekDeltaMs = 0L
+            quickSeekShowMiniProgress = false
+        }
+    }
+
+    LaunchedEffect(uiState.streamUrl) {
+        quickSeekDeltaMs = 0L
+        quickSeekShowMiniProgress = false
+    }
+
+    // 5-second HUD auto-hide timer; resets on every D-pad event and pauses while paused or overlay/modal open.
     LaunchedEffect(
-        hudVisible,
+        uiMode,
         hudInteractionTick,
-        uiState.isPlaying,
-        modalOpen,
+        uiState.isPaused,
+        uiState.isBuffering,
     ) {
-        if (hudVisible && !modalOpen && uiState.isPlaying) {
+        if (uiMode == PlayerUiMode.HUD_VISIBLE && !uiState.isPaused) {
             delay(HUD_AUTO_HIDE_MS)
             hudVisible = false
         }
     }
 
-    LaunchedEffect(
-        uiState.pendingResumePositionMs,
-        uiState.errorMessage,
-        uiState.showTrackPicker,
-        uiState.showChannelDrawer,
-        hudVisible,
-    ) {
+    // Manage focus deterministically across states without stealing focus back from already-focused HUD rows.
+    LaunchedEffect(uiMode, hudFocusRequestSerial) {
         withFrameNanos { }
-        when {
-            uiState.pendingResumePositionMs != null -> runCatching { resumeButtonRequester.requestFocus() }
-            uiState.errorMessage != null -> runCatching { errorPrimaryRequester.requestFocus() }
-            uiState.showTrackPicker -> runCatching { trackTabRequester.requestFocus() }
-            uiState.showChannelDrawer -> runCatching { drawerActiveRequester.requestFocus() }
-            hudVisible -> runCatching { hudPlayPauseRequester.requestFocus() }
-            else -> runCatching { rootFocusRequester.requestFocus() }
+        withFrameNanos { }
+        when (uiMode) {
+            PlayerUiMode.MODAL_BLOCKING -> {
+                if (uiState.pendingResumePositionMs != null) {
+                    runCatching { resumeButtonRequester.requestFocus() }
+                } else if (uiState.errorMessage != null) {
+                    runCatching { errorPrimaryRequester.requestFocus() }
+                }
+            }
+            PlayerUiMode.OVERLAY_OPEN -> {
+                when {
+                    uiState.nextEpisodePicker.isOpen -> runCatching { nextEpisodeOptionRequester.requestFocus() }
+                    uiState.showTrackPicker -> runCatching { trackTabRequester.requestFocus() }
+                    uiState.showChannelDrawer -> runCatching { drawerActiveRequester.requestFocus() }
+                }
+            }
+            PlayerUiMode.HUD_VISIBLE -> {
+                val targetRequester = if (!uiState.isLive && pendingHudFocusTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+                    focusedHudTarget = HudFocusTarget.TIMELINE_SCRUBBER
+                    scrubberFocusRequester
+                } else {
+                    focusedHudTarget = HudFocusTarget.PLAY_PAUSE
+                    hudPlayPauseRequester
+                }
+                runCatching { targetRequester.requestFocus() }
+            }
+            PlayerUiMode.HUD_HIDDEN -> {
+                if (!uiState.isLive && uiState.showUpNextCard) {
+                    runCatching { upNextPlayNowRequester.requestFocus() }
+                } else {
+                    runCatching { hiddenSurfaceFocusRequester.requestFocus() }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiMode, uiState.showUpNextCard) {
+        if (uiMode == PlayerUiMode.HUD_HIDDEN) {
+            withFrameNanos { }
+            if (!uiState.isLive && uiState.showUpNextCard) {
+                runCatching { upNextPlayNowRequester.requestFocus() }
+            } else {
+                runCatching { hiddenSurfaceFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.selectedTrackTab, uiState.showTrackPicker) {
+        if (uiState.showTrackPicker) {
+            withFrameNanos { }
+            runCatching { trackTabRequester.requestFocus() }
+        }
+    }
+
+    val performAction: (PlayerKeyAction) -> Boolean = { action ->
+        when (action) {
+            is PlayerKeyAction.PassThrough -> {
+                if (action.resetHudTimer) {
+                    hudInteractionTick += 1
+                }
+                false
+            }
+            is PlayerKeyAction.ConsumeNoOp -> {
+                if (action.resetHudTimer) {
+                    hudInteractionTick += 1
+                }
+                true
+            }
+            is PlayerKeyAction.WakeHud -> {
+                pendingHudFocusTarget = action.focusTarget
+                hudVisible = true
+                hudInteractionTick += 1
+                hudFocusRequestSerial += 1
+                true
+            }
+            PlayerKeyAction.HideHud -> {
+                hudVisible = false
+                true
+            }
+            is PlayerKeyAction.QuickSeek -> {
+                viewModel.seekBy(action.deltaMs)
+                quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, action.deltaMs)
+                quickSeekShowMiniProgress = action.showMiniPreview && !hudVisible
+                quickSeekTick += 1
+                if (action.resetHudTimer) {
+                    hudInteractionTick += 1
+                }
+                true
+            }
+            PlayerKeyAction.FocusActionRow -> {
+                focusedHudTarget = HudFocusTarget.PLAY_PAUSE
+                pendingHudFocusTarget = HudFocusTarget.PLAY_PAUSE
+                hudInteractionTick += 1
+                runCatching { hudPlayPauseRequester.requestFocus() }
+                true
+            }
+            is PlayerKeyAction.TogglePlayPause -> {
+                viewModel.togglePlayPause()
+                if (action.wakeHud && !hudVisible) {
+                    pendingHudFocusTarget = HudFocusTarget.PLAY_PAUSE
+                    hudVisible = true
+                    hudFocusRequestSerial += 1
+                }
+                hudInteractionTick += 1
+                true
+            }
+            is PlayerKeyAction.SetPlaying -> {
+                viewModel.setPlaying(action.play)
+                if (action.wakeHud && !hudVisible) {
+                    pendingHudFocusTarget = HudFocusTarget.PLAY_PAUSE
+                    hudVisible = true
+                    hudFocusRequestSerial += 1
+                }
+                hudInteractionTick += 1
+                true
+            }
+            is PlayerKeyAction.ZapChannel -> {
+                viewModel.zapRelative(action.delta)
+                true
+            }
+            PlayerKeyAction.OpenChannelSwitcher -> {
+                viewModel.toggleChannelDrawer(true)
+                true
+            }
+            PlayerKeyAction.CloseOverlay -> {
+                when {
+                    uiState.nextEpisodePicker.isOpen -> viewModel.closeNextEpisodePicker()
+                    uiState.showTrackPicker -> viewModel.toggleTrackPicker(false)
+                    uiState.showChannelDrawer -> viewModel.toggleChannelDrawer(false)
+                }
+                if (hudVisible) {
+                    hudInteractionTick += 1
+                    hudFocusRequestSerial += 1
+                }
+                true
+            }
+            PlayerKeyAction.DismissUpNext -> {
+                viewModel.dismissUpNextCard()
+                true
+            }
+            PlayerKeyAction.ExitPlayer -> {
+                viewModel.exitPlayback()
+                onExit()
+                true
+            }
         }
     }
 
     BackHandler(enabled = true) {
-        when {
-            uiState.pendingResumePositionMs != null -> {
-                viewModel.exitPlayback()
-                onExit()
-            }
-            uiState.showTrackPicker -> viewModel.toggleTrackPicker(false)
-            uiState.showChannelDrawer -> viewModel.toggleChannelDrawer(false)
-            hudVisible -> hudVisible = false
-            else -> {
-                viewModel.exitPlayback()
-                onExit()
-            }
-        }
+        val action = PlayerKeyRouter.route(
+            context = PlayerKeyContext(
+                mode = uiMode,
+                isLive = uiState.isLive,
+                focusedHudTarget = focusedHudTarget,
+                upNextCardVisible = uiState.showUpNextCard,
+            ),
+            key = PlayerKey.BACK,
+        )
+        performAction(action)
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .focusRequester(rootFocusRequester)
             .onPreviewKeyEvent { keyEvent ->
+                val playerKey = keyEvent.key.toPlayerKey()
+                if (playerKey == PlayerKey.BACK) {
+                    return@onPreviewKeyEvent false
+                }
+                if (keyEvent.type == KeyEventType.KeyUp) {
+                    return@onPreviewKeyEvent handledKeyDowns.remove(keyEvent.key)
+                }
                 if (keyEvent.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
-                if (modalOpen) {
-                    return@onPreviewKeyEvent false
-                }
-                if (hudVisible) {
-                    hudInteractionTick += 1
-                    return@onPreviewKeyEvent false
-                }
 
-                if (uiState.isLive) {
-                    when (keyEvent.key) {
-                        Key.DirectionUp -> {
-                            viewModel.zapRelative(-1)
-                            true
-                        }
-                        Key.DirectionDown -> {
-                            viewModel.zapRelative(+1)
-                            true
-                        }
-                        Key.ChannelUp -> {
-                            viewModel.zapRelative(+1)
-                            true
-                        }
-                        Key.ChannelDown -> {
-                            viewModel.zapRelative(-1)
-                            true
-                        }
-                        Key.DirectionLeft, Key.Menu -> {
-                            viewModel.toggleChannelDrawer(true)
-                            true
-                        }
-                        Key.DirectionRight, Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                            viewModel.togglePlayPause()
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        else -> false
-                    }
-                } else {
-                    when (keyEvent.key) {
-                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter,
-                        Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                            viewModel.togglePlayPause()
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        Key.DirectionLeft, Key.MediaRewind -> {
-                            viewModel.seekBy(-SEEK_BACK_MS)
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        Key.DirectionRight, Key.MediaFastForward -> {
-                            viewModel.seekBy(SEEK_FORWARD_MS)
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
-                            hudVisible = true
-                            hudInteractionTick += 1
-                            true
-                        }
-                        else -> false
-                    }
+                val action = PlayerKeyRouter.route(
+                    context = PlayerKeyContext(
+                        mode = uiMode,
+                        isLive = uiState.isLive,
+                        focusedHudTarget = focusedHudTarget,
+                        upNextCardVisible = uiState.showUpNextCard,
+                    ),
+                    key = playerKey,
+                )
+                val consumed = performAction(action)
+                if (consumed) {
+                    handledKeyDowns.add(keyEvent.key)
                 }
-            }
-            .focusable(),
+                consumed
+            },
     ) {
+        // Non-focusable anchor active only while HUD & overlays are hidden so D-pad events never fight HUD buttons.
+        Box(
+            modifier = Modifier
+                .size(1.dp)
+                .focusRequester(hiddenSurfaceFocusRequester)
+                .focusProperties {
+                    canFocus = uiMode == PlayerUiMode.HUD_HIDDEN && !uiState.showUpNextCard
+                }
+                .focusable(),
+        )
+
         ContentFrame(
             player = activePlayer,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = false },
             contentScale = ContentScale.Fit,
             keepContentOnReset = false,
             shutter = {
@@ -288,12 +391,13 @@ fun PlayerScreen(
         )
 
         if (uiState.cues.isNotEmpty()) {
-            val bottomOffset = if (hudVisible || (uiState.isLive && uiState.showLiveInfoBanner)) {
-                168.dp
-            } else {
-                44.dp
+            val bottomOffset = when {
+                uiMode == PlayerUiMode.HUD_VISIBLE -> 176.dp
+                quickSeekShowMiniProgress && quickSeekDeltaMs != 0L -> 108.dp
+                uiState.isLive && uiState.showLiveInfoBanner -> 172.dp
+                else -> 46.dp
             }
-            PlayerSubtitlesOverlay(
+            CinematicSubtitlesOverlay(
                 cues = uiState.cues,
                 scale = uiState.subtitleScale,
                 modifier = Modifier
@@ -302,63 +406,105 @@ fun PlayerScreen(
             )
         }
 
-        if ((uiState.isBuffering || uiState.isResolvingFailover) && uiState.errorMessage == null) {
+        if ((uiState.isBuffering || uiState.isResolvingFailover || uiState.isLoadingNextEpisode) &&
+            uiState.errorMessage == null &&
+            uiState.pendingResumePositionMs == null
+        ) {
             val statusLabel = when {
+                uiState.isLoadingNextEpisode -> "Loading next episode..."
                 uiState.isResolvingFailover -> "Switching to next Debrid source..."
                 uiState.reconnectingAttempt != null ->
                     "Reconnecting (${uiState.reconnectingAttempt}/${uiState.reconnectingMaxAttempts})..."
                 else -> "Buffering..."
             }
-            BufferingStatusPill(
+            GlassStatusPill(
                 label = statusLabel,
                 isWarning = uiState.reconnectingAttempt != null || uiState.isResolvingFailover,
                 modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(24.dp),
+                    .align(Alignment.TopCenter)
+                    .padding(top = 26.dp),
             )
         }
 
+        val showSeekPill = quickSeekDeltaMs != 0L
+        val showPausedPill = uiState.isPaused && uiMode == PlayerUiMode.HUD_HIDDEN && !showSeekPill
+        val centerPillText = when {
+            showSeekPill -> {
+                val seconds = (quickSeekDeltaMs / 1_000L).toInt()
+                if (seconds > 0) "+${seconds}s" else "${seconds}s"
+            }
+            showPausedPill -> "Paused"
+            else -> null
+        }
+
+        CinematicQuickSeekFeedback(
+            visible = showSeekPill || showPausedPill,
+            centerPillText = centerPillText,
+            isPausedPill = showPausedPill,
+            showMiniProgress = quickSeekShowMiniProgress && showSeekPill,
+            currentPositionMs = uiState.currentPositionMs,
+            bufferedPositionMs = uiState.bufferedPositionMs,
+            durationMs = uiState.durationMs,
+        )
+
         AnimatedVisibility(
-            visible = uiState.isLive && uiState.showLiveInfoBanner && !hudVisible && !modalOpen,
+            visible = uiState.isLive &&
+                uiState.showLiveInfoBanner &&
+                uiMode == PlayerUiMode.HUD_HIDDEN,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(horizontal = 36.dp, vertical = 28.dp),
+                .padding(horizontal = 40.dp, vertical = 28.dp),
         ) {
             uiState.currentLiveInfo?.let { info ->
-                LiveInfoBanner(
+                val liveBadges = uiState.streamBadges.ifEmpty {
+                    uiState.videoAudioBadge?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+                }
+                CinematicLiveInfoBanner(
                     info = info,
-                    videoAudioBadge = uiState.videoAudioBadge,
+                    streamBadges = liveBadges,
                 )
             }
         }
 
         AnimatedVisibility(
-            visible = hudVisible && !modalOpen,
+            visible = uiMode == PlayerUiMode.HUD_VISIBLE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
-            PlayerHudOverlay(
+            CinematicPlayerHud(
                 uiState = uiState,
-                player = activePlayer,
+                hudInteractable = uiMode == PlayerUiMode.HUD_VISIBLE,
+                scrubberFocusRequester = scrubberFocusRequester,
                 playPauseFocusRequester = hudPlayPauseRequester,
+                onFocusTargetChanged = { target -> focusedHudTarget = target },
                 onInteract = { hudInteractionTick += 1 },
                 onTogglePlayPause = {
                     viewModel.togglePlayPause()
                     hudInteractionTick += 1
                 },
                 onSeekBack = {
-                    viewModel.seekBy(-SEEK_BACK_MS)
+                    val delta = -PlayerKeyRouter.QUICK_SEEK_STEP_MS
+                    viewModel.seekBy(delta)
+                    quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, delta)
+                    quickSeekShowMiniProgress = false
+                    quickSeekTick += 1
                     hudInteractionTick += 1
                 },
                 onSeekForward = {
-                    viewModel.seekBy(SEEK_FORWARD_MS)
+                    val delta = PlayerKeyRouter.QUICK_SEEK_STEP_MS
+                    viewModel.seekBy(delta)
+                    quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, delta)
+                    quickSeekShowMiniProgress = false
+                    quickSeekTick += 1
                     hudInteractionTick += 1
                 },
                 onOpenChannels = { viewModel.toggleChannelDrawer(true) },
-                onOpenTrackPicker = { viewModel.toggleTrackPicker(true) },
+                onOpenAudioSheet = { viewModel.openTrackPicker(TrackPickerTab.AUDIO) },
+                onOpenSubtitleSheet = { viewModel.openTrackPicker(TrackPickerTab.SUBTITLES) },
+                onPlayNextEpisode = { viewModel.playNextEpisode() },
                 onExit = {
                     viewModel.exitPlayback()
                     onExit()
@@ -366,34 +512,85 @@ fun PlayerScreen(
             )
         }
 
+        AnimatedVisibility(
+            visible = !uiState.isLive &&
+                uiState.showUpNextCard &&
+                uiMode == PlayerUiMode.HUD_HIDDEN,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 40.dp, bottom = 32.dp),
+        ) {
+            uiState.nextEpisodeHint?.let { hint ->
+                CinematicUpNextCard(
+                    hint = hint,
+                    playNowRequester = upNextPlayNowRequester,
+                    onPlayNow = viewModel::playNextEpisode,
+                    onDismiss = viewModel::dismissUpNextCard,
+                )
+            }
+        }
+
         if (uiState.showChannelDrawer) {
-            LiveChannelDrawer(
+            CinematicChannelDrawer(
                 channels = uiState.liveChannels,
                 activeChannelId = uiState.currentLiveChannel?.id,
                 favoritesOnly = uiState.liveDrawerFavoritesOnly,
                 drawerActiveRequester = drawerActiveRequester,
                 onToggleFavoritesOnly = viewModel::toggleLiveDrawerFavoritesOnly,
                 onSelectChannel = viewModel::selectChannel,
-                onClose = { viewModel.toggleChannelDrawer(false) },
+                onClose = {
+                    viewModel.toggleChannelDrawer(false)
+                    if (hudVisible) {
+                        hudInteractionTick += 1
+                        hudFocusRequestSerial += 1
+                    }
+                },
             )
         }
 
         if (uiState.showTrackPicker) {
-            TrackPickerSheet(
+            CinematicTrackSheet(
                 selectedTab = uiState.selectedTrackTab,
                 audioTracks = uiState.audioTracks,
                 subtitleTracks = uiState.subtitleTracks,
+                subtitleScale = uiState.subtitleScale,
+                liveCues = uiState.cues,
                 tabFocusRequester = trackTabRequester,
                 onSelectTab = viewModel::selectTrackTab,
                 onSelectAudio = viewModel::selectAudioTrack,
                 onSelectSubtitle = viewModel::selectSubtitleTrack,
-                onClose = { viewModel.toggleTrackPicker(false) },
+                onSelectSubtitleScale = viewModel::updateSubtitleScale,
+                onClose = {
+                    viewModel.toggleTrackPicker(false)
+                    if (hudVisible) {
+                        hudInteractionTick += 1
+                        hudFocusRequestSerial += 1
+                    }
+                },
+            )
+        }
+
+        if (uiState.nextEpisodePicker.isOpen) {
+            CinematicNextEpisodePickerSheet(
+                pickerState = uiState.nextEpisodePicker,
+                firstOptionRequester = nextEpisodeOptionRequester,
+                onSelectOption = viewModel::selectNextEpisodeStream,
+                onClose = {
+                    viewModel.closeNextEpisodePicker()
+                    if (hudVisible) {
+                        hudInteractionTick += 1
+                        hudFocusRequestSerial += 1
+                    }
+                },
             )
         }
 
         uiState.pendingResumePositionMs?.let { savedPos ->
-            ResumePromptDialog(
+            CinematicResumeDialog(
                 title = uiState.title,
+                subtitle = uiState.subtitleText,
                 savedPositionMs = savedPos,
                 durationMs = uiState.durationMs,
                 resumeRequester = resumeButtonRequester,
@@ -407,7 +604,7 @@ fun PlayerScreen(
         }
 
         uiState.errorMessage?.let { msg ->
-            PlayerErrorOverlay(
+            CinematicErrorOverlay(
                 title = uiState.title,
                 errorMessage = msg,
                 canRetry = uiState.streamUrl.isNotBlank(),
@@ -425,282 +622,16 @@ fun PlayerScreen(
     }
 }
 
-@Composable
-private fun PlayerHudOverlay(
-    uiState: PlayerUiState,
-    player: androidx.media3.common.Player?,
-    playPauseFocusRequester: FocusRequester,
-    onInteract: () -> Unit,
-    onTogglePlayPause: () -> Unit,
-    onSeekBack: () -> Unit,
-    onSeekForward: () -> Unit,
-    onOpenChannels: () -> Unit,
-    onOpenTrackPicker: () -> Unit,
-    onExit: () -> Unit,
+private fun accumulateSeekDelta(
+    currentDeltaMs: Long,
+    nextStepMs: Long,
+): Long = if (
+    (currentDeltaMs > 0L && nextStepMs < 0L) ||
+    (currentDeltaMs < 0L && nextStepMs > 0L)
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Black.copy(alpha = 0.82f),
-                            Color.Transparent,
-                        ),
-                    ),
-                )
-                .padding(horizontal = 36.dp, vertical = 22.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (uiState.isLive) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(5.dp))
-                                .background(NexTVLiveRed.copy(alpha = 0.24f))
-                                .border(1.dp, NexTVLiveRed, RoundedCornerShape(5.dp))
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = "LIVE",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = NexTVLiveRed,
-                            )
-                        }
-                    }
-                    Text(
-                        text = uiState.title,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = NexTVTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                uiState.subtitleText?.takeIf { it.isNotBlank() }?.let { sub ->
-                    Text(
-                        text = sub,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            uiState.videoAudioBadge?.takeIf { it.isNotBlank() }?.let { badge ->
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(NexTVBackground.copy(alpha = 0.85f))
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = badge,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NexTVAmber,
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Black.copy(alpha = 0.88f),
-                        ),
-                    ),
-                )
-                .padding(horizontal = 36.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (uiState.isLive) {
-                uiState.currentLiveInfo?.let { info ->
-                    LiveInfoBanner(
-                        info = info,
-                        videoAudioBadge = null,
-                    )
-                }
-            } else if (player != null) {
-                androidx.compose.material3.MaterialTheme(
-                    colorScheme = androidx.compose.material3.darkColorScheme(
-                        primary = NexTVAmber,
-                        surfaceVariant = NexTVBorder,
-                        onSurface = NexTVTextPrimary,
-                    ),
-                ) {
-                    ProgressSlider(
-                        player = player,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onPreviewKeyEvent {
-                                onInteract()
-                                false
-                            },
-                    )
-                }
-
-                val remaining = (uiState.durationMs - uiState.currentPositionMs).coerceAtLeast(0L)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = formatDurationMs(uiState.currentPositionMs),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NexTVTextPrimary,
-                    )
-                    Text(
-                        text = if (uiState.durationMs > 0L) "-${formatDurationMs(remaining)}" else "--:--",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = NexTVTextSecondary,
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (!uiState.isLive) {
-                        PlayerActionButton(
-                            label = "-10s",
-                            icon = Icons.Rounded.FastRewind,
-                            accentColor = NexTVTextPrimary,
-                            onClick = onSeekBack,
-                        )
-                    }
-
-                    PlayerActionButton(
-                        label = if (uiState.isPlaying) "Pause" else "Play",
-                        icon = if (uiState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        accentColor = NexTVAmber,
-                        modifier = Modifier.focusRequester(playPauseFocusRequester),
-                        onClick = onTogglePlayPause,
-                    )
-
-                    if (!uiState.isLive) {
-                        PlayerActionButton(
-                            label = "+30s",
-                            icon = Icons.Rounded.FastForward,
-                            accentColor = NexTVTextPrimary,
-                            onClick = onSeekForward,
-                        )
-                    }
-
-                    if (uiState.isLive) {
-                        PlayerActionButton(
-                            label = "Channels",
-                            icon = Icons.AutoMirrored.Rounded.List,
-                            accentColor = NexTVTextPrimary,
-                            onClick = onOpenChannels,
-                        )
-                    }
-
-                    PlayerActionButton(
-                        label = "Audio & Subtitles",
-                        icon = Icons.Rounded.Subtitles,
-                        accentColor = NexTVTextPrimary,
-                        onClick = onOpenTrackPicker,
-                    )
-                }
-
-                PlayerActionButton(
-                    label = "Exit",
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    accentColor = NexTVTextSecondary,
-                    onClick = onExit,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun PlayerSubtitlesOverlay(
-    cues: List<Cue>,
-    scale: SubtitleScale,
-    modifier: Modifier = Modifier,
-) {
-    val fontSize = when (scale) {
-        SubtitleScale.SMALL -> 18.sp
-        SubtitleScale.MEDIUM -> 24.sp
-        SubtitleScale.LARGE -> 32.sp
-    }
-    val lineText = remember(cues) {
-        cues.mapNotNull { it.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
-            .joinToString("\n")
-    }
-    if (lineText.isEmpty()) return
-
-    Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = 14.dp, vertical = 7.dp),
-    ) {
-        Text(
-            text = lineText,
-            color = Color.White,
-            fontSize = fontSize,
-            lineHeight = fontSize * 1.25f,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
-        )
-    }
-}
-
-@Composable
-private fun BufferingStatusPill(
-    label: String,
-    isWarning: Boolean,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(RoundedCornerShape(999.dp))
-            .background(NexTVBackground.copy(alpha = 0.88f))
-            .border(
-                width = 1.dp,
-                color = if (isWarning) NexTVAmber else NexTVBorder,
-                shape = RoundedCornerShape(999.dp),
-            )
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        androidx.compose.material3.CircularProgressIndicator(
-            modifier = Modifier.size(16.dp),
-            strokeWidth = 2.dp,
-            color = NexTVAmber,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (isWarning) NexTVAmber else NexTVTextPrimary,
-        )
-    }
+    nextStepMs
+} else {
+    currentDeltaMs + nextStepMs
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -710,5 +641,4 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 private const val HUD_AUTO_HIDE_MS = 5_000L
-private const val SEEK_BACK_MS = 10_000L
-private const val SEEK_FORWARD_MS = 30_000L
+private const val QUICK_SEEK_FEEDBACK_MS = 1_600L

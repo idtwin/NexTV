@@ -1,0 +1,281 @@
+package com.nextv.player
+
+import androidx.compose.ui.input.key.Key
+
+enum class PlayerUiMode {
+    HUD_HIDDEN,
+    HUD_VISIBLE,
+    OVERLAY_OPEN,
+    MODAL_BLOCKING,
+}
+
+enum class HudFocusTarget {
+    TIMELINE_SCRUBBER,
+    PLAY_PAUSE,
+    ACTION_ROW,
+}
+
+enum class PlayerKey {
+    DPAD_UP,
+    DPAD_DOWN,
+    DPAD_LEFT,
+    DPAD_RIGHT,
+    DPAD_CENTER,
+    ENTER,
+    MEDIA_PLAY_PAUSE,
+    MEDIA_PLAY,
+    MEDIA_PAUSE,
+    MEDIA_REWIND,
+    MEDIA_FAST_FORWARD,
+    CHANNEL_UP,
+    CHANNEL_DOWN,
+    MENU,
+    BACK,
+    OTHER,
+}
+
+data class PlayerKeyContext(
+    val mode: PlayerUiMode,
+    val isLive: Boolean,
+    val focusedHudTarget: HudFocusTarget = HudFocusTarget.PLAY_PAUSE,
+    val upNextCardVisible: Boolean = false,
+)
+
+sealed interface PlayerKeyAction {
+    data class PassThrough(val resetHudTimer: Boolean = false) : PlayerKeyAction
+    data class ConsumeNoOp(val resetHudTimer: Boolean = false) : PlayerKeyAction
+    data class WakeHud(val focusTarget: HudFocusTarget) : PlayerKeyAction
+    data object HideHud : PlayerKeyAction
+    data class QuickSeek(
+        val deltaMs: Long,
+        val showMiniPreview: Boolean,
+        val resetHudTimer: Boolean,
+    ) : PlayerKeyAction
+    data object FocusActionRow : PlayerKeyAction
+    data class TogglePlayPause(val wakeHud: Boolean) : PlayerKeyAction
+    data class SetPlaying(val play: Boolean, val wakeHud: Boolean) : PlayerKeyAction
+    data class ZapChannel(val delta: Int) : PlayerKeyAction
+    data object OpenChannelSwitcher : PlayerKeyAction
+    data object CloseOverlay : PlayerKeyAction
+    data object DismissUpNext : PlayerKeyAction
+    data object ExitPlayer : PlayerKeyAction
+}
+
+/**
+ * Pure, framework-independent state machine governing Android TV D-pad and media remote routing
+ * across HUD hidden, HUD visible, overlay sheet/drawer, and blocking modal player states.
+ */
+object PlayerKeyRouter {
+    const val QUICK_SEEK_STEP_MS = 10_000L
+
+    fun route(
+        context: PlayerKeyContext,
+        key: PlayerKey,
+    ): PlayerKeyAction = when (context.mode) {
+        PlayerUiMode.MODAL_BLOCKING -> routeModalBlocking(key)
+        PlayerUiMode.OVERLAY_OPEN -> routeOverlayOpen(key)
+        PlayerUiMode.HUD_HIDDEN -> routeHudHidden(context, key)
+        PlayerUiMode.HUD_VISIBLE -> routeHudVisible(context, key)
+    }
+
+    private fun routeModalBlocking(key: PlayerKey): PlayerKeyAction = when (key) {
+        PlayerKey.BACK -> PlayerKeyAction.ExitPlayer
+        PlayerKey.DPAD_UP,
+        PlayerKey.DPAD_DOWN,
+        PlayerKey.DPAD_LEFT,
+        PlayerKey.DPAD_RIGHT,
+        PlayerKey.DPAD_CENTER,
+        PlayerKey.ENTER,
+        -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+        else -> PlayerKeyAction.ConsumeNoOp(resetHudTimer = false)
+    }
+
+    private fun routeOverlayOpen(key: PlayerKey): PlayerKeyAction = when (key) {
+        PlayerKey.BACK -> PlayerKeyAction.CloseOverlay
+        PlayerKey.DPAD_UP,
+        PlayerKey.DPAD_DOWN,
+        PlayerKey.DPAD_LEFT,
+        PlayerKey.DPAD_RIGHT,
+        PlayerKey.DPAD_CENTER,
+        PlayerKey.ENTER,
+        -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+        else -> PlayerKeyAction.ConsumeNoOp(resetHudTimer = false)
+    }
+
+    private fun routeHudHidden(
+        context: PlayerKeyContext,
+        key: PlayerKey,
+    ): PlayerKeyAction {
+        if (!context.isLive && context.upNextCardVisible) {
+            return when (key) {
+                PlayerKey.BACK -> PlayerKeyAction.DismissUpNext
+                PlayerKey.DPAD_LEFT,
+                PlayerKey.DPAD_RIGHT,
+                PlayerKey.DPAD_CENTER,
+                PlayerKey.ENTER,
+                -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+                PlayerKey.DPAD_UP -> PlayerKeyAction.WakeHud(HudFocusTarget.TIMELINE_SCRUBBER)
+                PlayerKey.DPAD_DOWN,
+                PlayerKey.MENU,
+                -> PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
+                PlayerKey.MEDIA_PLAY_PAUSE -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
+                PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = true)
+                PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = true)
+                PlayerKey.MEDIA_REWIND -> PlayerKeyAction.QuickSeek(
+                    deltaMs = -QUICK_SEEK_STEP_MS,
+                    showMiniPreview = true,
+                    resetHudTimer = false,
+                )
+                PlayerKey.MEDIA_FAST_FORWARD -> PlayerKeyAction.QuickSeek(
+                    deltaMs = QUICK_SEEK_STEP_MS,
+                    showMiniPreview = true,
+                    resetHudTimer = false,
+                )
+                else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+            }
+        }
+
+        if (context.isLive) {
+            return when (key) {
+                PlayerKey.BACK -> PlayerKeyAction.ExitPlayer
+                PlayerKey.DPAD_UP -> PlayerKeyAction.ZapChannel(-1)
+                PlayerKey.DPAD_DOWN -> PlayerKeyAction.ZapChannel(+1)
+                PlayerKey.CHANNEL_UP -> PlayerKeyAction.ZapChannel(+1)
+                PlayerKey.CHANNEL_DOWN -> PlayerKeyAction.ZapChannel(-1)
+                PlayerKey.DPAD_LEFT,
+                PlayerKey.MENU,
+                -> PlayerKeyAction.OpenChannelSwitcher
+                PlayerKey.DPAD_RIGHT -> PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
+                PlayerKey.DPAD_CENTER,
+                PlayerKey.ENTER,
+                PlayerKey.MEDIA_PLAY_PAUSE,
+                -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
+                PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = true)
+                PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = true)
+                else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+            }
+        }
+
+        return when (key) {
+            PlayerKey.BACK -> PlayerKeyAction.ExitPlayer
+            PlayerKey.DPAD_UP -> PlayerKeyAction.WakeHud(HudFocusTarget.TIMELINE_SCRUBBER)
+            PlayerKey.DPAD_DOWN,
+            PlayerKey.MENU,
+            -> PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
+            PlayerKey.DPAD_LEFT,
+            PlayerKey.MEDIA_REWIND,
+            -> PlayerKeyAction.QuickSeek(
+                deltaMs = -QUICK_SEEK_STEP_MS,
+                showMiniPreview = true,
+                resetHudTimer = false,
+            )
+            PlayerKey.DPAD_RIGHT,
+            PlayerKey.MEDIA_FAST_FORWARD,
+            -> PlayerKeyAction.QuickSeek(
+                deltaMs = QUICK_SEEK_STEP_MS,
+                showMiniPreview = true,
+                resetHudTimer = false,
+            )
+            PlayerKey.DPAD_CENTER,
+            PlayerKey.ENTER,
+            PlayerKey.MEDIA_PLAY_PAUSE,
+            -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
+            PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = true)
+            PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = true)
+            else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+        }
+    }
+
+    private fun routeHudVisible(
+        context: PlayerKeyContext,
+        key: PlayerKey,
+    ): PlayerKeyAction = when (key) {
+        PlayerKey.BACK -> PlayerKeyAction.HideHud
+        PlayerKey.MEDIA_PLAY_PAUSE -> PlayerKeyAction.TogglePlayPause(wakeHud = false)
+        PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = false)
+        PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = false)
+        PlayerKey.MEDIA_REWIND -> if (!context.isLive) {
+            PlayerKeyAction.QuickSeek(
+                deltaMs = -QUICK_SEEK_STEP_MS,
+                showMiniPreview = false,
+                resetHudTimer = true,
+            )
+        } else {
+            PlayerKeyAction.ConsumeNoOp(resetHudTimer = true)
+        }
+        PlayerKey.MEDIA_FAST_FORWARD -> if (!context.isLive) {
+            PlayerKeyAction.QuickSeek(
+                deltaMs = QUICK_SEEK_STEP_MS,
+                showMiniPreview = false,
+                resetHudTimer = true,
+            )
+        } else {
+            PlayerKeyAction.ConsumeNoOp(resetHudTimer = true)
+        }
+        PlayerKey.CHANNEL_UP -> if (context.isLive) {
+            PlayerKeyAction.ZapChannel(+1)
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = false)
+        }
+        PlayerKey.CHANNEL_DOWN -> if (context.isLive) {
+            PlayerKeyAction.ZapChannel(-1)
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = false)
+        }
+        PlayerKey.DPAD_LEFT -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+            PlayerKeyAction.QuickSeek(
+                deltaMs = -QUICK_SEEK_STEP_MS,
+                showMiniPreview = false,
+                resetHudTimer = true,
+            )
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = true)
+        }
+        PlayerKey.DPAD_RIGHT -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+            PlayerKeyAction.QuickSeek(
+                deltaMs = QUICK_SEEK_STEP_MS,
+                showMiniPreview = false,
+                resetHudTimer = true,
+            )
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = true)
+        }
+        PlayerKey.DPAD_DOWN -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+            PlayerKeyAction.FocusActionRow
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = true)
+        }
+        PlayerKey.DPAD_UP -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+            PlayerKeyAction.ConsumeNoOp(resetHudTimer = true)
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = true)
+        }
+        PlayerKey.DPAD_CENTER,
+        PlayerKey.ENTER,
+        -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+            PlayerKeyAction.ConsumeNoOp(resetHudTimer = true)
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = true)
+        }
+        else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+    }
+}
+
+fun Key.toPlayerKey(): PlayerKey = when (this) {
+    Key.DirectionUp -> PlayerKey.DPAD_UP
+    Key.DirectionDown -> PlayerKey.DPAD_DOWN
+    Key.DirectionLeft -> PlayerKey.DPAD_LEFT
+    Key.DirectionRight -> PlayerKey.DPAD_RIGHT
+    Key.DirectionCenter -> PlayerKey.DPAD_CENTER
+    Key.Enter, Key.NumPadEnter -> PlayerKey.ENTER
+    Key.MediaPlayPause -> PlayerKey.MEDIA_PLAY_PAUSE
+    Key.MediaPlay -> PlayerKey.MEDIA_PLAY
+    Key.MediaPause -> PlayerKey.MEDIA_PAUSE
+    Key.MediaRewind -> PlayerKey.MEDIA_REWIND
+    Key.MediaFastForward -> PlayerKey.MEDIA_FAST_FORWARD
+    Key.ChannelUp -> PlayerKey.CHANNEL_UP
+    Key.ChannelDown -> PlayerKey.CHANNEL_DOWN
+    Key.Menu -> PlayerKey.MENU
+    Key.Back, Key.Escape -> PlayerKey.BACK
+    else -> PlayerKey.OTHER
+}
