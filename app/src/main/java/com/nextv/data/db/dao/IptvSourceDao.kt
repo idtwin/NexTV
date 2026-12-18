@@ -24,4 +24,7 @@ interface IptvSourceDao {
 
     @Query("DELETE FROM iptv_sources WHERE id = :id")
     suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM iptv_sources")
+    suspend fun deleteAll()
 }

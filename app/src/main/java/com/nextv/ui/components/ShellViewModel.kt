@@ -2,10 +2,12 @@ package com.nextv.ui.components
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.model.DebridStatus
+import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
 import com.nextv.data.db.dao.ChannelDao
-import com.nextv.data.db.dao.IptvSourceDao
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -14,23 +16,34 @@ import kotlinx.coroutines.flow.stateIn
 import javax.inject.Inject
 
 /**
- * Provides live top-bar status backed by Room IPTV state and [ConnectivityMonitor].
+ * Provides live top-bar status backed by encrypted [VaultRepository], Room [ChannelDao],
+ * and [ConnectivityMonitor].
  */
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
-    iptvSourceDao: IptvSourceDao,
+    vaultRepository: VaultRepository,
     connectivityMonitor: ConnectivityMonitor,
 ) : ViewModel() {
     val systemStatus: StateFlow<SystemStatus> = combine(
         channelDao.countAll(),
-        iptvSourceDao.getAll(),
+        vaultRepository.secrets,
         connectivityMonitor.networkTransport,
-    ) { channelCount, sources, networkTransport ->
+    ) { channelCount, secrets, networkTransport ->
+        val iptvStatus = when {
+            channelCount > 0 -> IptvStatus.READY
+            secrets.isIptvConfigured -> IptvStatus.READY_TO_SYNC
+            else -> IptvStatus.NOT_CONFIGURED
+        }
+        val debridStatus = if (secrets.hasRealDebridToken) {
+            DebridStatus.KEY_SAVED
+        } else {
+            DebridStatus.OFFLINE
+        }
         SystemStatus(
             iptvChannelCount = channelCount,
-            isIptvConfigured = sources.any { it.isEnabled },
-            isRealDebridConnected = false,
+            iptvStatus = iptvStatus,
+            debridStatus = debridStatus,
             networkTransport = networkTransport,
         )
     }.stateIn(

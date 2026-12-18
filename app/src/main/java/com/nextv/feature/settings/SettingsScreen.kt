@@ -1,49 +1,820 @@
 package com.nextv.feature.settings
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SettingsInputAntenna
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import com.nextv.ui.components.PlaceholderScreenScaffold
-import com.nextv.ui.components.ScreenActionPanel
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Icon
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.LiveStreamFormat
+import com.nextv.core.crypto.PlaybackPrefs
+import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SubtitleScale
+import com.nextv.core.crypto.VaultSecrets
+import com.nextv.data.db.entity.AddonEntity
 import com.nextv.ui.theme.NexTVAmber
+import com.nextv.ui.theme.NexTVBackground
+import com.nextv.ui.theme.NexTVBorder
+import com.nextv.ui.theme.NexTVConnectedGreen
+import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.theme.NexTVSurface
+import com.nextv.ui.theme.NexTVSurfaceElevated
+import com.nextv.ui.theme.NexTVTextMuted
+import com.nextv.ui.theme.NexTVTextPrimary
+import com.nextv.ui.theme.NexTVTextSecondary
 
+private enum class SettingsCategory(
+    val label: String,
+    val icon: ImageVector,
+) {
+    IPTV("IPTV Sources", Icons.Rounded.SettingsInputAntenna),
+    REAL_DEBRID("Real-Debrid", Icons.Rounded.Key),
+    METADATA_ADDONS("Metadata & Add-ons", Icons.Rounded.Extension),
+    PLAYBACK("Playback", Icons.Rounded.Tune),
+}
+
+private enum class SettingsModal {
+    PAIR_QR,
+    MANUAL_IPTV,
+    EDIT_DEBRID,
+    EDIT_TMDB,
+    ADD_ADDON,
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
+    viewModel: SettingsViewModel = hiltViewModel(),
 ) {
-    PlaceholderScreenScaffold(
-        title = "Settings",
-        subtitle = "Manage your IPTV sources, encrypted Real-Debrid & TMDB tokens, and Stremio-protocol add-ons.",
-        primaryPanel = ScreenActionPanel(
-            title = "IPTV Sources (Xtream / M3U / XMLTV)",
-            description = "Configure user-supplied IPTV portals and schedule guide feeds. Credentials will be stored with DataStore + Tink AEAD.",
-            actionLabel = "Phase 2 Setup",
-            icon = Icons.Rounded.SettingsInputAntenna,
-            accentColor = NexTVLiveRed,
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.IPTV) }
+    var activeModal by remember { mutableStateOf<SettingsModal?>(null) }
+    val categoryFocusRequesters = remember {
+        SettingsCategory.entries.associateWith { FocusRequester() }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NexTVBackground)
+            .padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text(
+            text = "Settings",
+            style = MaterialTheme.typography.headlineMedium,
+            color = NexTVTextPrimary,
+        )
+
+        QuickSetupCard(
+            secrets = uiState.secrets,
+            onPairClick = {
+                viewModel.startPairingSession()
+                activeModal = SettingsModal.PAIR_QR
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(74.dp)
+                .focusRequester(contentFocusRequester)
+                .focusProperties {
+                    left = railFocusRequester
+                    down = categoryFocusRequesters.getValue(selectedCategory)
+                },
+        )
+
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(196.dp)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                SettingsCategory.entries.forEach { category ->
+                    CategoryTabButton(
+                        category = category,
+                        isSelected = category == selectedCategory,
+                        railFocusRequester = railFocusRequester,
+                        focusRequester = categoryFocusRequesters.getValue(category),
+                        blockDownEscape = category == SettingsCategory.PLAYBACK,
+                        onSelect = { selectedCategory = category },
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(NexTVSurface)
+                    .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
+                    .padding(18.dp),
+            ) {
+                when (selectedCategory) {
+                    SettingsCategory.IPTV -> IptvSettingsPane(
+                        secrets = uiState.secrets,
+                        onEditManual = { activeModal = SettingsModal.MANUAL_IPTV },
+                        onClear = viewModel::clearIptvConfig,
+                    )
+
+                    SettingsCategory.REAL_DEBRID -> RealDebridSettingsPane(
+                        secrets = uiState.secrets,
+                        onEditToken = { activeModal = SettingsModal.EDIT_DEBRID },
+                        onClearToken = viewModel::clearRealDebridToken,
+                    )
+
+                    SettingsCategory.METADATA_ADDONS -> MetadataAddonsPane(
+                        secrets = uiState.secrets,
+                        addons = uiState.addons,
+                        onEditTmdb = { activeModal = SettingsModal.EDIT_TMDB },
+                        onClearTmdb = viewModel::clearTmdbApiKey,
+                        onAddAddon = { activeModal = SettingsModal.ADD_ADDON },
+                        onToggleAddon = viewModel::toggleAddon,
+                        onRemoveAddon = viewModel::removeAddon,
+                    )
+
+                    SettingsCategory.PLAYBACK -> PlaybackSettingsPane(
+                        prefs = uiState.playbackPrefs,
+                        onFormatSelected = viewModel::setLiveStreamFormat,
+                        onAutoReconnectChanged = viewModel::setAutoReconnect,
+                        onSubtitleScaleSelected = viewModel::setSubtitleScale,
+                    )
+                }
+            }
+        }
+    }
+
+    when (activeModal) {
+        SettingsModal.PAIR_QR -> PairingDialog(
+            pairingState = uiState.pairingState,
+            onDismiss = {
+                viewModel.stopPairingSession()
+                activeModal = null
+            },
+        )
+
+        SettingsModal.MANUAL_IPTV -> ManualIptvDialog(
+            initialMode = uiState.secrets.activeIptvMode,
+            initialServerUrl = if (uiState.secrets.serverUrl.isNotBlank()) {
+                SecretMasker.maskUrlForDisplay(uiState.secrets.serverUrl)
+            } else {
+                ""
+            },
+            initialUsername = uiState.secrets.username,
+            onSaveXtream = viewModel::saveXtream,
+            onSaveM3u = viewModel::saveM3u,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.EDIT_DEBRID -> SingleInputDialog(
+            title = "Real-Debrid API Token",
+            subtitle = "Encrypted locally with Android Keystore + Tink AEAD.",
+            label = "Private API Token",
+            placeholder = "Paste Real-Debrid token",
+            isSecret = true,
+            onSave = viewModel::saveRealDebridToken,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.EDIT_TMDB -> SingleInputDialog(
+            title = "TMDB API Key",
+            subtitle = "Used for movie & series metadata enrichment.",
+            label = "API Key / Read Access Token",
+            placeholder = "Paste TMDB API key",
+            isSecret = true,
+            onSave = viewModel::saveTmdbApiKey,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.ADD_ADDON -> SingleInputDialog(
+            title = "Add BYO Stremio Add-on",
+            subtitle = "stremio:// links are automatically normalized to https://.",
+            label = "Manifest URL",
+            placeholder = "https://addon.example/manifest.json",
+            isSecret = false,
+            onSave = viewModel::addAddon,
+            onDismiss = { activeModal = null },
+        )
+
+        null -> Unit
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun QuickSetupCard(
+    secrets: VaultSecrets,
+    onPairClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    val summary = buildString {
+        append(if (secrets.isIptvConfigured) "IPTV Configured" else "IPTV Empty")
+        append(" • ")
+        append(if (secrets.hasRealDebridToken) "Debrid Key Saved" else "Debrid Offline")
+        append(" • ")
+        append("${secrets.addonManifestUrls.size} Add-on(s)")
+    }
+
+    Surface(
+        onClick = onPairClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = NexTVSurface,
+            contentColor = NexTVTextPrimary,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
         ),
-        secondaryPanels = listOf(
-            ScreenActionPanel(
-                title = "Real-Debrid & TMDB",
-                description = "Device pairing and personal API token settings.",
-                actionLabel = "Offline",
-                icon = Icons.Rounded.Key,
-                accentColor = NexTVAmber,
-            ),
-            ScreenActionPanel(
-                title = "BYO Stremio Add-ons",
-                description = "Add, toggle, and prioritize custom add-on manifest URLs.",
-                actionLabel = "0 Installed",
-                icon = Icons.Rounded.Extension,
-                accentColor = NexTVAmber,
-            ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, NexTVAmber.copy(alpha = 0.55f)), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
-        contentFocusRequester = contentFocusRequester,
-        railFocusRequester = railFocusRequester,
-        statusSummary = "Phase 1 foundation active. Source forms and encrypted DataStore storage arrive in Phase 2.",
-    )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NexTVAmber.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCode2,
+                    contentDescription = null,
+                    tint = NexTVAmber,
+                    modifier = Modifier.size(24.dp),
+                )
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Pair via Phone (QR Code)",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = NexTVTextPrimary,
+                )
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NexTVTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(NexTVAmber)
+                    .padding(horizontal = 14.dp, vertical = 7.dp),
+            ) {
+                Text(
+                    text = "Open QR",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = NexTVBackground,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun CategoryTabButton(
+    category: SettingsCategory,
+    isSelected: Boolean,
+    railFocusRequester: FocusRequester,
+    focusRequester: FocusRequester,
+    blockDownEscape: Boolean,
+    onSelect: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        onClick = onSelect,
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(46.dp)
+            .focusRequester(focusRequester)
+            .focusProperties {
+                left = railFocusRequester
+                if (blockDownEscape) {
+                    down = FocusRequester.Cancel
+                }
+            }
+            .onFocusChanged { if (it.isFocused) onSelect() },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (isSelected) NexTVSurface else Color.Transparent,
+            contentColor = if (isSelected) NexTVTextPrimary else NexTVTextSecondary,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, if (isSelected) NexTVBorder else Color.Transparent),
+                shape = shape,
+            ),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = category.icon,
+                contentDescription = null,
+                tint = if (isSelected) NexTVAmber else NexTVTextSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = category.label,
+                style = MaterialTheme.typography.titleSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun IptvSettingsPane(
+    secrets: VaultSecrets,
+    onEditManual: () -> Unit,
+    onClear: () -> Unit,
+) {
+    val modeLabel = when (secrets.activeIptvMode) {
+        IptvMode.XTREAM -> "Xtream Codes"
+        IptvMode.M3U -> "M3U Playlist"
+        IptvMode.NONE -> "Not Configured"
+    }
+    val summary = when (secrets.activeIptvMode) {
+        IptvMode.XTREAM -> {
+            val host = SecretMasker.maskUrlForDisplay(secrets.serverUrl)
+            val user = secrets.username.ifBlank { "No user" }
+            "$host • User: $user • Password: ${SecretMasker.maskSecret(secrets.password)}"
+        }
+        IptvMode.M3U -> {
+            val host = SecretMasker.maskUrlForDisplay(secrets.m3uUrl)
+            val epg = if (secrets.xmltvUrl.isNotBlank()) "XMLTV configured" else "No XMLTV"
+            "Playlist: $host • $epg"
+        }
+        IptvMode.NONE -> "Use QR Pairing or Edit Manually to add your Xtream or M3U source."
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text(
+                text = "IPTV Sources",
+                style = MaterialTheme.typography.titleLarge,
+                color = NexTVTextPrimary,
+            )
+        }
+        item {
+            InfoBlock(
+                label = "Active Mode: $modeLabel",
+                value = summary,
+                accentColor = if (secrets.isIptvConfigured) NexTVConnectedGreen else NexTVTextSecondary,
+            )
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsButton(
+                    label = "Edit Manually",
+                    accentColor = NexTVAmber,
+                    onClick = onEditManual,
+                )
+                SettingsButton(
+                    label = "Sync Now (Phase 3)",
+                    accentColor = NexTVTextMuted,
+                    enabled = false,
+                    onClick = {},
+                )
+                SettingsButton(
+                    label = "Clear IPTV",
+                    accentColor = NexTVLiveRed,
+                    enabled = secrets.isIptvConfigured,
+                    onClick = onClear,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun RealDebridSettingsPane(
+    secrets: VaultSecrets,
+    onEditToken: () -> Unit,
+    onClearToken: () -> Unit,
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item {
+            Text(
+                text = "Real-Debrid Account",
+                style = MaterialTheme.typography.titleLarge,
+                color = NexTVTextPrimary,
+            )
+        }
+        item {
+            InfoBlock(
+                label = "Stored Private API Token",
+                value = SecretMasker.maskSecret(secrets.realDebridToken),
+                accentColor = if (secrets.hasRealDebridToken) NexTVAmber else NexTVTextSecondary,
+            )
+        }
+        item {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(NexTVAmber.copy(alpha = 0.12f))
+                    .border(1.dp, NexTVAmber.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                    .padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = NexTVAmber,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = "One IP address at a time: Real-Debrid strictly enforces a single public IP per active session. Avoid streaming on another network or VPN simultaneously.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = NexTVTextPrimary,
+                )
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsButton(
+                    label = "Edit Token",
+                    accentColor = NexTVAmber,
+                    onClick = onEditToken,
+                )
+                SettingsButton(
+                    label = "Clear Token",
+                    accentColor = NexTVLiveRed,
+                    enabled = secrets.hasRealDebridToken,
+                    onClick = onClearToken,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun MetadataAddonsPane(
+    secrets: VaultSecrets,
+    addons: List<AddonEntity>,
+    onEditTmdb: () -> Unit,
+    onClearTmdb: () -> Unit,
+    onAddAddon: () -> Unit,
+    onToggleAddon: (String, Boolean) -> Unit,
+    onRemoveAddon: (String, String) -> Unit,
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        item {
+            Text(
+                text = "Metadata & BYO Add-ons",
+                style = MaterialTheme.typography.titleLarge,
+                color = NexTVTextPrimary,
+            )
+        }
+        item {
+            InfoBlock(
+                label = "TMDB API Key",
+                value = SecretMasker.maskSecret(secrets.tmdbApiKey),
+                accentColor = if (secrets.hasTmdbApiKey) NexTVConnectedGreen else NexTVTextSecondary,
+            )
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SettingsButton(label = "Edit TMDB Key", accentColor = NexTVAmber, onClick = onEditTmdb)
+                SettingsButton(
+                    label = "Clear Key",
+                    accentColor = NexTVLiveRed,
+                    enabled = secrets.hasTmdbApiKey,
+                    onClick = onClearTmdb,
+                )
+                SettingsButton(label = "Add Stremio Add-on", accentColor = NexTVAmber, onClick = onAddAddon)
+            }
+        }
+        if (addons.isEmpty()) {
+            item {
+                InfoBlock(
+                    label = "BYO Stremio Add-ons",
+                    value = "No add-ons saved yet. Add https:// or stremio:// manifest URLs above or via Phone QR.",
+                    accentColor = NexTVTextSecondary,
+                )
+            }
+        } else {
+            items(addons, key = { it.id }) { addon ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(NexTVBackground)
+                        .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = addon.name,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = NexTVTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = SecretMasker.maskUrlForDisplay(addon.manifestUrl),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NexTVTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    SettingsButton(
+                        label = if (addon.isEnabled) "Enabled" else "Disabled",
+                        accentColor = if (addon.isEnabled) NexTVConnectedGreen else NexTVTextSecondary,
+                        onClick = { onToggleAddon(addon.id, !addon.isEnabled) },
+                    )
+                    SettingsButton(
+                        label = "Remove",
+                        accentColor = NexTVLiveRed,
+                        onClick = { onRemoveAddon(addon.id, addon.manifestUrl) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun PlaybackSettingsPane(
+    prefs: PlaybackPrefs,
+    onFormatSelected: (LiveStreamFormat) -> Unit,
+    onAutoReconnectChanged: (Boolean) -> Unit,
+    onSubtitleScaleSelected: (SubtitleScale) -> Unit,
+) {
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        item {
+            Text(
+                text = "Playback Preferences",
+                style = MaterialTheme.typography.titleLarge,
+                color = NexTVTextPrimary,
+            )
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Live IPTV Stream Format",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "MPEG-TS",
+                        selected = prefs.liveStreamFormat == LiveStreamFormat.TS,
+                        onClick = { onFormatSelected(LiveStreamFormat.TS) },
+                    )
+                    ChoiceChip(
+                        label = "HLS",
+                        selected = prefs.liveStreamFormat == LiveStreamFormat.HLS,
+                        onClick = { onFormatSelected(LiveStreamFormat.HLS) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Auto-Reconnect Live Streams",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "On",
+                        selected = prefs.autoReconnectLive,
+                        onClick = { onAutoReconnectChanged(true) },
+                    )
+                    ChoiceChip(
+                        label = "Off",
+                        selected = !prefs.autoReconnectLive,
+                        onClick = { onAutoReconnectChanged(false) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Subtitle Size",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "Small",
+                        selected = prefs.subtitleScale == SubtitleScale.SMALL,
+                        onClick = { onSubtitleScaleSelected(SubtitleScale.SMALL) },
+                    )
+                    ChoiceChip(
+                        label = "Medium",
+                        selected = prefs.subtitleScale == SubtitleScale.MEDIUM,
+                        onClick = { onSubtitleScaleSelected(SubtitleScale.MEDIUM) },
+                    )
+                    ChoiceChip(
+                        label = "Large",
+                        selected = prefs.subtitleScale == SubtitleScale.LARGE,
+                        onClick = { onSubtitleScaleSelected(SubtitleScale.LARGE) },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun InfoBlock(
+    label: String,
+    value: String,
+    accentColor: Color,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(NexTVBackground)
+            .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = accentColor,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodyMedium,
+            color = NexTVTextPrimary,
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SettingsButton(
+    label: String,
+    accentColor: Color,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.height(38.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = NexTVBackground,
+            contentColor = accentColor,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
+            disabledContainerColor = NexTVBackground.copy(alpha = 0.5f),
+            disabledContentColor = NexTVTextMuted,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, if (enabled) NexTVBorder else NexTVBorder.copy(alpha = 0.4f)),
+                shape = shape,
+            ),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+        ),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ChoiceChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.height(38.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (selected) NexTVAmber.copy(alpha = 0.18f) else NexTVBackground,
+            contentColor = if (selected) NexTVAmber else NexTVTextSecondary,
+            focusedContainerColor = NexTVSurfaceElevated,
+            focusedContentColor = NexTVTextPrimary,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, if (selected) NexTVAmber else NexTVBorder),
+                shape = shape,
+            ),
+            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+        ),
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+        }
+    }
 }

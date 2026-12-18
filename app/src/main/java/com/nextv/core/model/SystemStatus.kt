@@ -6,12 +6,24 @@ enum class NetworkTransport {
     OFFLINE,
 }
 
+enum class IptvStatus {
+    NOT_CONFIGURED,
+    READY_TO_SYNC,
+    READY,
+}
+
+enum class DebridStatus {
+    OFFLINE,
+    KEY_SAVED,
+    CONNECTED,
+}
+
 /**
  * Aggregated status surfaced by the persistent top bar across all TV routes.
  */
 data class SystemStatus(
     val iptvChannelCount: Int = 0,
-    val isIptvConfigured: Boolean = false,
-    val isRealDebridConnected: Boolean = false,
+    val iptvStatus: IptvStatus = IptvStatus.NOT_CONFIGURED,
+    val debridStatus: DebridStatus = DebridStatus.OFFLINE,
     val networkTransport: NetworkTransport = NetworkTransport.OFFLINE,
 )

@@ -34,6 +34,8 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nextv.core.model.DebridStatus
+import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.NetworkTransport
 import com.nextv.core.model.SystemStatus
 import com.nextv.ui.theme.NexTVAmber
@@ -65,16 +67,16 @@ fun TopStatusBar(
         }
     }
 
-    val iptvLabel = if (status.isIptvConfigured || status.iptvChannelCount > 0) {
-        "IPTV: ${status.iptvChannelCount} CHANNELS • READY"
-    } else {
-        "IPTV: 0 CHANNELS • NOT CONFIGURED"
+    val (iptvLabel, iptvDotColor) = when (status.iptvStatus) {
+        IptvStatus.NOT_CONFIGURED -> "IPTV: 0 CHANNELS • NOT CONFIGURED" to NexTVLiveRed
+        IptvStatus.READY_TO_SYNC -> "IPTV: READY TO SYNC" to NexTVAmber
+        IptvStatus.READY -> "IPTV: ${status.iptvChannelCount} CHANNELS • READY" to NexTVConnectedGreen
     }
 
-    val debridLabel = if (status.isRealDebridConnected) {
-        "REAL-DEBRID: CONNECTED"
-    } else {
-        "REAL-DEBRID: OFFLINE"
+    val (debridLabel, debridDotColor) = when (status.debridStatus) {
+        DebridStatus.OFFLINE -> "REAL-DEBRID: OFFLINE" to NexTVLiveRed
+        DebridStatus.KEY_SAVED -> "REAL-DEBRID: KEY SAVED" to NexTVAmber
+        DebridStatus.CONNECTED -> "REAL-DEBRID: CONNECTED" to NexTVConnectedGreen
     }
 
     Column(
@@ -98,11 +100,11 @@ fun TopStatusBar(
             ) {
                 StatusPill(
                     text = iptvLabel,
-                    dotColor = if (status.isIptvConfigured) NexTVConnectedGreen else NexTVLiveRed,
+                    dotColor = iptvDotColor,
                 )
                 StatusPill(
                     text = debridLabel,
-                    dotColor = if (status.isRealDebridConnected) NexTVConnectedGreen else NexTVAmber,
+                    dotColor = debridDotColor,
                 )
                 StatusPill(
                     text = formattedClock,
