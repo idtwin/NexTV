@@ -87,6 +87,59 @@ class VaultEncryptionTest {
     }
 
     @Test
+    fun addonUrlParser_preservesCommasPipesUnwrapsWebShareAndParsesJson() {
+        val commaPipeUrl = "stremio://addon.example.invalid/qualityfilter=480p,scr|sort=quality/manifest.json"
+        assertEquals(
+            "https://addon.example.invalid/qualityfilter=480p,scr|sort=quality/manifest.json",
+            SecretMasker.normalizeAddonUrl(commaPipeUrl),
+        )
+        assertEquals(
+            "https://addon.example.invalid",
+            SecretMasker.maskUrlForDisplay("https://addon.example.invalid/qualityfilter=480p,scr|sort=quality/manifest.json"),
+        )
+        assertEquals(
+            "https://addon.example.invalid/cfg/manifest.json",
+            SecretMasker.normalizeAddonUrl("https://addon.example.invalid/cfg"),
+        )
+        assertEquals(
+            "https://sub.example.invalid/cfg/manifest.json",
+            SecretMasker.normalizeAddonUrl(
+                "https://web.stremio.com/#/addons?addon=https%3A%2F%2Fsub.example.invalid%2Fcfg",
+            ),
+        )
+        assertEquals("", SecretMasker.normalizeAddonUrl("ftp://bad.example.invalid/manifest.json"))
+        assertEquals("", SecretMasker.normalizeAddonUrl("not a url"))
+
+        val multiBlock = """
+            # comment line
+            $commaPipeUrl
+            https://web.stremio.com/#/addons?addon=https%3A%2F%2Fsub.example.invalid%2Fcfg%2Fmanifest.json
+            invalid-entry
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "https://addon.example.invalid/qualityfilter=480p,scr|sort=quality/manifest.json",
+                "https://sub.example.invalid/cfg/manifest.json",
+            ),
+            SecretMasker.parseAddonUrls(multiBlock),
+        )
+
+        val jsonExport = """
+            [
+              {"transportUrl": "stremio:\/\/one.example.invalid\/cfg,1\/manifest.json"},
+              {"transportUrl": "https://two.example.invalid/cfg"}
+            ]
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "https://one.example.invalid/cfg,1/manifest.json",
+                "https://two.example.invalid/cfg/manifest.json",
+            ),
+            SecretMasker.parseAddonUrls(jsonExport),
+        )
+    }
+
+    @Test
     fun lazyEncryptedVaultSerializer_defersAeadInitUntilFirstIoAndEncryptsAtRest() = runTest {
         var initCount = 0
         val vaultFile = File(tempDir.root, "nextv_lazy_vault.enc")

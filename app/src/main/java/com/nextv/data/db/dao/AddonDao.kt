@@ -23,6 +23,12 @@ interface AddonDao {
     @Query("SELECT * FROM addons WHERE isEnabled = 1 ORDER BY priority ASC, installedAtEpoch ASC")
     suspend fun getEnabledOnce(): List<AddonEntity>
 
+    @Query("SELECT * FROM addons WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): AddonEntity?
+
+    @Query("UPDATE addons SET priority = :priority WHERE id = :id")
+    suspend fun updatePriority(id: String, priority: Int)
+
     @Query(
         "UPDATE addons SET name = :name, version = :version, description = :description, " +
             "resourcesJson = :resourcesJson WHERE id = :id",

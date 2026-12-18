@@ -25,8 +25,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -41,11 +43,7 @@ import com.nextv.core.pairing.PairingSession
 import com.nextv.ui.components.QrCodeCanvas
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
 import com.nextv.ui.theme.NexTVConnectedGreen
-import com.nextv.ui.theme.NexTVFocusRing
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
 
@@ -53,6 +51,7 @@ import com.nextv.ui.theme.NexTVTextSecondary
 @Composable
 fun PairingDialog(
     pairingState: PairingServerState,
+    title: String = "Pair via Phone",
     onDismiss: () -> Unit,
 ) {
     val closeFocusRequester = remember { FocusRequester() }
@@ -71,7 +70,13 @@ fun PairingDialog(
         is PairingServerState.Received -> pairingState.session
         PairingServerState.Idle -> null
     }
-    val isReceived = pairingState is PairingServerState.Received
+    val waiting = pairingState as? PairingServerState.WaitingForPhone
+    val received = pairingState as? PairingServerState.Received
+    val isReceived = received != null
+
+    val glassCardFill = Color(0xFA0D131D)
+    val glassBorder = Color.White.copy(alpha = 0.20f)
+    val glassWellFill = Color(0xCC070B11)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -79,10 +84,10 @@ fun PairingDialog(
     ) {
         Box(
             modifier = Modifier
-                .width(680.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(NexTVSurface)
-                .border(1.5.dp, NexTVBorder, RoundedCornerShape(16.dp))
+                .width(700.dp)
+                .clip(RoundedCornerShape(20.dp))
+                .background(glassCardFill)
+                .border(1.25.dp, glassBorder, RoundedCornerShape(20.dp))
                 .padding(24.dp),
         ) {
             Row(
@@ -92,15 +97,15 @@ fun PairingDialog(
                 if (session != null) {
                     QrCodeCanvas(
                         content = session.url,
-                        modifier = Modifier.size(216.dp),
+                        modifier = Modifier.size(220.dp),
                     )
                 } else {
                     Box(
                         modifier = Modifier
-                            .size(216.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(NexTVBackground)
-                            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp)),
+                            .size(220.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(glassWellFill)
+                            .border(1.dp, glassBorder, RoundedCornerShape(14.dp)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
@@ -116,12 +121,12 @@ fun PairingDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Pair via Phone",
+                        text = title,
                         style = MaterialTheme.typography.headlineSmall,
                         color = NexTVTextPrimary,
                     )
                     Text(
-                        text = "Scan the QR code with your phone camera or open the local URL below while connected to the same Wi-Fi/LAN.",
+                        text = "Scan the QR code with your phone camera or open the local URL below on the same Wi-Fi/LAN.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = NexTVTextSecondary,
                     )
@@ -130,9 +135,9 @@ fun PairingDialog(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(NexTVBackground)
-                                .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(glassWellFill)
+                                .border(1.dp, glassBorder, RoundedCornerShape(12.dp))
                                 .padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
@@ -140,6 +145,8 @@ fun PairingDialog(
                                 text = session.url,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
                                 color = NexTVTextPrimary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
                             )
                             Text(
                                 text = "One-Time PIN: ${session.pin}",
@@ -152,14 +159,25 @@ fun PairingDialog(
                         }
                     }
 
-                    val statusColor = if (isReceived) NexTVConnectedGreen else NexTVAmber
-                    val statusText = if (isReceived) "Settings received!" else "Waiting for phone..."
+                    val hasLiveChanges = waiting != null && waiting.changeCount > 0
+                    val statusColor = when {
+                        isReceived || hasLiveChanges -> NexTVConnectedGreen
+                        else -> NexTVAmber
+                    }
+                    val statusText = when {
+                        received != null -> received.summary ?: "Settings received!"
+                        hasLiveChanges -> {
+                            val eventLabel = waiting.lastEvent?.takeIf { it.isNotBlank() } ?: "Update received"
+                            "$eventLabel (${waiting.changeCount} synced)"
+                        }
+                        else -> "Waiting for phone..."
+                    }
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(999.dp))
                             .background(statusColor.copy(alpha = 0.14f))
-                            .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(8.dp))
+                            .border(1.dp, statusColor.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
                             .padding(horizontal = 12.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -174,29 +192,31 @@ fun PairingDialog(
                             text = statusText,
                             style = MaterialTheme.typography.labelMedium,
                             color = statusColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    val btnShape = RoundedCornerShape(10.dp)
+                    val btnShape = RoundedCornerShape(999.dp)
                     Surface(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp)
+                            .height(44.dp)
                             .focusRequester(closeFocusRequester),
                         shape = ClickableSurfaceDefaults.shape(shape = btnShape),
                         colors = ClickableSurfaceDefaults.colors(
-                            containerColor = NexTVSurfaceElevated,
+                            containerColor = Color.White.copy(alpha = 0.14f),
                             contentColor = NexTVTextPrimary,
-                            focusedContainerColor = NexTVAmber,
+                            focusedContainerColor = Color.White,
                             focusedContentColor = NexTVBackground,
                         ),
                         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
                         border = ClickableSurfaceDefaults.border(
-                            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = btnShape),
-                            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = btnShape),
+                            border = Border(border = BorderStroke(1.dp, glassBorder), shape = btnShape),
+                            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = btnShape),
                         ),
                     ) {
                         Box(
@@ -204,7 +224,7 @@ fun PairingDialog(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = if (isReceived) "Done" else "Close",
+                                text = if (isReceived || hasLiveChanges) "Done" else "Close",
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             )
                         }

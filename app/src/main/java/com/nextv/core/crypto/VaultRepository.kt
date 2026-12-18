@@ -44,6 +44,10 @@ interface VaultRepository {
 
     suspend fun removeAddon(addonId: String, manifestUrl: String)
 
+    suspend fun reorderAddons(orderedIds: List<String>) = Unit
+
+    suspend fun moveAddon(addonId: String, delta: Int) = Unit
+
     suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs)
 }
 
@@ -192,6 +196,51 @@ class VaultRepositoryImpl @Inject constructor(
             }
             addonDao.deleteById(addonId)
             syncAddonStubs(updated.addonManifestUrls)
+        }
+    }
+
+    override suspend fun reorderAddons(orderedIds: List<String>) {
+        writeMutex.withLock {
+            reorderAddonsLocked(orderedIds)
+        }
+    }
+
+    override suspend fun moveAddon(addonId: String, delta: Int) {
+        if (delta == 0) return
+        writeMutex.withLock {
+            val currentAddons = addonDao.getAllOnce()
+            if (currentAddons.size < 2) return@withLock
+            val ids = currentAddons.map { it.id }.toMutableList()
+            val idx = ids.indexOf(addonId)
+            if (idx < 0) return@withLock
+            val targetIdx = (idx + delta).coerceIn(0, ids.lastIndex)
+            if (targetIdx == idx) return@withLock
+            val moved = ids.removeAt(idx)
+            ids.add(targetIdx, moved)
+            reorderAddonsLocked(ids)
+        }
+    }
+
+    private suspend fun reorderAddonsLocked(orderedIds: List<String>) {
+        val currentAddons = addonDao.getAllOnce()
+        if (currentAddons.isEmpty()) return
+        val byId = currentAddons.associateBy { it.id }
+        val seen = LinkedHashSet<String>()
+        val ordered = mutableListOf<AddonEntity>()
+        orderedIds.forEach { id ->
+            val entity = byId[id] ?: return@forEach
+            if (seen.add(id)) ordered.add(entity)
+        }
+        currentAddons.forEach { entity ->
+            if (seen.add(entity.id)) ordered.add(entity)
+        }
+        vaultDataStore.updateData { current ->
+            current.copy(addonManifestUrls = ordered.map { it.manifestUrl }.distinct())
+        }
+        ordered.forEachIndexed { index, entity ->
+            if (entity.priority != index) {
+                addonDao.updatePriority(entity.id, index)
+            }
         }
     }
 

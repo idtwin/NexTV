@@ -207,6 +207,64 @@ class StremioAddonClientTest {
         }
     }
 
+    @Test
+    fun addonRepository_previewsManifestRefreshesByIdAndPreservesPriorityOrder() = runBlocking {
+        val dao = database.addonDao()
+        val secretSegment = "secret-user-key-999"
+        val client = createClient { request ->
+            when {
+                request.url.encodedPath.endsWith("/$secretSegment/manifest.json") -> respondJson(
+                    """{"id":"id.preview","name":"Preview Mock","version":"2.4.0","resources":["stream","subtitles"]}""",
+                )
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+        val repo = AddonRepository(
+            addonDao = dao,
+            addonClient = client,
+            json = NexTVHttpClientFactory.createNexTVJson(),
+        )
+
+        val previewOk = repo.previewManifest("stremio://preview.example.invalid/$secretSegment")
+        assertTrue(previewOk.ok)
+        assertEquals("https://preview.example.invalid/$secretSegment/manifest.json", previewOk.normalizedUrl)
+        assertEquals("https://preview.example.invalid", previewOk.maskedHost)
+        assertEquals("Preview Mock", previewOk.manifest?.name)
+
+        val previewFail = repo.previewManifest("https://missing.example.invalid/hidden-token-123/manifest.json")
+        assertFalse(previewFail.ok)
+        assertFalse(previewFail.errorMessage.orEmpty().contains("hidden-token-123"))
+
+        dao.upsert(
+            AddonEntity(
+                id = "p1",
+                name = "First",
+                manifestUrl = "https://preview.example.invalid/$secretSegment/manifest.json",
+                version = "pending",
+                priority = 0,
+                installedAtEpoch = 100L,
+            ),
+        )
+        dao.upsert(
+            AddonEntity(
+                id = "p2",
+                name = "Second",
+                manifestUrl = "https://other.example.invalid/manifest.json",
+                version = "1.0.0",
+                priority = 1,
+                installedAtEpoch = 200L,
+            ),
+        )
+        val refreshed = repo.refreshManifestById("p1")
+        assertTrue(refreshed?.succeeded == true)
+        assertEquals("Preview Mock", dao.getById("p1")?.name)
+        assertEquals("2.4.0", dao.getById("p1")?.version)
+
+        dao.updatePriority("p2", 0)
+        dao.updatePriority("p1", 1)
+        assertEquals(listOf("p2", "p1"), dao.getAllOnce().map { it.id })
+    }
+
     private fun createClient(
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,

@@ -10,6 +10,7 @@ import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.core.pairing.LocalPairingServer
+import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.db.dao.AddonDao
@@ -57,11 +58,17 @@ private data class IptvSyncSummary(
     val sourceStatus: String? = null,
 )
 
+private data class AddonHealthSummary(
+    val errors: Map<String, String> = emptyMap(),
+    val busyIds: Set<String> = emptySet(),
+)
+
 private data class BackendStatusSummary(
     val iptv: IptvSyncSummary = IptvSyncSummary(),
     val realDebridState: RealDebridAccountState = RealDebridAccountState.NotConfigured,
     val tmdbVerifyState: TmdbVerifyState = TmdbVerifyState.Idle,
     val addonRefreshState: AddonRefreshState = AddonRefreshState.Idle,
+    val addonHealth: AddonHealthSummary = AddonHealthSummary(),
 )
 
 data class SettingsUiState(
@@ -69,6 +76,8 @@ data class SettingsUiState(
     val playbackPrefs: PlaybackPrefs = PlaybackPrefs(),
     val addons: List<AddonEntity> = emptyList(),
     val addonResources: Map<String, List<String>> = emptyMap(),
+    val addonErrors: Map<String, String> = emptyMap(),
+    val busyAddonIds: Set<String> = emptySet(),
     val pairingState: PairingServerState = PairingServerState.Idle,
     val iptvSyncState: IptvSyncState = IptvSyncState.Idle,
     val syncedChannelCount: Int = 0,
@@ -96,6 +105,25 @@ class SettingsViewModel @Inject constructor(
 
     private val _tmdbVerifyState = MutableStateFlow<TmdbVerifyState>(TmdbVerifyState.Idle)
     private val _addonRefreshState = MutableStateFlow<AddonRefreshState>(AddonRefreshState.Idle)
+    private val _addonHealthState = MutableStateFlow(AddonHealthSummary())
+
+    init {
+        viewModelScope.launch {
+            var prevWasReceived = false
+            localPairingServer.state.collect { state ->
+                val isReceived = state is PairingServerState.Received
+                if (isReceived && !prevWasReceived) {
+                    val hasPending = addonDao.getAllOnce().any {
+                        it.version.equals("pending", ignoreCase = true)
+                    }
+                    if (hasPending) {
+                        refreshAddonManifests()
+                    }
+                }
+                prevWasReceived = isReceived
+            }
+        }
+    }
 
     private val iptvSummaryFlow = combine(
         iptvSyncManager.syncState,
@@ -117,12 +145,14 @@ class SettingsViewModel @Inject constructor(
         realDebridAccountManager.accountState,
         _tmdbVerifyState,
         _addonRefreshState,
-    ) { iptvSummary, rdState, tmdbState, addonState ->
+        _addonHealthState,
+    ) { iptvSummary, rdState, tmdbState, addonState, addonHealth ->
         BackendStatusSummary(
             iptv = iptvSummary,
             realDebridState = rdState,
             tmdbVerifyState = tmdbState,
             addonRefreshState = addonState,
+            addonHealth = addonHealth,
         )
     }
 
@@ -141,6 +171,8 @@ class SettingsViewModel @Inject constructor(
             playbackPrefs = prefs,
             addons = addons,
             addonResources = resourcesById,
+            addonErrors = backend.addonHealth.errors,
+            busyAddonIds = backend.addonHealth.busyIds,
             pairingState = pairingState,
             iptvSyncState = backend.iptv.syncState,
             syncedChannelCount = backend.iptv.channelCount,
@@ -157,8 +189,8 @@ class SettingsViewModel @Inject constructor(
         initialValue = SettingsUiState(),
     )
 
-    fun startPairingSession() {
-        localPairingServer.start(viewModelScope)
+    fun startPairingSession(focusSection: PairingFocusSection = PairingFocusSection.ALL) {
+        localPairingServer.start(viewModelScope, focusSection = focusSection)
     }
 
     fun stopPairingSession() {
@@ -200,12 +232,47 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch {
             _addonRefreshState.value = AddonRefreshState.Refreshing
             val summary = addonRepository.refreshAllManifests()
+            val nextErrors = summary.items
+                .filter { !it.succeeded }
+                .associate { it.addonId to (it.errorMessage ?: "Manifest check failed.") }
+            _addonHealthState.value = _addonHealthState.value.copy(errors = nextErrors)
             val firstNote = summary.items.firstOrNull { !it.succeeded }?.errorMessage
             _addonRefreshState.value = AddonRefreshState.Done(
                 updatedCount = summary.updatedCount,
                 failedCount = summary.failedCount,
                 note = firstNote,
             )
+        }
+    }
+
+    fun refreshSingleAddon(addonId: String) {
+        viewModelScope.launch {
+            val prev = _addonHealthState.value
+            _addonHealthState.value = prev.copy(busyIds = prev.busyIds + addonId)
+            val item = addonRepository.refreshManifestById(addonId)
+            val latest = _addonHealthState.value
+            val nextErrors = latest.errors.toMutableMap()
+            if (item != null && item.succeeded) {
+                nextErrors.remove(addonId)
+            } else if (item != null) {
+                nextErrors[addonId] = item.errorMessage ?: "Manifest check failed."
+            }
+            _addonHealthState.value = latest.copy(
+                busyIds = latest.busyIds - addonId,
+                errors = nextErrors,
+            )
+        }
+    }
+
+    fun moveAddonUp(addonId: String) {
+        viewModelScope.launch {
+            vaultRepository.moveAddon(addonId, -1)
+        }
+    }
+
+    fun moveAddonDown(addonId: String) {
+        viewModelScope.launch {
+            vaultRepository.moveAddon(addonId, 1)
         }
     }
 
@@ -265,17 +332,27 @@ class SettingsViewModel @Inject constructor(
 
     fun addAddon(rawUrl: String) {
         viewModelScope.launch {
-            val normalized = SecretMasker.normalizeAddonUrl(rawUrl)
-            if (normalized.isEmpty()) return@launch
-            vaultRepository.addAddonManifestUrl(normalized)
-            val savedAddon = addonDao.getAllOnce().firstOrNull { it.manifestUrl == normalized }
-                ?: return@launch
+            val parsed = SecretMasker.parseAddonUrls(rawUrl)
+            if (parsed.isEmpty()) return@launch
+            parsed.forEach { url ->
+                vaultRepository.addAddonManifestUrl(url)
+            }
             _addonRefreshState.value = AddonRefreshState.Refreshing
-            val result = addonRepository.refreshManifest(savedAddon)
+            val summary = addonRepository.refreshManifestsForUrls(parsed)
+            val nextErrors = _addonHealthState.value.errors.toMutableMap()
+            summary.items.forEach { item ->
+                if (item.succeeded) {
+                    nextErrors.remove(item.addonId)
+                } else {
+                    nextErrors[item.addonId] = item.errorMessage ?: "Manifest check failed."
+                }
+            }
+            _addonHealthState.value = _addonHealthState.value.copy(errors = nextErrors)
+            val firstNote = summary.items.firstOrNull { !it.succeeded }?.errorMessage
             _addonRefreshState.value = AddonRefreshState.Done(
-                updatedCount = if (result.succeeded) 1 else 0,
-                failedCount = if (result.succeeded) 0 else 1,
-                note = result.errorMessage,
+                updatedCount = summary.updatedCount,
+                failedCount = summary.failedCount,
+                note = firstNote,
             )
         }
     }

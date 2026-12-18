@@ -18,7 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Extension
@@ -59,6 +60,7 @@ import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncState
@@ -105,6 +107,7 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedCategory by remember { mutableStateOf(SettingsCategory.IPTV) }
     var activeModal by remember { mutableStateOf<SettingsModal?>(null) }
+    var pairingTitle by remember { mutableStateOf("Pair via Phone") }
     val categoryFocusRequesters = remember {
         SettingsCategory.entries.associateWith { FocusRequester() }
     }
@@ -125,7 +128,8 @@ fun SettingsScreen(
         QuickSetupCard(
             secrets = uiState.secrets,
             onPairClick = {
-                viewModel.startPairingSession()
+                pairingTitle = "Pair via Phone"
+                viewModel.startPairingSession(PairingFocusSection.ALL)
                 activeModal = SettingsModal.PAIR_QR
             },
             modifier = Modifier
@@ -198,6 +202,8 @@ fun SettingsScreen(
                         secrets = uiState.secrets,
                         addons = uiState.addons,
                         addonResources = uiState.addonResources,
+                        addonErrors = uiState.addonErrors,
+                        busyAddonIds = uiState.busyAddonIds,
                         tmdbVerifyState = uiState.tmdbVerifyState,
                         addonRefreshState = uiState.addonRefreshState,
                         categoryFocusRequester = activeCategoryFocusRequester,
@@ -205,7 +211,15 @@ fun SettingsScreen(
                         onVerifyTmdb = viewModel::verifyTmdbKey,
                         onClearTmdb = viewModel::clearTmdbApiKey,
                         onAddAddon = { activeModal = SettingsModal.ADD_ADDON },
+                        onPairAddons = {
+                            pairingTitle = "Pair Stremio Add-ons"
+                            viewModel.startPairingSession(PairingFocusSection.ADDONS)
+                            activeModal = SettingsModal.PAIR_QR
+                        },
                         onRefreshManifests = viewModel::refreshAddonManifests,
+                        onRefreshSingleAddon = viewModel::refreshSingleAddon,
+                        onMoveAddonUp = viewModel::moveAddonUp,
+                        onMoveAddonDown = viewModel::moveAddonDown,
                         onToggleAddon = viewModel::toggleAddon,
                         onRemoveAddon = viewModel::removeAddon,
                     )
@@ -225,6 +239,7 @@ fun SettingsScreen(
     when (activeModal) {
         SettingsModal.PAIR_QR -> PairingDialog(
             pairingState = uiState.pairingState,
+            title = pairingTitle,
             onDismiss = {
                 viewModel.stopPairingSession()
                 activeModal = null
@@ -266,8 +281,8 @@ fun SettingsScreen(
 
         SettingsModal.ADD_ADDON -> SingleInputDialog(
             title = "Add BYO Stremio Add-on",
-            subtitle = "stremio:// links are automatically normalized to https://.",
-            label = "Manifest URL",
+            subtitle = "Supports https://, stremio://, Stremio Web share links, or comma-containing configured URLs.",
+            label = "Manifest or Share URL",
             placeholder = "https://addon.example/manifest.json",
             isSecret = false,
             onSave = viewModel::addAddon,
@@ -706,6 +721,8 @@ private fun MetadataAddonsPane(
     secrets: VaultSecrets,
     addons: List<AddonEntity>,
     addonResources: Map<String, List<String>>,
+    addonErrors: Map<String, String>,
+    busyAddonIds: Set<String>,
     tmdbVerifyState: TmdbVerifyState,
     addonRefreshState: AddonRefreshState,
     categoryFocusRequester: FocusRequester,
@@ -713,7 +730,11 @@ private fun MetadataAddonsPane(
     onVerifyTmdb: () -> Unit,
     onClearTmdb: () -> Unit,
     onAddAddon: () -> Unit,
+    onPairAddons: () -> Unit,
     onRefreshManifests: () -> Unit,
+    onRefreshSingleAddon: (String) -> Unit,
+    onMoveAddonUp: (String) -> Unit,
+    onMoveAddonDown: (String) -> Unit,
     onToggleAddon: (String, Boolean) -> Unit,
     onRemoveAddon: (String, String) -> Unit,
 ) {
@@ -783,22 +804,37 @@ private fun MetadataAddonsPane(
             }
         }
         item {
-            Row(
+            FlowRow(
                 modifier = Modifier.padding(top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 SettingsButton(
-                    label = "Add Stremio Add-on",
+                    label = "Add Manually",
                     accentColor = NexTVAmber,
                     enabled = !isRefreshingAddons,
-                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    modifier = Modifier.focusProperties {
+                        left = categoryFocusRequester
+                        if (addons.isEmpty()) down = FocusRequester.Cancel
+                    },
                     onClick = onAddAddon,
                 )
                 SettingsButton(
-                    label = if (isRefreshingAddons) "Refreshing..." else "Refresh Manifests",
+                    label = "Pair via Phone (QR)",
+                    accentColor = NexTVTextPrimary,
+                    enabled = !isRefreshingAddons,
+                    modifier = Modifier.focusProperties {
+                        if (addons.isEmpty()) down = FocusRequester.Cancel
+                    },
+                    onClick = onPairAddons,
+                )
+                SettingsButton(
+                    label = if (isRefreshingAddons) "Refreshing..." else "Refresh All",
                     accentColor = if (addons.isNotEmpty()) NexTVConnectedGreen else NexTVTextMuted,
                     enabled = addons.isNotEmpty() && !isRefreshingAddons,
+                    modifier = Modifier.focusProperties {
+                        if (addons.isEmpty()) down = FocusRequester.Cancel
+                    },
                     onClick = onRefreshManifests,
                 )
                 if (addonRefreshState is AddonRefreshState.Done) {
@@ -813,6 +849,7 @@ private fun MetadataAddonsPane(
                         color = if (addonRefreshState.failedCount == 0) NexTVConnectedGreen else NexTVAmber,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.align(Alignment.CenterVertically),
                     )
                 }
             }
@@ -821,77 +858,203 @@ private fun MetadataAddonsPane(
             item {
                 InfoBlock(
                     label = "BYO Stremio Add-ons",
-                    value = "No add-ons saved yet. Add https:// or stremio:// manifest URLs above or via Phone QR.",
+                    value = "No add-ons saved yet. Click Pair via Phone (QR) to manage add-ons from your phone browser or add a manifest URL manually.",
                     accentColor = NexTVTextSecondary,
                 )
             }
         } else {
-            items(addons, key = { it.id }) { addon ->
+            itemsIndexed(addons, key = { _, addon -> addon.id }) { index, addon ->
                 val resources = addonResources[addon.id].orEmpty()
                 val displayHost = SecretMasker.maskUrlForDisplay(addon.manifestUrl)
-                Row(
+                val isBusy = addon.id in busyAddonIds
+                val errorNote = addonErrors[addon.id]
+                val isPending = addon.version.isBlank() || addon.version.equals("pending", ignoreCase = true)
+                val canMoveUp = index > 0
+                val canMoveDown = index < addons.lastIndex
+
+                val (healthText, healthColor) = when {
+                    isBusy -> "Checking..." to NexTVAmber
+                    errorNote != null -> "Error" to NexTVLiveRed
+                    isPending -> "Pending" to NexTVAmber
+                    else -> "Verified" to NexTVConnectedGreen
+                }
+
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(12.dp))
                         .background(NexTVBackground)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        .border(
+                            width = 1.dp,
+                            color = if (addon.isEnabled) NexTVBorder else NexTVBorder.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(NexTVAmber.copy(alpha = 0.16f))
+                                .border(1.dp, NexTVAmber.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = "#${index + 1}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NexTVAmber,
+                            )
+                        }
                         Text(
                             text = addon.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = NexTVTextPrimary,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (addon.isEnabled) NexTVTextPrimary else NexTVTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                         )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(NexTVSurfaceElevated)
+                                .border(1.dp, NexTVBorder, RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = if (isPending) "pending" else "v${addon.version}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NexTVTextSecondary,
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(healthColor.copy(alpha = 0.14f))
+                                .border(1.dp, healthColor.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(healthColor),
+                            )
+                            Text(
+                                text = healthText,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = healthColor,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = displayHost,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    val desc = addon.description?.trim().orEmpty()
+                    if (desc.isNotEmpty() && !desc.contains("pending manifest refresh", ignoreCase = true)) {
                         Text(
-                            text = displayHost,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NexTVTextSecondary,
+                            text = desc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexTVTextMuted,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        if (resources.isNotEmpty()) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp),
-                            ) {
-                                resources.forEach { resource ->
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(NexTVSurfaceElevated)
-                                            .border(1.dp, NexTVBorder, RoundedCornerShape(6.dp))
-                                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                                    ) {
-                                        Text(
-                                            text = resource,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = NexTVAmber,
-                                            maxLines = 1,
-                                        )
-                                    }
+                    }
+
+                    if (!errorNote.isNullOrBlank()) {
+                        Text(
+                            text = errorNote,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = NexTVLiveRed,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (resources.isNotEmpty()) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            resources.forEach { resource ->
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(NexTVSurfaceElevated)
+                                        .border(1.dp, NexTVBorder, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = resource,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = NexTVAmber,
+                                        maxLines = 1,
+                                    )
                                 }
                             }
                         }
                     }
-                    SettingsButton(
-                        label = if (addon.isEnabled) "Enabled" else "Disabled",
-                        accentColor = if (addon.isEnabled) NexTVConnectedGreen else NexTVTextSecondary,
-                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
-                        onClick = { onToggleAddon(addon.id, !addon.isEnabled) },
-                    )
-                    SettingsButton(
-                        label = "Remove",
-                        accentColor = NexTVLiveRed,
-                        onClick = { onRemoveAddon(addon.id, addon.manifestUrl) },
-                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SettingsButton(
+                            label = "Up",
+                            accentColor = if (canMoveUp) NexTVTextPrimary else NexTVTextMuted,
+                            enabled = canMoveUp,
+                            modifier = if (canMoveUp) {
+                                Modifier.focusProperties { left = categoryFocusRequester }
+                            } else {
+                                Modifier
+                            },
+                            onClick = { onMoveAddonUp(addon.id) },
+                        )
+                        SettingsButton(
+                            label = "Down",
+                            accentColor = if (canMoveDown) NexTVTextPrimary else NexTVTextMuted,
+                            enabled = canMoveDown,
+                            modifier = if (!canMoveUp && canMoveDown) {
+                                Modifier.focusProperties { left = categoryFocusRequester }
+                            } else {
+                                Modifier
+                            },
+                            onClick = { onMoveAddonDown(addon.id) },
+                        )
+                        SettingsButton(
+                            label = if (isBusy) "Testing..." else "Test",
+                            accentColor = NexTVAmber,
+                            enabled = !isBusy,
+                            modifier = if (!canMoveUp && !canMoveDown) {
+                                Modifier.focusProperties { left = categoryFocusRequester }
+                            } else {
+                                Modifier
+                            },
+                            onClick = { onRefreshSingleAddon(addon.id) },
+                        )
+                        SettingsButton(
+                            label = if (addon.isEnabled) "Enabled" else "Disabled",
+                            accentColor = if (addon.isEnabled) NexTVConnectedGreen else NexTVTextSecondary,
+                            onClick = { onToggleAddon(addon.id, !addon.isEnabled) },
+                        )
+                        SettingsButton(
+                            label = "Remove",
+                            accentColor = NexTVLiveRed,
+                            onClick = { onRemoveAddon(addon.id, addon.manifestUrl) },
+                        )
+                    }
                 }
             }
         }

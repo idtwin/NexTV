@@ -1,5 +1,6 @@
 package com.nextv.data.addons
 
+import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.entity.AddonEntity
@@ -13,6 +14,14 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import javax.inject.Inject
 import javax.inject.Singleton
+
+data class AddonManifestPreviewResult(
+    val ok: Boolean,
+    val normalizedUrl: String = "",
+    val maskedHost: String = "",
+    val manifest: StremioManifest? = null,
+    val errorMessage: String? = null,
+)
 
 data class AddonManifestRefreshItem(
     val addonId: String,
@@ -74,18 +83,63 @@ class AddonRepository internal constructor(
     )
 
     override suspend fun validateManifest(manifestUrl: String): Boolean =
-        try {
-            withTimeout(perAddonTimeoutMillis) {
-                addonClient.fetchManifest(manifestUrl)
+        previewManifest(manifestUrl).ok
+
+    suspend fun previewManifest(rawUrl: String): AddonManifestPreviewResult {
+        val normalized = SecretMasker.normalizeAddonUrl(rawUrl)
+        if (normalized.isEmpty()) {
+            return AddonManifestPreviewResult(
+                ok = false,
+                errorMessage = "Enter a valid http://, https://, or stremio:// add-on URL.",
+            )
+        }
+        val maskedHost = SecretMasker.maskUrlForDisplay(normalized)
+        return try {
+            val manifest = withTimeout(perAddonTimeoutMillis) {
+                addonClient.fetchManifest(normalized)
             }
-            true
-        } catch (_: TimeoutCancellationException) {
-            false
+            AddonManifestPreviewResult(
+                ok = true,
+                normalizedUrl = normalized,
+                maskedHost = maskedHost,
+                manifest = manifest,
+            )
+        } catch (te: TimeoutCancellationException) {
+            AddonManifestPreviewResult(
+                ok = false,
+                normalizedUrl = normalized,
+                maskedHost = maskedHost,
+                errorMessage = SafeNetworkError.summarize(te),
+            )
         } catch (ce: CancellationException) {
             throw ce
-        } catch (_: Throwable) {
-            false
+        } catch (t: Throwable) {
+            AddonManifestPreviewResult(
+                ok = false,
+                normalizedUrl = normalized,
+                maskedHost = maskedHost,
+                errorMessage = SafeNetworkError.summarize(t),
+            )
         }
+    }
+
+    suspend fun refreshManifestById(addonId: String): AddonManifestRefreshItem? {
+        val addon = addonDao.getById(addonId) ?: return null
+        return refreshManifest(addon)
+    }
+
+    suspend fun refreshManifestsForUrls(normalizedUrls: List<String>): AddonRefreshSummary {
+        if (normalizedUrls.isEmpty()) return AddonRefreshSummary()
+        val urlSet = normalizedUrls.toSet()
+        val matchingAddons = addonDao.getAllOnce().filter { it.manifestUrl in urlSet }
+        if (matchingAddons.isEmpty()) return AddonRefreshSummary()
+        val results = supervisorScope {
+            matchingAddons.map { addon ->
+                async { refreshManifest(addon) }
+            }.awaitAll()
+        }
+        return AddonRefreshSummary(items = results)
+    }
 
     suspend fun refreshManifest(addon: AddonEntity): AddonManifestRefreshItem =
         try {
