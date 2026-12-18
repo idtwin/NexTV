@@ -22,6 +22,15 @@ interface IptvSourceDao {
     @Query("SELECT * FROM iptv_sources WHERE id = :id")
     suspend fun getById(id: Long): IptvSourceEntity?
 
+    @Query("SELECT * FROM iptv_sources ORDER BY createdAtEpoch ASC LIMIT 1")
+    suspend fun getPrimary(): IptvSourceEntity?
+
+    @Query("SELECT * FROM iptv_sources ORDER BY createdAtEpoch ASC LIMIT 1")
+    fun observePrimary(): Flow<IptvSourceEntity?>
+
+    @Query("UPDATE iptv_sources SET lastSyncedEpoch = :lastSyncedEpoch, status = :status WHERE id = :id")
+    suspend fun updateSyncStatus(id: Long, lastSyncedEpoch: Long?, status: String)
+
     @Query("DELETE FROM iptv_sources WHERE id = :id")
     suspend fun deleteById(id: Long)
 

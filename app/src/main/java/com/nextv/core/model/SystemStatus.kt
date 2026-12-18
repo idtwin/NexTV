@@ -9,7 +9,9 @@ enum class NetworkTransport {
 enum class IptvStatus {
     NOT_CONFIGURED,
     READY_TO_SYNC,
-    READY,
+    SYNCING,
+    CONNECTED,
+    SYNC_ERROR,
 }
 
 enum class DebridStatus {

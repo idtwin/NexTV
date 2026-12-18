@@ -8,6 +8,8 @@ import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.IptvSyncState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -17,21 +19,26 @@ import javax.inject.Inject
 
 /**
  * Provides live top-bar status backed by encrypted [VaultRepository], Room [ChannelDao],
- * and [ConnectivityMonitor].
+ * [IptvSyncManager], and [ConnectivityMonitor].
  */
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
     vaultRepository: VaultRepository,
+    iptvSyncManager: IptvSyncManager,
     connectivityMonitor: ConnectivityMonitor,
 ) : ViewModel() {
     val systemStatus: StateFlow<SystemStatus> = combine(
         channelDao.countAll(),
         vaultRepository.secrets,
+        iptvSyncManager.syncState,
         connectivityMonitor.networkTransport,
-    ) { channelCount, secrets, networkTransport ->
+    ) { channelCount, secrets, syncState, networkTransport ->
         val iptvStatus = when {
-            channelCount > 0 -> IptvStatus.READY
+            syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg ->
+                IptvStatus.SYNCING
+            syncState is IptvSyncState.Error -> IptvStatus.SYNC_ERROR
+            channelCount > 0 -> IptvStatus.CONNECTED
             secrets.isIptvConfigured -> IptvStatus.READY_TO_SYNC
             else -> IptvStatus.NOT_CONFIGURED
         }

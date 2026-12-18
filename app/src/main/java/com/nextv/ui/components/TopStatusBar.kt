@@ -70,7 +70,9 @@ fun TopStatusBar(
     val (iptvLabel, iptvDotColor) = when (status.iptvStatus) {
         IptvStatus.NOT_CONFIGURED -> "IPTV: 0 CHANNELS • NOT CONFIGURED" to NexTVLiveRed
         IptvStatus.READY_TO_SYNC -> "IPTV: READY TO SYNC" to NexTVAmber
-        IptvStatus.READY -> "IPTV: ${status.iptvChannelCount} CHANNELS • READY" to NexTVConnectedGreen
+        IptvStatus.SYNCING -> "IPTV: SYNCING..." to NexTVAmber
+        IptvStatus.CONNECTED -> "IPTV: ${status.iptvChannelCount} CHANNELS • CONNECTED" to NexTVConnectedGreen
+        IptvStatus.SYNC_ERROR -> "IPTV: SYNC ERROR" to NexTVLiveRed
     }
 
     val (debridLabel, debridDotColor) = when (status.debridStatus) {

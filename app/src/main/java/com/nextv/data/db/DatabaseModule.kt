@@ -25,6 +25,7 @@ object DatabaseModule {
     ): NexTVDatabase =
         Room
             .databaseBuilder(context, NexTVDatabase::class.java, "nextv.db")
+            .addMigrations(NexTVDatabase.MIGRATION_1_2)
             .build()
 
     @Provides

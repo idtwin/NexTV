@@ -1,0 +1,330 @@
+package com.nextv.data.iptv
+
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.LiveStreamFormat
+import com.nextv.core.crypto.PairingSubmission
+import com.nextv.core.crypto.PlaybackPrefs
+import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.crypto.VaultSecrets
+import com.nextv.core.network.KtorStreamingHttpFetcher
+import com.nextv.core.network.NexTVHttpClientFactory
+import com.nextv.data.db.NexTVDatabase
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
+import java.time.Instant
+import java.util.zip.GZIPOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class IptvSyncManagerTest {
+
+    private lateinit var database: NexTVDatabase
+    private lateinit var vaultRepository: InMemoryVaultRepository
+    private val fixedNowMillis = Instant.parse("2026-12-18T12:00:00Z").toEpochMilli()
+
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room
+            .inMemoryDatabaseBuilder(context, NexTVDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        vaultRepository = InMemoryVaultRepository()
+    }
+
+    @After
+    fun tearDown() {
+        database.close()
+    }
+
+    @Test
+    fun xtreamSync_populatesCategoriesChannelsAndEpg_andPreservesFavoritesOnResync() = runTest {
+        vaultRepository.setSecrets(
+            VaultSecrets(
+                serverUrl = "https://portal.example.invalid",
+                username = "mock_user",
+                password = "mock_password",
+                activeIptvMode = IptvMode.XTREAM,
+            ),
+        )
+        vaultRepository.setPlaybackPrefs(PlaybackPrefs(liveStreamFormat = LiveStreamFormat.TS))
+
+        val manager = createSyncManager { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/player_api.php") -> when (request.url.parameters["action"]) {
+                    null -> respondJson("""{"user_info":{"status":"Active","auth":1,"exp_date":1893456000}}""")
+                    "get_live_categories" -> respondJson(
+                        """[{"category_id":"10","category_name":"News"},{"category_id":"20","category_name":"Sports"}]""",
+                    )
+                    "get_live_streams" -> respondJson(
+                        """
+                        [
+                          {"stream_id":"101","name":"News One","category_id":"10","epg_channel_id":"epg.news","num":1},
+                          {"stream_id":"202","name":"Sports Live","category_id":"20","epg_channel_id":"epg.sports","num":2}
+                        ]
+                        """.trimIndent(),
+                    )
+                    else -> respondJson("[]")
+                }
+
+                path.endsWith("/xmltv.php") -> respondXml(sampleXmltvFixture())
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        manager.syncNow()
+
+        val state = manager.syncState.value
+        assertTrue(state is IptvSyncState.Success)
+        val success = state as IptvSyncState.Success
+        assertEquals(2, success.channelCount)
+        assertEquals(2, success.programCount)
+        assertNull(success.warning)
+        assertEquals("Active", success.accountStatus)
+
+        val channels = database.channelDao().getAll().first()
+        assertEquals(2, channels.size)
+        assertEquals("https://portal.example.invalid/live/mock_user/mock_password/101.ts", channels[0].streamUrl)
+
+        val programs = database.epgProgramDao().getProgramsInWindow(
+            epgChannelId = "epg.news",
+            windowStartEpoch = fixedNowMillis - 60_000L,
+            windowEndEpoch = fixedNowMillis + 7_200_000L,
+        )
+        assertEquals(listOf("Midday Report"), programs.map { it.title })
+
+        // Mark first channel as favorite, switch stream format to HLS, and re-sync.
+        database.channelDao().setFavorite(channels[0].id, true)
+        vaultRepository.setPlaybackPrefs(PlaybackPrefs(liveStreamFormat = LiveStreamFormat.HLS))
+
+        manager.syncNow()
+
+        val resyncedChannels = database.channelDao().getAll().first()
+        assertEquals(2, resyncedChannels.size)
+        assertEquals("https://portal.example.invalid/live/mock_user/mock_password/101.m3u8", resyncedChannels[0].streamUrl)
+        assertTrue(resyncedChannels[0].isFavorite)
+        assertEquals(false, resyncedChannels[1].isFavorite)
+
+        val source = database.iptvSourceDao().getPrimary()
+        assertEquals(IptvSyncManager.STATUS_CONNECTED, source?.status)
+        assertEquals(fixedNowMillis, source?.lastSyncedEpoch)
+    }
+
+    @Test
+    fun xtreamSync_xmltv404_keepsChannelsWithNonFatalWarning() = runTest {
+        vaultRepository.setSecrets(
+            VaultSecrets(
+                serverUrl = "http://portal.example.invalid",
+                username = "mock_user",
+                password = "mock_password",
+                activeIptvMode = IptvMode.XTREAM,
+            ),
+        )
+
+        val manager = createSyncManager { request ->
+            val path = request.url.encodedPath
+            when {
+                path.endsWith("/player_api.php") -> when (request.url.parameters["action"]) {
+                    null -> respondJson("""{"user_info":{"status":"Active","auth":1}}""")
+                    "get_live_categories" -> respondJson("""[{"category_id":"10","category_name":"News"}]""")
+                    "get_live_streams" -> respondJson(
+                        """[{"stream_id":"101","name":"News One","category_id":"10","epg_channel_id":"epg.news"}]""",
+                    )
+                    else -> respondJson("[]")
+                }
+
+                path.endsWith("/xmltv.php") -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        manager.syncNow()
+
+        val success = manager.syncState.value as IptvSyncState.Success
+        assertEquals(1, success.channelCount)
+        assertEquals(0, success.programCount)
+        assertNotNull(success.warning)
+        assertTrue(success.warning!!.contains("404"))
+        assertEquals(1, database.channelDao().countAll().first())
+        assertEquals(IptvSyncManager.STATUS_CONNECTED_NO_EPG, database.iptvSourceDao().getPrimary()?.status)
+    }
+
+    @Test
+    fun m3uSync_streamsGzipPlaylistAndXmltvIntoRoom() = runTest {
+        vaultRepository.setSecrets(
+            VaultSecrets(
+                m3uUrl = "https://cdn.example.invalid/playlist.m3u.gz",
+                xmltvUrl = "https://cdn.example.invalid/guide.xml",
+                activeIptvMode = IptvMode.M3U,
+            ),
+        )
+
+        val m3uBody = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="epg.news" group-title="News",Daily News
+            https://streams.example.invalid/news.m3u8
+            #EXTINF:-1 tvg-id="epg.sports",Match Day
+            #EXTGRP:Sports
+            https://streams.example.invalid/sports.m3u8
+        """.trimIndent()
+        val gzippedM3u = ByteArrayOutputStream().also { out ->
+            GZIPOutputStream(out).use { it.write(m3uBody.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+
+        val manager = createSyncManager { request ->
+            when (request.url.encodedPath) {
+                "/playlist.m3u.gz" -> respond(
+                    content = gzippedM3u,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.OctetStream.toString()),
+                )
+                "/guide.xml" -> respondXml(sampleXmltvFixture())
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        manager.syncNow()
+
+        val success = manager.syncState.value as IptvSyncState.Success
+        assertEquals(2, success.channelCount)
+        assertEquals(2, success.programCount)
+        assertNull(success.warning)
+
+        val source = database.iptvSourceDao().getPrimary()!!
+        val categories = database.categoryDao().getBySource(source.id).first()
+        assertEquals(listOf("News", "Sports"), categories.map { it.name })
+        assertEquals(2, database.epgProgramDao().countAll())
+    }
+
+    @Test
+    fun syncError_doesNotLeakCredentialsAndMarksSourceError() = runTest {
+        vaultRepository.setSecrets(
+            VaultSecrets(
+                serverUrl = "https://portal.example.invalid",
+                username = "alice_secret",
+                password = "password_999",
+                activeIptvMode = IptvMode.XTREAM,
+            ),
+        )
+
+        val manager = createSyncManager { _ ->
+            error("Request to https://portal.example.invalid/player_api.php?username=alice_secret&password=password_999 failed")
+        }
+
+        manager.syncNow()
+
+        val errorState = manager.syncState.value as IptvSyncState.Error
+        assertFalse(errorState.message.contains("alice_secret"))
+        assertFalse(errorState.message.contains("password_999"))
+        assertFalse(errorState.message.contains("portal.example.invalid"))
+        assertEquals(IptvSyncManager.STATUS_ERROR, database.iptvSourceDao().getPrimary()?.status)
+    }
+
+    private fun createSyncManager(
+        handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
+            io.ktor.client.request.HttpRequestData,
+        ) -> io.ktor.client.request.HttpResponseData,
+    ): IptvSyncManager {
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val httpClient = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request -> handler(request) },
+            json = json,
+        )
+        return IptvSyncManager(
+            vaultRepository = vaultRepository,
+            iptvSourceDao = database.iptvSourceDao(),
+            categoryDao = database.categoryDao(),
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            xtreamApiClient = XtreamApiClient(httpClient = httpClient, json = json),
+            streamingHttpFetcher = KtorStreamingHttpFetcher(httpClient = httpClient),
+            m3uParser = M3uStreamingParser(),
+            xmltvParser = XmltvStreamingParser(),
+            nowProvider = { fixedNowMillis },
+        )
+    }
+
+    private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =
+        respond(
+            content = body,
+            status = HttpStatusCode.OK,
+            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+        )
+
+    private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondXml(body: String) =
+        respond(
+            content = body,
+            status = HttpStatusCode.OK,
+            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Xml.toString()),
+        )
+
+    private fun sampleXmltvFixture(): String = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <tv>
+          <programme start="20261218113000 +0000" stop="20261218130000 +0000" channel="epg.news">
+            <title>Midday Report</title>
+            <desc>Mock EPG program</desc>
+          </programme>
+          <programme start="20261218120000 +0000" stop="20261218140000 +0000" channel="epg.sports">
+            <title>Stadium Live</title>
+          </programme>
+        </tv>
+    """.trimIndent()
+
+    private class InMemoryVaultRepository : VaultRepository {
+        private val secretsFlow = MutableStateFlow(VaultSecrets())
+        private val prefsFlow = MutableStateFlow(PlaybackPrefs())
+
+        override val secrets: Flow<VaultSecrets> = secretsFlow
+        override val playbackPrefs: Flow<PlaybackPrefs> = prefsFlow
+
+        fun setSecrets(secrets: VaultSecrets) {
+            secretsFlow.value = secrets
+        }
+
+        fun setPlaybackPrefs(prefs: PlaybackPrefs) {
+            prefsFlow.value = prefs
+        }
+
+        override suspend fun currentSecrets(): VaultSecrets = secretsFlow.value
+        override suspend fun applyPairingUpdate(submission: PairingSubmission) = Unit
+        override suspend fun updateXtreamSource(serverUrl: String, username: String, password: String) = Unit
+        override suspend fun updateM3uSource(m3uUrl: String, xmltvUrl: String) = Unit
+        override suspend fun clearIptvConfig() = Unit
+        override suspend fun updateRealDebridToken(token: String) = Unit
+        override suspend fun clearRealDebridToken() = Unit
+        override suspend fun updateTmdbApiKey(apiKey: String) = Unit
+        override suspend fun clearTmdbApiKey() = Unit
+        override suspend fun addAddonManifestUrl(rawUrl: String) = Unit
+        override suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = Unit
+        override suspend fun removeAddon(addonId: String, manifestUrl: String) = Unit
+        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+            prefsFlow.value = transform(prefsFlow.value)
+        }
+    }
+}

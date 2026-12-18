@@ -10,7 +10,12 @@ import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.pairing.LocalPairingServer
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.AddonEntity
+import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.IptvSyncState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,11 +24,24 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
+private data class IptvSyncSummary(
+    val syncState: IptvSyncState = IptvSyncState.Idle,
+    val channelCount: Int = 0,
+    val programCount: Int = 0,
+    val lastSyncedEpoch: Long? = null,
+    val sourceStatus: String? = null,
+)
+
 data class SettingsUiState(
     val secrets: VaultSecrets = VaultSecrets(),
     val playbackPrefs: PlaybackPrefs = PlaybackPrefs(),
     val addons: List<AddonEntity> = emptyList(),
     val pairingState: PairingServerState = PairingServerState.Idle,
+    val iptvSyncState: IptvSyncState = IptvSyncState.Idle,
+    val syncedChannelCount: Int = 0,
+    val syncedProgramCount: Int = 0,
+    val lastSyncedEpoch: Long? = null,
+    val iptvSourceStatus: String? = null,
 )
 
 @HiltViewModel
@@ -31,19 +49,44 @@ class SettingsViewModel @Inject constructor(
     private val vaultRepository: VaultRepository,
     private val addonDao: AddonDao,
     private val localPairingServer: LocalPairingServer,
+    private val iptvSyncManager: IptvSyncManager,
+    iptvSourceDao: IptvSourceDao,
+    channelDao: ChannelDao,
+    epgProgramDao: EpgProgramDao,
 ) : ViewModel() {
+
+    private val iptvSummaryFlow = combine(
+        iptvSyncManager.syncState,
+        channelDao.countAll(),
+        epgProgramDao.observeCount(),
+        iptvSourceDao.observePrimary(),
+    ) { syncState, channelCount, programCount, primarySource ->
+        IptvSyncSummary(
+            syncState = syncState,
+            channelCount = channelCount,
+            programCount = programCount,
+            lastSyncedEpoch = primarySource?.lastSyncedEpoch,
+            sourceStatus = primarySource?.status,
+        )
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
         vaultRepository.secrets,
         vaultRepository.playbackPrefs,
         addonDao.getAll(),
         localPairingServer.state,
-    ) { secrets, prefs, addons, pairingState ->
+        iptvSummaryFlow,
+    ) { secrets, prefs, addons, pairingState, iptvSummary ->
         SettingsUiState(
             secrets = secrets,
             playbackPrefs = prefs,
             addons = addons,
             pairingState = pairingState,
+            iptvSyncState = iptvSummary.syncState,
+            syncedChannelCount = iptvSummary.channelCount,
+            syncedProgramCount = iptvSummary.programCount,
+            lastSyncedEpoch = iptvSummary.lastSyncedEpoch,
+            iptvSourceStatus = iptvSummary.sourceStatus,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -57,6 +100,12 @@ class SettingsViewModel @Inject constructor(
 
     fun stopPairingSession() {
         localPairingServer.stop()
+    }
+
+    fun syncIptvNow() {
+        viewModelScope.launch {
+            iptvSyncManager.syncNow()
+        }
     }
 
     fun saveXtream(serverUrl: String, username: String, password: String) {
@@ -81,6 +130,7 @@ class SettingsViewModel @Inject constructor(
     fun clearIptvConfig() {
         viewModelScope.launch {
             vaultRepository.clearIptvConfig()
+            iptvSyncManager.clearEpgAndReset()
         }
     }
 

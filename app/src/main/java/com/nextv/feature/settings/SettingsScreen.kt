@@ -58,6 +58,7 @@ import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.data.db.entity.AddonEntity
+import com.nextv.data.iptv.IptvSyncState
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
 import com.nextv.ui.theme.NexTVBorder
@@ -69,6 +70,9 @@ import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextMuted
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 private enum class SettingsCategory(
     val label: String,
@@ -167,7 +171,12 @@ fun SettingsScreen(
                 when (selectedCategory) {
                     SettingsCategory.IPTV -> IptvSettingsPane(
                         secrets = uiState.secrets,
+                        syncState = uiState.iptvSyncState,
+                        syncedChannelCount = uiState.syncedChannelCount,
+                        syncedProgramCount = uiState.syncedProgramCount,
+                        lastSyncedEpoch = uiState.lastSyncedEpoch,
                         onEditManual = { activeModal = SettingsModal.MANUAL_IPTV },
+                        onSyncNow = viewModel::syncIptvNow,
                         onClear = viewModel::clearIptvConfig,
                     )
 
@@ -400,13 +409,22 @@ private fun CategoryTabButton(
     }
 }
 
+private val SyncTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm")
+private val ExpiryDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun IptvSettingsPane(
     secrets: VaultSecrets,
+    syncState: IptvSyncState,
+    syncedChannelCount: Int,
+    syncedProgramCount: Int,
+    lastSyncedEpoch: Long?,
     onEditManual: () -> Unit,
+    onSyncNow: () -> Unit,
     onClear: () -> Unit,
 ) {
+    val isSyncing = syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg
     val modeLabel = when (secrets.activeIptvMode) {
         IptvMode.XTREAM -> "Xtream Codes"
         IptvMode.M3U -> "M3U Playlist"
@@ -426,7 +444,38 @@ private fun IptvSettingsPane(
         IptvMode.NONE -> "Use QR Pairing or Edit Manually to add your Xtream or M3U source."
     }
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val syncSuccess = syncState as? IptvSyncState.Success
+    val syncWarning = syncSuccess?.warning
+    val (syncLabel, syncAccent) = when (syncState) {
+        is IptvSyncState.SyncingChannels -> "Sync Status: Syncing Channels" to NexTVAmber
+        is IptvSyncState.SyncingEpg -> "Sync Status: Syncing EPG" to NexTVAmber
+        is IptvSyncState.Error -> "Sync Status: Error" to NexTVLiveRed
+        is IptvSyncState.Success -> if (syncWarning != null) {
+            "Sync Status: Synced (EPG Warning)" to NexTVAmber
+        } else {
+            "Sync Status: Connected" to NexTVConnectedGreen
+        }
+        is IptvSyncState.Idle -> when {
+            syncedChannelCount > 0 -> "Sync Status: Connected" to NexTVConnectedGreen
+            secrets.isIptvConfigured -> "Sync Status: Ready to Sync" to NexTVAmber
+            else -> "Sync Status: Idle" to NexTVTextSecondary
+        }
+    }
+
+    val syncDetail = when (syncState) {
+        is IptvSyncState.SyncingChannels -> "Downloading channels and categories..."
+        is IptvSyncState.SyncingEpg -> "Streaming XMLTV program guide..."
+        is IptvSyncState.Error -> syncState.message
+        else -> buildSyncSummaryText(
+            channelCount = syncSuccess?.channelCount ?: syncedChannelCount,
+            programCount = syncSuccess?.programCount ?: syncedProgramCount,
+            lastSyncedEpoch = syncSuccess?.syncedAtEpochMillis ?: lastSyncedEpoch,
+            accountStatus = syncSuccess?.accountStatus,
+            accountExpiryEpochSeconds = syncSuccess?.accountExpiryEpochSeconds,
+        )
+    }
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text(
                 text = "IPTV Sources",
@@ -446,20 +495,70 @@ private fun IptvSettingsPane(
                 SettingsButton(
                     label = "Edit Manually",
                     accentColor = NexTVAmber,
+                    enabled = !isSyncing,
                     onClick = onEditManual,
                 )
                 SettingsButton(
-                    label = "Sync Now (Phase 3)",
-                    accentColor = NexTVTextMuted,
-                    enabled = false,
-                    onClick = {},
+                    label = if (isSyncing) "Syncing..." else "Sync Now",
+                    accentColor = if (secrets.isIptvConfigured) NexTVConnectedGreen else NexTVTextMuted,
+                    enabled = secrets.isIptvConfigured && !isSyncing,
+                    onClick = onSyncNow,
                 )
                 SettingsButton(
                     label = "Clear IPTV",
                     accentColor = NexTVLiveRed,
-                    enabled = secrets.isIptvConfigured,
+                    enabled = secrets.isIptvConfigured && !isSyncing,
                     onClick = onClear,
                 )
+            }
+        }
+        item {
+            InfoBlock(
+                label = syncLabel,
+                value = syncDetail,
+                accentColor = syncAccent,
+            )
+        }
+        if (!syncWarning.isNullOrBlank()) {
+            item {
+                InfoBlock(
+                    label = "EPG Notice",
+                    value = syncWarning,
+                    accentColor = NexTVAmber,
+                )
+            }
+        }
+    }
+}
+
+private fun buildSyncSummaryText(
+    channelCount: Int,
+    programCount: Int,
+    lastSyncedEpoch: Long?,
+    accountStatus: String?,
+    accountExpiryEpochSeconds: Long?,
+): String = buildString {
+    append("$channelCount channels • $programCount EPG programs")
+    if (lastSyncedEpoch != null && lastSyncedEpoch > 0L) {
+        val formattedTime = runCatching {
+            Instant.ofEpochMilli(lastSyncedEpoch)
+                .atZone(ZoneId.systemDefault())
+                .format(SyncTimeFormatter)
+        }.getOrNull()
+        if (formattedTime != null) {
+            append(" • Synced $formattedTime")
+        }
+    }
+    if (!accountStatus.isNullOrBlank()) {
+        append("\nXtream: $accountStatus")
+        if (accountExpiryEpochSeconds != null && accountExpiryEpochSeconds > 0L) {
+            val formattedExpiry = runCatching {
+                Instant.ofEpochSecond(accountExpiryEpochSeconds)
+                    .atZone(ZoneId.systemDefault())
+                    .format(ExpiryDateFormatter)
+            }.getOrNull()
+            if (formattedExpiry != null) {
+                append(" • Expires $formattedExpiry")
             }
         }
     }

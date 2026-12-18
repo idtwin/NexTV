@@ -17,5 +17,6 @@ data class IptvSourceEntity(
     val credentialKey: String? = null,
     val isEnabled: Boolean = true,
     val lastSyncedEpoch: Long? = null,
+    val status: String = "IDLE",
     val createdAtEpoch: Long,
 )

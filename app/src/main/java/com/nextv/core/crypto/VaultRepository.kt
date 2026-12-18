@@ -272,6 +272,8 @@ class VaultRepositoryImpl @Inject constructor(
         }
         val existing = iptvSourceDao.getAll().first().firstOrNull()
         val now = System.currentTimeMillis()
+        val matchingExisting = existing?.takeIf { it.type == secrets.activeIptvMode.name }
+        val preservedStatus = matchingExisting?.status ?: "READY_TO_SYNC"
         val stub = when (secrets.activeIptvMode) {
             IptvMode.XTREAM -> IptvSourceEntity(
                 id = existing?.id ?: 0L,
@@ -281,7 +283,8 @@ class VaultRepositoryImpl @Inject constructor(
                 epgUrl = if (secrets.xmltvUrl.isNotBlank()) "vault://xmltv" else null,
                 credentialKey = "vault:xtream",
                 isEnabled = true,
-                lastSyncedEpoch = existing?.lastSyncedEpoch,
+                lastSyncedEpoch = matchingExisting?.lastSyncedEpoch,
+                status = preservedStatus,
                 createdAtEpoch = existing?.createdAtEpoch ?: now,
             )
             IptvMode.M3U -> IptvSourceEntity(
@@ -292,7 +295,8 @@ class VaultRepositoryImpl @Inject constructor(
                 epgUrl = if (secrets.xmltvUrl.isNotBlank()) "vault://xmltv" else null,
                 credentialKey = "vault:m3u",
                 isEnabled = true,
-                lastSyncedEpoch = existing?.lastSyncedEpoch,
+                lastSyncedEpoch = matchingExisting?.lastSyncedEpoch,
+                status = preservedStatus,
                 createdAtEpoch = existing?.createdAtEpoch ?: now,
             )
             IptvMode.NONE -> return

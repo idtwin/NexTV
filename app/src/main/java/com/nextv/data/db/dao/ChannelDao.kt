@@ -45,4 +45,16 @@ interface ChannelDao {
 
     @Query("UPDATE channels SET isFavorite = :isFavorite WHERE id = :channelId")
     suspend fun setFavorite(channelId: Long, isFavorite: Boolean)
+
+    @Query("SELECT externalId FROM channels WHERE sourceId = :sourceId AND isFavorite = 1")
+    suspend fun getFavoriteExternalIds(sourceId: Long): List<String>
+
+    @Query("SELECT streamUrl FROM channels WHERE sourceId = :sourceId AND isFavorite = 1")
+    suspend fun getFavoriteStreamUrls(sourceId: Long): List<String>
+
+    @Query("DELETE FROM channels WHERE sourceId = :sourceId")
+    suspend fun deleteBySource(sourceId: Long)
+
+    @Query("SELECT COUNT(*) FROM channels WHERE sourceId = :sourceId AND isHidden = 0")
+    suspend fun countBySource(sourceId: Long): Int
 }

@@ -5,6 +5,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import com.nextv.data.db.entity.EpgProgramEntity
+import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface EpgProgramDao {
@@ -43,4 +44,13 @@ interface EpgProgramDao {
 
     @Query("DELETE FROM epg_programs WHERE endEpoch < :cutoffEpoch")
     suspend fun deleteExpiredBefore(cutoffEpoch: Long)
+
+    @Query("DELETE FROM epg_programs")
+    suspend fun deleteAll()
+
+    @Query("SELECT COUNT(*) FROM epg_programs")
+    suspend fun countAll(): Int
+
+    @Query("SELECT COUNT(*) FROM epg_programs")
+    fun observeCount(): Flow<Int>
 }
