@@ -1,0 +1,207 @@
+package com.nextv.data.addons
+
+import com.nextv.core.network.SafeNetworkError
+import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.entity.AddonEntity
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+data class AddonManifestRefreshItem(
+    val addonId: String,
+    val addonName: String,
+    val succeeded: Boolean,
+    val resources: List<String> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+data class AddonRefreshSummary(
+    val items: List<AddonManifestRefreshItem> = emptyList(),
+) {
+    val updatedCount: Int get() = items.count { it.succeeded }
+    val failedCount: Int get() = items.count { !it.succeeded }
+}
+
+data class AddonStreamGroup(
+    val addonId: String,
+    val addonName: String,
+    val streams: List<StremioStream>,
+)
+
+data class AddonQueryError(
+    val addonId: String,
+    val addonName: String,
+    val message: String,
+)
+
+data class AggregatedStreamsResult(
+    val groups: List<AddonStreamGroup> = emptyList(),
+    val errors: List<AddonQueryError> = emptyList(),
+) {
+    val allStreams: List<StremioStream>
+        get() = groups.flatMap { it.streams }
+}
+
+/**
+ * Coordinates BYO Stremio add-on manifest validation/persistence in Room
+ * and bounded concurrent `/stream/` fan-out queries.
+ */
+@Singleton
+class AddonRepository internal constructor(
+    private val addonDao: AddonDao,
+    private val addonClient: StremioAddonClient,
+    private val json: Json,
+    private val perAddonTimeoutMillis: Long = DEFAULT_PER_ADDON_TIMEOUT_MILLIS,
+) : AddonRepositoryContract {
+
+    @Inject
+    constructor(
+        addonDao: AddonDao,
+        addonClient: StremioAddonClient,
+        json: Json,
+    ) : this(
+        addonDao = addonDao,
+        addonClient = addonClient,
+        json = json,
+        perAddonTimeoutMillis = DEFAULT_PER_ADDON_TIMEOUT_MILLIS,
+    )
+
+    override suspend fun validateManifest(manifestUrl: String): Boolean =
+        try {
+            withTimeout(perAddonTimeoutMillis) {
+                addonClient.fetchManifest(manifestUrl)
+            }
+            true
+        } catch (_: TimeoutCancellationException) {
+            false
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            false
+        }
+
+    suspend fun refreshManifest(addon: AddonEntity): AddonManifestRefreshItem =
+        try {
+            val manifest = withTimeout(perAddonTimeoutMillis) {
+                addonClient.fetchManifest(addon.manifestUrl)
+            }
+            val resourcesJson = if (manifest.resources.isNotEmpty()) {
+                json.encodeToString(manifest.resources)
+            } else {
+                null
+            }
+            addonDao.updateManifestMetadata(
+                id = addon.id,
+                name = manifest.name,
+                version = manifest.version,
+                description = manifest.description,
+                resourcesJson = resourcesJson,
+            )
+            AddonManifestRefreshItem(
+                addonId = addon.id,
+                addonName = manifest.name,
+                succeeded = true,
+                resources = manifest.resources,
+            )
+        } catch (te: TimeoutCancellationException) {
+            AddonManifestRefreshItem(
+                addonId = addon.id,
+                addonName = addon.name,
+                succeeded = false,
+                errorMessage = SafeNetworkError.summarize(te),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            AddonManifestRefreshItem(
+                addonId = addon.id,
+                addonName = addon.name,
+                succeeded = false,
+                errorMessage = SafeNetworkError.summarize(t),
+            )
+        }
+
+    suspend fun refreshAllManifests(): AddonRefreshSummary {
+        val allAddons = addonDao.getAllOnce()
+        if (allAddons.isEmpty()) return AddonRefreshSummary()
+
+        val results = supervisorScope {
+            allAddons.map { addon ->
+                async { refreshManifest(addon) }
+            }.awaitAll()
+        }
+        return AddonRefreshSummary(items = results)
+    }
+
+    suspend fun fetchAggregatedStreams(
+        type: String,
+        id: String,
+    ): AggregatedStreamsResult {
+        val enabledAddons = addonDao.getEnabledOnce()
+        if (enabledAddons.isEmpty()) return AggregatedStreamsResult()
+
+        val groups = mutableListOf<AddonStreamGroup>()
+        val errors = mutableListOf<AddonQueryError>()
+
+        val outcomes = supervisorScope {
+            enabledAddons.map { addon ->
+                async {
+                    try {
+                        val streams = withTimeout(perAddonTimeoutMillis) {
+                            addonClient.fetchStreams(
+                                manifestOrBaseUrl = addon.manifestUrl,
+                                type = type,
+                                id = id,
+                            )
+                        }
+                        Result.success(AddonStreamGroup(addonId = addon.id, addonName = addon.name, streams = streams))
+                    } catch (te: TimeoutCancellationException) {
+                        Result.failure<AddonStreamGroup>(te)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (t: Throwable) {
+                        Result.failure<AddonStreamGroup>(t)
+                    } to addon
+                }
+            }.awaitAll()
+        }
+
+        outcomes.forEach { (result, addon) ->
+            result.fold(
+                onSuccess = { group ->
+                    if (group.streams.isNotEmpty()) {
+                        groups.add(group)
+                    }
+                },
+                onFailure = { error ->
+                    errors.add(
+                        AddonQueryError(
+                            addonId = addon.id,
+                            addonName = addon.name,
+                            message = SafeNetworkError.summarize(error),
+                        ),
+                    )
+                },
+            )
+        }
+
+        return AggregatedStreamsResult(groups = groups, errors = errors)
+    }
+
+    fun parseResources(resourcesJson: String?): List<String> {
+        val raw = resourcesJson?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        const val DEFAULT_PER_ADDON_TIMEOUT_MILLIS = 8_000L
+    }
+}

@@ -77,8 +77,11 @@ fun TopStatusBar(
 
     val (debridLabel, debridDotColor) = when (status.debridStatus) {
         DebridStatus.OFFLINE -> "REAL-DEBRID: OFFLINE" to NexTVLiveRed
+        DebridStatus.CHECKING -> "REAL-DEBRID: CHECKING..." to NexTVAmber
         DebridStatus.KEY_SAVED -> "REAL-DEBRID: KEY SAVED" to NexTVAmber
-        DebridStatus.CONNECTED -> "REAL-DEBRID: CONNECTED" to NexTVConnectedGreen
+        DebridStatus.PREMIUM_ONLINE -> "REAL-DEBRID: PREMIUM • ONLINE" to NexTVConnectedGreen
+        DebridStatus.FREE_ONLINE -> "REAL-DEBRID: FREE • ONLINE" to NexTVAmber
+        DebridStatus.AUTH_ERROR -> "REAL-DEBRID: AUTH ERROR" to NexTVLiveRed
     }
 
     Column(

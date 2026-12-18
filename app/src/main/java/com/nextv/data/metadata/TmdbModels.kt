@@ -1,0 +1,181 @@
+package com.nextv.data.metadata
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+
+/**
+ * Memory-bounded TMDB image URL formatters sized for Android TV hardware.
+ */
+object TmdbImageUrls {
+    private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
+    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
+
+    fun posterUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
+
+    fun backdropUrl(path: String?): String? = formatUrl(BACKDROP_BASE, path)
+
+    fun stillUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
+
+    private fun formatUrl(base: String, rawPath: String?): String? {
+        val trimmed = rawPath?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+        val normalizedPath = if (trimmed.startsWith('/')) trimmed else "/$trimmed"
+        return "$base$normalizedPath"
+    }
+}
+
+@Serializable
+data class TmdbPagedResponse<T>(
+    val page: Int = 1,
+    val results: List<T> = emptyList(),
+    @SerialName("total_pages")
+    val totalPages: Int = 1,
+    @SerialName("total_results")
+    val totalResults: Int = 0,
+)
+
+@Serializable
+data class TmdbMediaSummaryDto(
+    val id: Long,
+    @SerialName("media_type")
+    val mediaType: String? = null,
+    val title: String? = null,
+    val name: String? = null,
+    val overview: String? = null,
+    @SerialName("poster_path")
+    val posterPath: String? = null,
+    @SerialName("backdrop_path")
+    val backdropPath: String? = null,
+    @SerialName("release_date")
+    val releaseDate: String? = null,
+    @SerialName("first_air_date")
+    val firstAirDate: String? = null,
+    @SerialName("vote_average")
+    val voteAverage: Double = 0.0,
+) {
+    val displayTitle: String
+        get() = title?.takeIf { it.isNotBlank() } ?: name.orEmpty()
+
+    val posterUrl: String?
+        get() = TmdbImageUrls.posterUrl(posterPath)
+
+    val backdropUrl: String?
+        get() = TmdbImageUrls.backdropUrl(backdropPath)
+}
+
+@Serializable
+data class TmdbExternalIdsDto(
+    @SerialName("imdb_id")
+    val imdbId: String? = null,
+    @SerialName("tvdb_id")
+    val tvdbId: Long? = null,
+)
+
+@Serializable
+data class TmdbGenreDto(
+    val id: Int = 0,
+    val name: String = "",
+)
+
+@Serializable
+data class TmdbSeasonSummaryDto(
+    val id: Long = 0L,
+    val name: String = "",
+    @SerialName("season_number")
+    val seasonNumber: Int = 0,
+    @SerialName("episode_count")
+    val episodeCount: Int = 0,
+    @SerialName("air_date")
+    val airDate: String? = null,
+    @SerialName("poster_path")
+    val posterPath: String? = null,
+)
+
+@Serializable
+data class TmdbMovieDetailDto(
+    val id: Long,
+    val title: String = "",
+    val overview: String? = null,
+    @SerialName("poster_path")
+    val posterPath: String? = null,
+    @SerialName("backdrop_path")
+    val backdropPath: String? = null,
+    @SerialName("release_date")
+    val releaseDate: String? = null,
+    val runtime: Int? = null,
+    @SerialName("vote_average")
+    val voteAverage: Double = 0.0,
+    @SerialName("imdb_id")
+    val rawImdbId: String? = null,
+    @SerialName("external_ids")
+    val externalIds: TmdbExternalIdsDto? = null,
+    val genres: List<TmdbGenreDto> = emptyList(),
+) {
+    val imdbId: String?
+        get() = externalIds?.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: rawImdbId?.trim()?.takeIf { it.isNotEmpty() }
+
+    val posterUrl: String?
+        get() = TmdbImageUrls.posterUrl(posterPath)
+
+    val backdropUrl: String?
+        get() = TmdbImageUrls.backdropUrl(backdropPath)
+}
+
+@Serializable
+data class TmdbTvDetailDto(
+    val id: Long,
+    val name: String = "",
+    val overview: String? = null,
+    @SerialName("poster_path")
+    val posterPath: String? = null,
+    @SerialName("backdrop_path")
+    val backdropPath: String? = null,
+    @SerialName("first_air_date")
+    val firstAirDate: String? = null,
+    @SerialName("number_of_seasons")
+    val numberOfSeasons: Int = 0,
+    @SerialName("vote_average")
+    val voteAverage: Double = 0.0,
+    @SerialName("external_ids")
+    val externalIds: TmdbExternalIdsDto? = null,
+    val genres: List<TmdbGenreDto> = emptyList(),
+    val seasons: List<TmdbSeasonSummaryDto> = emptyList(),
+) {
+    val imdbId: String?
+        get() = externalIds?.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+
+    val posterUrl: String?
+        get() = TmdbImageUrls.posterUrl(posterPath)
+
+    val backdropUrl: String?
+        get() = TmdbImageUrls.backdropUrl(backdropPath)
+}
+
+@Serializable
+data class TmdbEpisodeDto(
+    val id: Long = 0L,
+    val name: String = "",
+    val overview: String? = null,
+    @SerialName("episode_number")
+    val episodeNumber: Int = 0,
+    @SerialName("season_number")
+    val seasonNumber: Int = 0,
+    @SerialName("air_date")
+    val airDate: String? = null,
+    @SerialName("still_path")
+    val stillPath: String? = null,
+    val runtime: Int? = null,
+) {
+    val stillUrl: String?
+        get() = TmdbImageUrls.stillUrl(stillPath)
+}
+
+@Serializable
+data class TmdbSeasonDetailDto(
+    val id: Long = 0L,
+    val name: String = "",
+    @SerialName("season_number")
+    val seasonNumber: Int = 0,
+    val episodes: List<TmdbEpisodeDto> = emptyList(),
+)

@@ -4,6 +4,10 @@ import androidx.datastore.core.CorruptionException
 import androidx.datastore.core.Serializer
 import androidx.datastore.tink.AeadSerializer
 import com.google.crypto.tink.Aead
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import java.io.InputStream
@@ -64,3 +68,35 @@ fun createEncryptedVaultSerializer(aead: Aead): Serializer<VaultSecrets> =
         wrappedSerializer = VaultSecretsJsonSerializer,
         associatedData = VaultAssociatedData,
     )
+
+/**
+ * Defers Tink/Android Keystore AEAD creation off the main thread until the first DataStore read/write.
+ */
+fun createLazyEncryptedVaultSerializer(
+    aeadProvider: () -> Aead,
+): Serializer<VaultSecrets> = object : Serializer<VaultSecrets> {
+    private val initMutex = Mutex()
+
+    @Volatile
+    private var delegate: Serializer<VaultSecrets>? = null
+
+    override val defaultValue: VaultSecrets = VaultSecrets()
+
+    override suspend fun readFrom(input: InputStream): VaultSecrets =
+        resolveDelegate().readFrom(input)
+
+    override suspend fun writeTo(t: VaultSecrets, output: OutputStream) {
+        resolveDelegate().writeTo(t, output)
+    }
+
+    private suspend fun resolveDelegate(): Serializer<VaultSecrets> {
+        delegate?.let { return it }
+        return initMutex.withLock {
+            delegate ?: withContext(Dispatchers.IO) {
+                createEncryptedVaultSerializer(aeadProvider())
+            }.also { resolved ->
+                delegate = resolved
+            }
+        }
+    }
+}

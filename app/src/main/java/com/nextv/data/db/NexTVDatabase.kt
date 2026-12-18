@@ -26,7 +26,7 @@ import com.nextv.data.db.entity.WatchProgressEntity
         WatchProgressEntity::class,
         AddonEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 abstract class NexTVDatabase : RoomDatabase() {
@@ -46,6 +46,12 @@ abstract class NexTVDatabase : RoomDatabase() {
         val MIGRATION_1_2: Migration = object : Migration(1, 2) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE iptv_sources ADD COLUMN status TEXT NOT NULL DEFAULT 'IDLE'")
+            }
+        }
+
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE addons ADD COLUMN resourcesJson TEXT")
             }
         }
     }

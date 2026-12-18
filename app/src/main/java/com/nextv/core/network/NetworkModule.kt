@@ -8,6 +8,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.serialization.json.Json
 import java.util.concurrent.TimeUnit
+import javax.inject.Named
 import javax.inject.Singleton
 
 @Module
@@ -36,4 +37,17 @@ object NetworkModule {
     @Singleton
     fun provideStreamingHttpFetcher(httpClient: HttpClient): StreamingHttpFetcher =
         KtorStreamingHttpFetcher(httpClient)
+
+    @Provides
+    @Singleton
+    @Named("realDebridRateLimiter")
+    fun provideRealDebridRateLimiter(): RateLimiter =
+        RateLimiter(
+            maxRequests = RateLimiter.REAL_DEBRID_SAFE_RPM,
+            windowMillis = RateLimiter.DEFAULT_WINDOW_MILLIS,
+        )
+
+    @Provides
+    @Singleton
+    fun provideETagCache(): ETagCache = ETagCache()
 }

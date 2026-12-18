@@ -16,9 +16,13 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import java.io.IOException
 import java.security.GeneralSecurityException
 import javax.inject.Named
+import javax.inject.Provider
 import javax.inject.Singleton
 
 private const val KEYSET_NAME = "nextv_vault_keyset"
@@ -51,11 +55,12 @@ object VaultDataStoreModule {
     @Named("vaultSecrets")
     fun provideVaultSecretsDataStore(
         @ApplicationContext context: Context,
-        aead: Aead,
+        aeadProvider: Provider<Aead>,
     ): DataStore<VaultSecrets> =
         DataStoreFactory.create(
-            serializer = createEncryptedVaultSerializer(aead),
+            serializer = createLazyEncryptedVaultSerializer { aeadProvider.get() },
             corruptionHandler = ReplaceFileCorruptionHandler { VaultSecrets() },
+            scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
             produceFile = { context.dataStoreFile(VAULT_FILE_NAME) },
         )
 
@@ -68,6 +73,7 @@ object VaultDataStoreModule {
         DataStoreFactory.create(
             serializer = PlaybackPrefsSerializer,
             corruptionHandler = ReplaceFileCorruptionHandler { PlaybackPrefs() },
+            scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
             produceFile = { context.dataStoreFile(PLAYBACK_PREFS_FILE_NAME) },
         )
 

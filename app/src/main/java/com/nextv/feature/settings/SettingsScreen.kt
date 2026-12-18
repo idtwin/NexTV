@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -58,6 +60,7 @@ import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.data.db.entity.AddonEntity
+import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
@@ -168,6 +171,7 @@ fun SettingsScreen(
                     .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
                     .padding(18.dp),
             ) {
+                val activeCategoryFocusRequester = categoryFocusRequesters.getValue(selectedCategory)
                 when (selectedCategory) {
                     SettingsCategory.IPTV -> IptvSettingsPane(
                         secrets = uiState.secrets,
@@ -175,6 +179,7 @@ fun SettingsScreen(
                         syncedChannelCount = uiState.syncedChannelCount,
                         syncedProgramCount = uiState.syncedProgramCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
+                        categoryFocusRequester = activeCategoryFocusRequester,
                         onEditManual = { activeModal = SettingsModal.MANUAL_IPTV },
                         onSyncNow = viewModel::syncIptvNow,
                         onClear = viewModel::clearIptvConfig,
@@ -182,22 +187,32 @@ fun SettingsScreen(
 
                     SettingsCategory.REAL_DEBRID -> RealDebridSettingsPane(
                         secrets = uiState.secrets,
+                        accountState = uiState.realDebridState,
+                        categoryFocusRequester = activeCategoryFocusRequester,
                         onEditToken = { activeModal = SettingsModal.EDIT_DEBRID },
+                        onTestConnection = viewModel::testRealDebridConnection,
                         onClearToken = viewModel::clearRealDebridToken,
                     )
 
                     SettingsCategory.METADATA_ADDONS -> MetadataAddonsPane(
                         secrets = uiState.secrets,
                         addons = uiState.addons,
+                        addonResources = uiState.addonResources,
+                        tmdbVerifyState = uiState.tmdbVerifyState,
+                        addonRefreshState = uiState.addonRefreshState,
+                        categoryFocusRequester = activeCategoryFocusRequester,
                         onEditTmdb = { activeModal = SettingsModal.EDIT_TMDB },
+                        onVerifyTmdb = viewModel::verifyTmdbKey,
                         onClearTmdb = viewModel::clearTmdbApiKey,
                         onAddAddon = { activeModal = SettingsModal.ADD_ADDON },
+                        onRefreshManifests = viewModel::refreshAddonManifests,
                         onToggleAddon = viewModel::toggleAddon,
                         onRemoveAddon = viewModel::removeAddon,
                     )
 
                     SettingsCategory.PLAYBACK -> PlaybackSettingsPane(
                         prefs = uiState.playbackPrefs,
+                        categoryFocusRequester = activeCategoryFocusRequester,
                         onFormatSelected = viewModel::setLiveStreamFormat,
                         onAutoReconnectChanged = viewModel::setAutoReconnect,
                         onSubtitleScaleSelected = viewModel::setSubtitleScale,
@@ -420,6 +435,7 @@ private fun IptvSettingsPane(
     syncedChannelCount: Int,
     syncedProgramCount: Int,
     lastSyncedEpoch: Long?,
+    categoryFocusRequester: FocusRequester,
     onEditManual: () -> Unit,
     onSyncNow: () -> Unit,
     onClear: () -> Unit,
@@ -496,6 +512,7 @@ private fun IptvSettingsPane(
                     label = "Edit Manually",
                     accentColor = NexTVAmber,
                     enabled = !isSyncing,
+                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
                     onClick = onEditManual,
                 )
                 SettingsButton(
@@ -568,10 +585,57 @@ private fun buildSyncSummaryText(
 @Composable
 private fun RealDebridSettingsPane(
     secrets: VaultSecrets,
+    accountState: RealDebridAccountState,
+    categoryFocusRequester: FocusRequester,
     onEditToken: () -> Unit,
+    onTestConnection: () -> Unit,
     onClearToken: () -> Unit,
 ) {
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    val isTesting = accountState is RealDebridAccountState.Checking
+    val (statusLabel, statusAccent, statusDetail) = when (accountState) {
+        is RealDebridAccountState.NotConfigured -> Triple(
+            "Stored Private API Token",
+            if (secrets.hasRealDebridToken) NexTVAmber else NexTVTextSecondary,
+            null,
+        )
+        is RealDebridAccountState.Checking -> Triple(
+            "Account: Checking Connection...",
+            NexTVAmber,
+            "Verifying Real-Debrid credentials...",
+        )
+        is RealDebridAccountState.Premium -> {
+            val formattedExpiry = accountState.expirationEpochMillis
+                ?.takeIf { it > 0L }
+                ?.let { millis ->
+                    runCatching {
+                        Instant.ofEpochMilli(millis)
+                            .atZone(ZoneId.systemDefault())
+                            .format(ExpiryDateFormatter)
+                    }.getOrNull()
+                }
+            val detail = if (formattedExpiry != null) {
+                "Premium • ${accountState.username} • Expires $formattedExpiry"
+            } else {
+                "Premium • ${accountState.username}"
+            }
+            Triple("Account: Premium Online", NexTVConnectedGreen, detail)
+        }
+        is RealDebridAccountState.Free -> Triple(
+            "Account: Free Online",
+            NexTVAmber,
+            "Free tier • ${accountState.username} (no premium debrid streaming)",
+        )
+        is RealDebridAccountState.Error -> Triple(
+            "Account: Connection Error",
+            NexTVLiveRed,
+            accountState.message,
+        )
+    }
+
+    val tokenSummary = SecretMasker.maskSecret(secrets.realDebridToken)
+    val infoValue = if (statusDetail != null) "$tokenSummary\n$statusDetail" else tokenSummary
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text(
                 text = "Real-Debrid Account",
@@ -581,9 +645,9 @@ private fun RealDebridSettingsPane(
         }
         item {
             InfoBlock(
-                label = "Stored Private API Token",
-                value = SecretMasker.maskSecret(secrets.realDebridToken),
-                accentColor = if (secrets.hasRealDebridToken) NexTVAmber else NexTVTextSecondary,
+                label = statusLabel,
+                value = infoValue,
+                accentColor = statusAccent,
             )
         }
         item {
@@ -611,16 +675,24 @@ private fun RealDebridSettingsPane(
             }
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 SettingsButton(
                     label = "Edit Token",
                     accentColor = NexTVAmber,
+                    enabled = !isTesting,
+                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
                     onClick = onEditToken,
+                )
+                SettingsButton(
+                    label = if (isTesting) "Testing..." else "Test Connection",
+                    accentColor = if (secrets.hasRealDebridToken) NexTVConnectedGreen else NexTVTextMuted,
+                    enabled = secrets.hasRealDebridToken && !isTesting,
+                    onClick = onTestConnection,
                 )
                 SettingsButton(
                     label = "Clear Token",
                     accentColor = NexTVLiveRed,
-                    enabled = secrets.hasRealDebridToken,
+                    enabled = secrets.hasRealDebridToken && !isTesting,
                     onClick = onClearToken,
                 )
             }
@@ -628,17 +700,50 @@ private fun RealDebridSettingsPane(
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MetadataAddonsPane(
     secrets: VaultSecrets,
     addons: List<AddonEntity>,
+    addonResources: Map<String, List<String>>,
+    tmdbVerifyState: TmdbVerifyState,
+    addonRefreshState: AddonRefreshState,
+    categoryFocusRequester: FocusRequester,
     onEditTmdb: () -> Unit,
+    onVerifyTmdb: () -> Unit,
     onClearTmdb: () -> Unit,
     onAddAddon: () -> Unit,
+    onRefreshManifests: () -> Unit,
     onToggleAddon: (String, Boolean) -> Unit,
     onRemoveAddon: (String, String) -> Unit,
 ) {
+    val isVerifyingTmdb = tmdbVerifyState is TmdbVerifyState.Checking
+    val isRefreshingAddons = addonRefreshState is AddonRefreshState.Refreshing
+    val maskedTmdb = SecretMasker.maskSecret(secrets.tmdbApiKey)
+
+    val (tmdbLabel, tmdbAccent, tmdbValue) = when (tmdbVerifyState) {
+        is TmdbVerifyState.Idle -> Triple(
+            "TMDB API Key",
+            if (secrets.hasTmdbApiKey) NexTVConnectedGreen else NexTVTextSecondary,
+            maskedTmdb,
+        )
+        is TmdbVerifyState.Checking -> Triple(
+            "TMDB API Key • Checking...",
+            NexTVAmber,
+            "$maskedTmdb • Verifying credentials...",
+        )
+        is TmdbVerifyState.Valid -> Triple(
+            "TMDB API Key • Verified",
+            NexTVConnectedGreen,
+            "$maskedTmdb • Valid API credential",
+        )
+        is TmdbVerifyState.Error -> Triple(
+            "TMDB API Key • Error",
+            NexTVLiveRed,
+            "$maskedTmdb\n${tmdbVerifyState.message}",
+        )
+    }
+
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
             Text(
@@ -649,21 +754,67 @@ private fun MetadataAddonsPane(
         }
         item {
             InfoBlock(
-                label = "TMDB API Key",
-                value = SecretMasker.maskSecret(secrets.tmdbApiKey),
-                accentColor = if (secrets.hasTmdbApiKey) NexTVConnectedGreen else NexTVTextSecondary,
+                label = tmdbLabel,
+                value = tmdbValue,
+                accentColor = tmdbAccent,
             )
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                SettingsButton(label = "Edit TMDB Key", accentColor = NexTVAmber, onClick = onEditTmdb)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsButton(
+                    label = "Edit TMDB Key",
+                    accentColor = NexTVAmber,
+                    enabled = !isVerifyingTmdb,
+                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    onClick = onEditTmdb,
+                )
+                SettingsButton(
+                    label = if (isVerifyingTmdb) "Verifying..." else "Verify TMDB",
+                    accentColor = if (secrets.hasTmdbApiKey) NexTVConnectedGreen else NexTVTextMuted,
+                    enabled = secrets.hasTmdbApiKey && !isVerifyingTmdb,
+                    onClick = onVerifyTmdb,
+                )
                 SettingsButton(
                     label = "Clear Key",
                     accentColor = NexTVLiveRed,
-                    enabled = secrets.hasTmdbApiKey,
+                    enabled = secrets.hasTmdbApiKey && !isVerifyingTmdb,
                     onClick = onClearTmdb,
                 )
-                SettingsButton(label = "Add Stremio Add-on", accentColor = NexTVAmber, onClick = onAddAddon)
+            }
+        }
+        item {
+            Row(
+                modifier = Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SettingsButton(
+                    label = "Add Stremio Add-on",
+                    accentColor = NexTVAmber,
+                    enabled = !isRefreshingAddons,
+                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    onClick = onAddAddon,
+                )
+                SettingsButton(
+                    label = if (isRefreshingAddons) "Refreshing..." else "Refresh Manifests",
+                    accentColor = if (addons.isNotEmpty()) NexTVConnectedGreen else NexTVTextMuted,
+                    enabled = addons.isNotEmpty() && !isRefreshingAddons,
+                    onClick = onRefreshManifests,
+                )
+                if (addonRefreshState is AddonRefreshState.Done) {
+                    val statusSummary = if (addonRefreshState.failedCount == 0) {
+                        "${addonRefreshState.updatedCount} synced"
+                    } else {
+                        "${addonRefreshState.updatedCount} ok • ${addonRefreshState.failedCount} failed"
+                    }
+                    Text(
+                        text = statusSummary,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (addonRefreshState.failedCount == 0) NexTVConnectedGreen else NexTVAmber,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
         if (addons.isEmpty()) {
@@ -676,17 +827,22 @@ private fun MetadataAddonsPane(
             }
         } else {
             items(addons, key = { it.id }) { addon ->
+                val resources = addonResources[addon.id].orEmpty()
+                val displayHost = SecretMasker.maskUrlForDisplay(addon.manifestUrl)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(NexTVBackground)
                         .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                        .padding(horizontal = 12.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
                             text = addon.name,
                             style = MaterialTheme.typography.titleSmall,
@@ -695,16 +851,40 @@ private fun MetadataAddonsPane(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = SecretMasker.maskUrlForDisplay(addon.manifestUrl),
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = displayHost,
+                            style = MaterialTheme.typography.labelMedium,
                             color = NexTVTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        if (resources.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                resources.forEach { resource ->
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(NexTVSurfaceElevated)
+                                            .border(1.dp, NexTVBorder, RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                                    ) {
+                                        Text(
+                                            text = resource,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = NexTVAmber,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     SettingsButton(
                         label = if (addon.isEnabled) "Enabled" else "Disabled",
                         accentColor = if (addon.isEnabled) NexTVConnectedGreen else NexTVTextSecondary,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
                         onClick = { onToggleAddon(addon.id, !addon.isEnabled) },
                     )
                     SettingsButton(
@@ -722,6 +902,7 @@ private fun MetadataAddonsPane(
 @Composable
 private fun PlaybackSettingsPane(
     prefs: PlaybackPrefs,
+    categoryFocusRequester: FocusRequester,
     onFormatSelected: (LiveStreamFormat) -> Unit,
     onAutoReconnectChanged: (Boolean) -> Unit,
     onSubtitleScaleSelected: (SubtitleScale) -> Unit,
@@ -745,6 +926,7 @@ private fun PlaybackSettingsPane(
                     ChoiceChip(
                         label = "MPEG-TS",
                         selected = prefs.liveStreamFormat == LiveStreamFormat.TS,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
                         onClick = { onFormatSelected(LiveStreamFormat.TS) },
                     )
                     ChoiceChip(
@@ -766,6 +948,7 @@ private fun PlaybackSettingsPane(
                     ChoiceChip(
                         label = "On",
                         selected = prefs.autoReconnectLive,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
                         onClick = { onAutoReconnectChanged(true) },
                     )
                     ChoiceChip(
@@ -787,6 +970,7 @@ private fun PlaybackSettingsPane(
                     ChoiceChip(
                         label = "Small",
                         selected = prefs.subtitleScale == SubtitleScale.SMALL,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
                         onClick = { onSubtitleScaleSelected(SubtitleScale.SMALL) },
                     )
                     ChoiceChip(
@@ -840,13 +1024,14 @@ private fun SettingsButton(
     label: String,
     accentColor: Color,
     enabled: Boolean = true,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(8.dp)
     Surface(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.height(38.dp),
+        modifier = modifier.height(38.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = NexTVBackground,
@@ -883,12 +1068,13 @@ private fun SettingsButton(
 private fun ChoiceChip(
     label: String,
     selected: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(8.dp)
     Surface(
         onClick = onClick,
-        modifier = Modifier.height(38.dp),
+        modifier = modifier.height(38.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (selected) NexTVAmber.copy(alpha = 0.18f) else NexTVBackground,

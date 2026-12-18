@@ -16,8 +16,11 @@ enum class IptvStatus {
 
 enum class DebridStatus {
     OFFLINE,
+    CHECKING,
     KEY_SAVED,
-    CONNECTED,
+    PREMIUM_ONLINE,
+    FREE_ONLINE,
+    AUTH_ERROR,
 }
 
 /**

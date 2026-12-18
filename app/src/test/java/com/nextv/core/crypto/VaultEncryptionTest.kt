@@ -85,4 +85,36 @@ class VaultEncryptionTest {
             SecretMasker.normalizeAddonUrl("stremio://addon.example.invalid/manifest.json"),
         )
     }
+
+    @Test
+    fun lazyEncryptedVaultSerializer_defersAeadInitUntilFirstIoAndEncryptsAtRest() = runTest {
+        var initCount = 0
+        val vaultFile = File(tempDir.root, "nextv_lazy_vault.enc")
+        val dataStore = DataStoreFactory.create(
+            serializer = createLazyEncryptedVaultSerializer {
+                initCount++
+                AeadConfig.register()
+                KeysetHandle
+                    .generateNew(PredefinedAeadParameters.AES256_GCM)
+                    .getPrimitive(RegistryConfiguration.get(), Aead::class.java)
+            },
+            corruptionHandler = ReplaceFileCorruptionHandler { VaultSecrets() },
+            scope = backgroundScope,
+            produceFile = { vaultFile },
+        )
+
+        assertEquals(0, initCount)
+
+        val expected = VaultSecrets(
+            realDebridToken = "LAZY_RD_SECRET_TOKEN_9876",
+            tmdbApiKey = "LAZY_TMDB_KEY_5432",
+        )
+        dataStore.updateData { expected }
+        assertEquals(expected, dataStore.data.first())
+        assertEquals(1, initCount)
+
+        val rawUtf8 = vaultFile.readBytes().toString(Charsets.UTF_8)
+        assertFalse(rawUtf8.contains(expected.realDebridToken))
+        assertFalse(rawUtf8.contains(expected.tmdbApiKey))
+    }
 }

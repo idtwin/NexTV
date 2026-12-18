@@ -17,6 +17,24 @@ interface AddonDao {
     @Query("SELECT * FROM addons WHERE isEnabled = 1 ORDER BY priority ASC, installedAtEpoch ASC")
     fun getEnabled(): Flow<List<AddonEntity>>
 
+    @Query("SELECT * FROM addons ORDER BY priority ASC, installedAtEpoch ASC")
+    suspend fun getAllOnce(): List<AddonEntity>
+
+    @Query("SELECT * FROM addons WHERE isEnabled = 1 ORDER BY priority ASC, installedAtEpoch ASC")
+    suspend fun getEnabledOnce(): List<AddonEntity>
+
+    @Query(
+        "UPDATE addons SET name = :name, version = :version, description = :description, " +
+            "resourcesJson = :resourcesJson WHERE id = :id",
+    )
+    suspend fun updateManifestMetadata(
+        id: String,
+        name: String,
+        version: String,
+        description: String?,
+        resourcesJson: String?,
+    )
+
     @Query("UPDATE addons SET isEnabled = :isEnabled WHERE id = :id")
     suspend fun setEnabled(id: String, isEnabled: Boolean)
 

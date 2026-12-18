@@ -1,0 +1,254 @@
+package com.nextv.data.metadata
+
+import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.network.ETagCache
+import com.nextv.core.network.SafeNetworkError
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * TMDB v3 REST client supporting automatic dual authentication (v3 API key query param
+ * or v4 Read Access JWT Bearer header), trending/search/detail endpoints, and ETag caching.
+ */
+@Singleton
+class TmdbApiClient internal constructor(
+    baseUrl: String,
+    private val httpClient: HttpClient,
+    private val json: Json,
+    private val etagCache: ETagCache,
+) {
+    @Inject
+    constructor(
+        httpClient: HttpClient,
+        json: Json,
+        etagCache: ETagCache,
+    ) : this(
+        baseUrl = DEFAULT_BASE_URL,
+        httpClient = httpClient,
+        json = json,
+        etagCache = etagCache,
+    )
+
+    private val normalizedBaseUrl = baseUrl.trimEnd('/')
+
+    fun isBearerCredential(apiKeyOrToken: String): Boolean {
+        val trimmed = apiKeyOrToken.trim()
+        return trimmed.contains('.') || trimmed.length > 40
+    }
+
+    suspend fun verifyKey(apiKeyOrToken: String): Boolean {
+        executeGet(
+            credential = apiKeyOrToken,
+            path = "/configuration",
+            bypassCache = true,
+        )
+        return true
+    }
+
+    suspend fun getTrendingMovies(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/trending/movie/week",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getTrendingTv(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/trending/tv/week",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getPopularMovies(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/movie/popular",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getPopularTv(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/popular",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun searchMulti(
+        apiKeyOrToken: String,
+        query: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return TmdbPagedResponse()
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/search/multi",
+            queryParams = mapOf(
+                "query" to cleanQuery,
+                "page" to page.coerceAtLeast(1).toString(),
+                "include_adult" to "false",
+            ),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getMovieDetail(
+        apiKeyOrToken: String,
+        movieId: Long,
+    ): TmdbMovieDetailDto {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/movie/$movieId",
+            queryParams = mapOf("append_to_response" to "external_ids"),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getTvDetail(
+        apiKeyOrToken: String,
+        tvId: Long,
+    ): TmdbTvDetailDto {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/$tvId",
+            queryParams = mapOf("append_to_response" to "external_ids"),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getSeasonDetail(
+        apiKeyOrToken: String,
+        tvId: Long,
+        seasonNumber: Int,
+    ): TmdbSeasonDetailDto {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/$tvId/season/$seasonNumber",
+        )
+        return decodeJson(body)
+    }
+
+    private suspend fun executeGet(
+        credential: String,
+        path: String,
+        queryParams: Map<String, String> = emptyMap(),
+        bypassCache: Boolean = false,
+    ): String = withContext(Dispatchers.IO) {
+        val cleanCredential = credential.trim()
+        require(cleanCredential.isNotEmpty()) { "TMDB API key is not configured." }
+
+        val fullUrl = "$normalizedBaseUrl$path"
+        val cacheId = buildString {
+            append(fullUrl)
+            if (queryParams.isNotEmpty()) {
+                append('?')
+                queryParams.entries.sortedBy { it.key }.forEachIndexed { idx, entry ->
+                    if (idx > 0) append('&')
+                    append(entry.key).append('=').append(entry.value)
+                }
+            }
+        }
+        val cacheKey = etagCache.keyFor(url = cacheId, authScope = cleanCredential)
+        val cached = if (!bypassCache) etagCache.get(cacheKey) else null
+        val useBearer = isBearerCredential(cleanCredential)
+
+        val response = try {
+            httpClient.get(fullUrl) {
+                if (useBearer) {
+                    header(HttpHeaders.Authorization, "Bearer $cleanCredential")
+                } else {
+                    parameter("api_key", cleanCredential)
+                }
+                queryParams.forEach { (key, value) ->
+                    parameter(key, value)
+                }
+                if (cached != null) {
+                    header(HttpHeaders.IfNoneMatch, cached.etag)
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            throw IllegalStateException(SafeNetworkError.summarize(t), t)
+        }
+
+        if (response.status == HttpStatusCode.NotModified && cached != null) {
+            return@withContext cached.body
+        }
+
+        val bodyText = response.bodyAsText()
+        if (!response.status.isSuccess()) {
+            val statusMessage = when (response.status.value) {
+                401 -> "Invalid TMDB API key or token (HTTP 401)."
+                404 -> "TMDB resource not found (HTTP 404)."
+                429 -> "TMDB rate limit reached (HTTP 429)."
+                else -> "TMDB request failed (HTTP ${response.status.value})."
+            }
+            throw IllegalStateException(statusMessage)
+        }
+
+        val responseEtag = response.headers[HttpHeaders.ETag]
+        if (!responseEtag.isNullOrBlank()) {
+            etagCache.put(key = cacheKey, etag = responseEtag, body = bodyText)
+        }
+        bodyText
+    }
+
+    private inline fun <reified T> decodeJson(rawBody: String): T =
+        try {
+            json.decodeFromString<T>(rawBody)
+        } catch (t: Throwable) {
+            throw IllegalStateException("Unexpected JSON format from TMDB.", t)
+        }
+
+    companion object {
+        const val DEFAULT_BASE_URL = "https://api.themoviedb.org/3"
+    }
+}
+
+@Singleton
+class TmdbRepository @Inject constructor(
+    private val vaultRepository: VaultRepository,
+    private val tmdbApiClient: TmdbApiClient,
+) : MetadataRepositoryContract {
+
+    override suspend fun isConfigured(): Boolean =
+        vaultRepository.currentSecrets().hasTmdbApiKey
+
+    suspend fun verifyStoredKey(): Boolean {
+        val key = vaultRepository.currentSecrets().tmdbApiKey
+        return tmdbApiClient.verifyKey(key)
+    }
+}

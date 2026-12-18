@@ -8,32 +8,55 @@ import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.debrid.RealDebridAccountManager
+import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 
 /**
  * Provides live top-bar status backed by encrypted [VaultRepository], Room [ChannelDao],
- * [IptvSyncManager], and [ConnectivityMonitor].
+ * [IptvSyncManager], [RealDebridAccountManager], and [ConnectivityMonitor].
  */
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
     vaultRepository: VaultRepository,
     iptvSyncManager: IptvSyncManager,
+    private val realDebridAccountManager: RealDebridAccountManager,
     connectivityMonitor: ConnectivityMonitor,
 ) : ViewModel() {
+
+    init {
+        viewModelScope.launch {
+            vaultRepository.secrets
+                .map { it.realDebridToken.trim() }
+                .distinctUntilChanged()
+                .collect { token ->
+                    if (token.isEmpty()) {
+                        realDebridAccountManager.markNotConfigured()
+                    } else {
+                        realDebridAccountManager.refreshStatus()
+                    }
+                }
+        }
+    }
+
     val systemStatus: StateFlow<SystemStatus> = combine(
         channelDao.countAll(),
         vaultRepository.secrets,
         iptvSyncManager.syncState,
+        realDebridAccountManager.accountState,
         connectivityMonitor.networkTransport,
-    ) { channelCount, secrets, syncState, networkTransport ->
+    ) { channelCount, secrets, syncState, debridAccountState, networkTransport ->
         val iptvStatus = when {
             syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg ->
                 IptvStatus.SYNCING
@@ -42,10 +65,16 @@ class ShellViewModel @Inject constructor(
             secrets.isIptvConfigured -> IptvStatus.READY_TO_SYNC
             else -> IptvStatus.NOT_CONFIGURED
         }
-        val debridStatus = if (secrets.hasRealDebridToken) {
-            DebridStatus.KEY_SAVED
-        } else {
+        val debridStatus = if (!secrets.hasRealDebridToken) {
             DebridStatus.OFFLINE
+        } else {
+            when (debridAccountState) {
+                is RealDebridAccountState.Checking -> DebridStatus.CHECKING
+                is RealDebridAccountState.Premium -> DebridStatus.PREMIUM_ONLINE
+                is RealDebridAccountState.Free -> DebridStatus.FREE_ONLINE
+                is RealDebridAccountState.Error -> DebridStatus.AUTH_ERROR
+                is RealDebridAccountState.NotConfigured -> DebridStatus.KEY_SAVED
+            }
         }
         SystemStatus(
             iptvChannelCount = channelCount,
