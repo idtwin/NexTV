@@ -22,10 +22,12 @@ import com.nextv.data.metadata.TmdbEpisodeDto
 import com.nextv.data.metadata.TmdbMovieDetailDto
 import com.nextv.data.metadata.TmdbTvDetailDto
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.SubtitleTrackOption
 import com.nextv.ui.navigation.NexTVRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -33,6 +35,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import java.util.Locale
 import javax.inject.Inject
 
 enum class StreamSourceKind(val label: String) {
@@ -92,6 +96,7 @@ data class StreamPickerState(
     val isLoadingStreams: Boolean = false,
     val resolvingOptionId: String? = null,
     val options: List<VodStreamOption> = emptyList(),
+    val externalSubtitles: List<SubtitleTrackOption> = emptyList(),
     val nonFatalWarnings: List<String> = emptyList(),
     val errorMessage: String? = null,
     val needsAddonsSetup: Boolean = false,
@@ -319,6 +324,9 @@ class VodDetailViewModel internal constructor(
         if (selected.sourceKind == StreamSourceKind.DIRECT_HTTPS) {
             val directUrl = selected.candidate.directUrl.orEmpty()
             if (directUrl.isNotBlank()) {
+                val remaining = currentPicker.options
+                    .drop(optionIndex + 1)
+                    .map { it.candidate }
                 _uiState.update {
                     it.copy(
                         streamPicker = StreamPickerState(),
@@ -329,6 +337,9 @@ class VodDetailViewModel internal constructor(
                             posterUrl = detail.posterUrl,
                             backdropUrl = detail.backdropUrl,
                             resumePositionMs = 0L,
+                            mediaType = detail.mediaType,
+                            fallbackCandidates = remaining,
+                            externalSubtitles = currentPicker.externalSubtitles,
                         ),
                     )
                 }
@@ -371,6 +382,8 @@ class VodDetailViewModel internal constructor(
                     candidates = failoverQueue,
                     instantOnly = true,
                 )
+                val usedIdx = failoverQueue.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
+                val remainingFallbacks = failoverQueue.drop(usedIdx + 1)
                 _uiState.update {
                     it.copy(
                         streamPicker = StreamPickerState(),
@@ -381,6 +394,9 @@ class VodDetailViewModel internal constructor(
                             posterUrl = detail.posterUrl,
                             backdropUrl = detail.backdropUrl,
                             resumePositionMs = 0L,
+                            mediaType = detail.mediaType,
+                            fallbackCandidates = remainingFallbacks,
+                            externalSubtitles = currentPicker.externalSubtitles,
                         ),
                     )
                 }
@@ -581,10 +597,23 @@ class VodDetailViewModel internal constructor(
             }
 
             try {
-                val aggregated = addonRepository.fetchAggregatedStreams(
-                    type = addonType,
-                    id = stremioId,
-                )
+                val (aggregated, externalSubs) = supervisorScope {
+                    val streamsDeferred = async {
+                        addonRepository.fetchAggregatedStreams(
+                            type = addonType,
+                            id = stremioId,
+                        )
+                    }
+                    val subtitlesDeferred = async {
+                        runCatching {
+                            addonRepository.fetchAggregatedSubtitles(
+                                type = addonType,
+                                id = stremioId,
+                            )
+                        }.getOrDefault(emptyList())
+                    }
+                    streamsDeferred.await() to subtitlesDeferred.await()
+                }
                 val options = aggregated.groups.flatMap { group ->
                     group.streams.mapIndexedNotNull { idx, stream ->
                         stream.toStreamOption(
@@ -594,6 +623,20 @@ class VodDetailViewModel internal constructor(
                             episode = episode,
                         )
                     }
+                }
+                val mappedSubtitles = externalSubs.mapIndexed { idx, sub ->
+                    val rawLang = sub.lang.trim()
+                    val displayLang = rawLang.takeIf { it.isNotEmpty() }?.let { code ->
+                        runCatching {
+                            Locale.forLanguageTag(code).displayLanguage.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
+                                ?: code.uppercase()
+                        }.getOrElse { code.uppercase() }
+                    } ?: "External Subtitle #${idx + 1}"
+                    SubtitleTrackOption(
+                        url = sub.url.trim(),
+                        language = rawLang.ifBlank { "und" },
+                        label = displayLang,
+                    )
                 }
                 val warnings = aggregated.errors.map { err ->
                     "${err.addonName}: ${err.message}"
@@ -608,6 +651,7 @@ class VodDetailViewModel internal constructor(
                         streamPicker = it.streamPicker.copy(
                             isLoadingStreams = false,
                             options = options,
+                            externalSubtitles = mappedSubtitles,
                             nonFatalWarnings = warnings,
                             errorMessage = emptyError,
                         ),

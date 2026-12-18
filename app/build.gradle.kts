@@ -23,9 +23,31 @@ android {
         versionName = "0.1.0"
     }
 
+    signingConfigs {
+        val keystorePath = (providers.gradleProperty("NEXTV_KEYSTORE_PATH").orNull
+            ?: System.getenv("NEXTV_KEYSTORE_PATH"))?.trim().orEmpty()
+        val keystorePassword = (providers.gradleProperty("NEXTV_KEYSTORE_PASSWORD").orNull
+            ?: System.getenv("NEXTV_KEYSTORE_PASSWORD")).orEmpty()
+        val keyAlias = (providers.gradleProperty("NEXTV_KEY_ALIAS").orNull
+            ?: System.getenv("NEXTV_KEY_ALIAS"))?.trim().orEmpty()
+        val keyPassword = (providers.gradleProperty("NEXTV_KEY_PASSWORD").orNull
+            ?: System.getenv("NEXTV_KEY_PASSWORD")).orEmpty()
+
+        if (keystorePath.isNotEmpty() && keystorePassword.isNotEmpty() && keyAlias.isNotEmpty() && file(keystorePath).exists()) {
+            create("release") {
+                storeFile = file(keystorePath)
+                storePassword = keystorePassword
+                this.keyAlias = keyAlias
+                this.keyPassword = keyPassword.ifEmpty { keystorePassword }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -94,6 +116,14 @@ dependencies {
     ksp(libs.hilt.compiler)
     implementation(libs.androidx.hilt.navigation.compose)
     ksp(libs.androidx.hilt.compiler)
+
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.exoplayer.dash)
+    implementation(libs.androidx.media3.datasource.okhttp)
+    implementation(libs.androidx.media3.ui.compose)
+    implementation(libs.androidx.media3.ui.compose.material3)
+    implementation(libs.androidx.media3.common.ktx)
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

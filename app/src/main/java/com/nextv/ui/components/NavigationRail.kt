@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -57,6 +58,7 @@ fun NavigationRail(
     railFocusRequesters: Map<NexTVRoute, FocusRequester>,
     onSelectRoute: (NexTVRoute) -> Unit,
     onMoveFocusToContent: () -> Unit,
+    focusEnabled: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -78,6 +80,7 @@ fun NavigationRail(
                 RailNavButton(
                     item = item,
                     isSelected = isSelected,
+                    focusEnabled = focusEnabled,
                     focusRequester = requester,
                     onFocused = { onSelectRoute(item.route) },
                     onActivate = {
@@ -102,6 +105,7 @@ fun NavigationRail(
 private fun RailNavButton(
     item: NexTVNavItem,
     isSelected: Boolean,
+    focusEnabled: Boolean,
     focusRequester: FocusRequester,
     onFocused: () -> Unit,
     onActivate: () -> Unit,
@@ -116,8 +120,9 @@ private fun RailNavButton(
             .fillMaxWidth()
             .height(44.dp)
             .focusRequester(focusRequester)
+            .focusProperties { canFocus = focusEnabled }
             .onFocusChanged { focusState ->
-                if (focusState.isFocused) {
+                if (focusState.isFocused && focusEnabled) {
                     onFocused()
                 }
             }

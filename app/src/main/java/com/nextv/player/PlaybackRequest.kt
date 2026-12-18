@@ -1,9 +1,17 @@
 package com.nextv.player
 
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.data.debrid.DebridCandidate
+
+data class SubtitleTrackOption(
+    val url: String,
+    val language: String,
+    val label: String,
+    val mimeType: String? = null,
+)
 
 /**
- * Playable media handoff contract shared between Phase 5 UI surfaces and the Phase 6 Media3 player.
+ * Playable media handoff contract shared between NexTV UI surfaces and the Media3 player.
  */
 sealed interface PlaybackRequest {
     data class LiveChannel(
@@ -12,6 +20,8 @@ sealed interface PlaybackRequest {
         val channelName: String,
         val logoUrl: String? = null,
         val currentProgramTitle: String? = null,
+        val categoryId: Long? = null,
+        val channelIdsOrder: List<Long> = emptyList(),
     ) : PlaybackRequest
 
     data class VodStream(
@@ -21,6 +31,9 @@ sealed interface PlaybackRequest {
         val posterUrl: String? = null,
         val backdropUrl: String? = null,
         val resumePositionMs: Long = 0L,
+        val mediaType: String = "movie",
+        val fallbackCandidates: List<DebridCandidate> = emptyList(),
+        val externalSubtitles: List<SubtitleTrackOption> = emptyList(),
     ) : PlaybackRequest
 }
 
@@ -32,7 +45,7 @@ fun PlaybackRequest.targetStreamUrl(): String = when (this) {
 fun PlaybackRequest.maskedTargetSummary(): String {
     val clean = targetStreamUrl().trim()
     return if (clean.isEmpty()) {
-        "Resolved via BYO add-ons + Real-Debrid in Phase 5B"
+        "Stream URL not yet resolved"
     } else {
         SecretMasker.maskUrlForDisplay(clean)
     }

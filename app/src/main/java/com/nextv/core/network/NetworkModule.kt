@@ -7,6 +7,7 @@ import dagger.hilt.components.SingletonComponent
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 import javax.inject.Named
 import javax.inject.Singleton
@@ -17,6 +18,18 @@ object NetworkModule {
     @Provides
     @Singleton
     fun provideNexTVJson(): Json = NexTVHttpClientFactory.createNexTVJson()
+
+    @Provides
+    @Singleton
+    @Named("streamingOkHttp")
+    fun provideStreamingOkHttpClient(): OkHttpClient =
+        OkHttpClient.Builder()
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .retryOnConnectionFailure(true)
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .build()
 
     @Provides
     @Singleton

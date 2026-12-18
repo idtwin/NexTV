@@ -136,6 +136,9 @@ class LiveTvViewModel internal constructor(
             )
         }
 
+        val orderedIds = filteredChannels.map { it.id }
+        val categoryScopeId = validCategoryId.takeIf { it > 0L }
+
         val rows = filteredChannels.mapIndexed { index, channel ->
             val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
@@ -158,6 +161,8 @@ class LiveTvViewModel internal constructor(
                     channelName = channel.name,
                     logoUrl = channel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
+                    categoryId = categoryScopeId,
+                    channelIdsOrder = orderedIds,
                 ),
             )
         }

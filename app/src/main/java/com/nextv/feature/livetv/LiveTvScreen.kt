@@ -3,6 +3,7 @@ package com.nextv.feature.livetv
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
@@ -24,8 +26,11 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -85,8 +90,28 @@ fun LiveTvScreen(
 
     val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
-    val channelListRequester = remember(uiState.selectedCategoryId) { FocusRequester() }
-    val firstChannelRequester = remember(uiState.selectedCategoryId) { FocusRequester() }
+    val channelListState = rememberLazyListState()
+    val channelRowRequesters = remember(uiState.selectedCategoryId) {
+        mutableMapOf<Long, FocusRequester>()
+    }
+    var lastFocusedChannelId by remember(uiState.selectedCategoryId) {
+        mutableStateOf<Long?>(null)
+    }
+    val targetChannelId by remember(channelListState, uiState.channels) {
+        derivedStateOf {
+            val visibleKeys = channelListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+            when {
+                lastFocusedChannelId != null &&
+                    uiState.channels.any { it.channel.id == lastFocusedChannelId } &&
+                    (visibleKeys.isEmpty() || lastFocusedChannelId in visibleKeys) -> lastFocusedChannelId
+                visibleKeys.isNotEmpty() -> visibleKeys.first()
+                else -> uiState.channels.firstOrNull()?.channel?.id
+            }
+        }
+    }
+    val targetChannelRequester = targetChannelId?.let { id ->
+        channelRowRequesters.getOrPut(id) { FocusRequester() }
+    }
 
     Column(
         modifier = Modifier
@@ -149,8 +174,8 @@ fun LiveTvScreen(
                             )
                             .focusProperties {
                                 left = railFocusRequester
-                                right = if (uiState.channels.isNotEmpty()) {
-                                    channelListRequester
+                                right = if (uiState.channels.isNotEmpty() && targetChannelRequester != null) {
+                                    targetChannelRequester
                                 } else {
                                     FocusRequester.Cancel
                                 }
@@ -202,24 +227,34 @@ fun LiveTvScreen(
                     }
                 } else {
                     LazyColumn(
+                        state = channelListState,
                         modifier = Modifier
                             .fillMaxSize()
-                            .focusRequester(channelListRequester)
-                            .focusRestorer(firstChannelRequester),
+                            .focusGroup()
+                            .then(
+                                if (targetChannelRequester != null) {
+                                    Modifier.focusRestorer(targetChannelRequester)
+                                } else {
+                                    Modifier
+                                },
+                            ),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         itemsIndexed(
                             items = uiState.channels,
                             key = { _, row -> row.channel.id },
-                        ) { index, row ->
+                        ) { _, row ->
+                            val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
                             ChannelBrowserRow(
                                 row = row,
                                 categoryFocusRequester = activeCategoryRequester,
-                                rowModifier = if (index == 0) {
-                                    Modifier.focusRequester(firstChannelRequester)
-                                } else {
-                                    Modifier
-                                },
+                                rowModifier = Modifier
+                                    .focusRequester(rowRequester)
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            lastFocusedChannelId = row.channel.id
+                                        }
+                                    },
                                 onPlay = { onLaunchPlayback(row.playbackRequest) },
                                 onToggleFavorite = {
                                     viewModel.toggleFavorite(

@@ -96,6 +96,7 @@ class FavoritesViewModel internal constructor(
             )
         }
 
+        val favOrderIds = favChannels.map { it.id }
         val channelCards = favChannels.map { channel ->
             val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
@@ -117,6 +118,7 @@ class FavoritesViewModel internal constructor(
                     channelName = channel.name,
                     logoUrl = channel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
+                    channelIdsOrder = favOrderIds,
                 ),
             )
         }
@@ -178,6 +180,7 @@ class FavoritesViewModel internal constructor(
                 posterUrl = posterUrl,
                 backdropUrl = posterUrl,
                 resumePositionMs = positionMs,
+                mediaType = mediaType,
             ),
         )
     }

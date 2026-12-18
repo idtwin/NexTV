@@ -195,6 +195,42 @@ class AddonRepository internal constructor(
         return AggregatedStreamsResult(groups = groups, errors = errors)
     }
 
+    suspend fun fetchAggregatedSubtitles(
+        type: String,
+        id: String,
+    ): List<StremioSubtitle> {
+        val enabledAddons = addonDao.getEnabledOnce()
+            .filter { addon ->
+                val resources = parseResources(addon.resourcesJson)
+                resources.any { it.equals("subtitles", ignoreCase = true) }
+            }
+        if (enabledAddons.isEmpty()) return emptyList()
+
+        val collected = supervisorScope {
+            enabledAddons.map { addon ->
+                async {
+                    try {
+                        withTimeout(perAddonTimeoutMillis) {
+                            addonClient.fetchSubtitles(
+                                manifestOrBaseUrl = addon.manifestUrl,
+                                type = type,
+                                id = id,
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+
+        return collected
+            .filter { it.url.isNotBlank() }
+            .distinctBy { it.url.trim() }
+    }
+
     fun parseResources(resourcesJson: String?): List<String> {
         val raw = resourcesJson?.trim().orEmpty()
         if (raw.isEmpty()) return emptyList()
