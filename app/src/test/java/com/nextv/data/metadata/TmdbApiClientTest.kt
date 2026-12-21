@@ -104,6 +104,78 @@ class TmdbApiClientTest {
         assertTrue(TmdbImageUrls.posterUrl(null) == null)
     }
 
+    @Test
+    fun genreIds_andDiscoverTopRatedEndpoints_parseAndSendExpectedQueryParams() = runTest {
+        var lastPath: String? = null
+        var lastSortBy: String? = null
+        var lastGenres: String? = null
+        var lastMinRating: String? = null
+        var lastMinVotes: String? = null
+
+        val client = createClient { request ->
+            lastPath = request.url.encodedPath
+            lastSortBy = request.url.parameters["sort_by"]
+            lastGenres = request.url.parameters["with_genres"]
+            lastMinRating = request.url.parameters["vote_average.gte"]
+            lastMinVotes = request.url.parameters["vote_count.gte"]
+
+            respondJson(
+                """
+                {
+                  "page": 1,
+                  "results": [
+                    {
+                      "id": 777,
+                      "title": "Crimson Orbit",
+                      "overview": "A deep-space odyssey.",
+                      "release_date": "2026-09-10",
+                      "vote_average": 8.6,
+                      "genre_ids": [878, 12, 28, 99999],
+                      "poster_path": "/crimson.jpg",
+                      "backdrop_path": "/crimson_bg.jpg"
+                    }
+                  ],
+                  "total_pages": 1,
+                  "total_results": 1
+                }
+                """.trimIndent(),
+            )
+        }
+
+        val discover = client.discoverMovies(
+            apiKeyOrToken = "v3_key",
+            sortBy = "vote_average.desc",
+            genreId = 878,
+            minRating = 7.0,
+            page = 1,
+        )
+        assertEquals("/3/discover/movie", lastPath)
+        assertEquals("vote_average.desc", lastSortBy)
+        assertEquals("878", lastGenres)
+        assertEquals("7.0", lastMinRating)
+        assertEquals("100", lastMinVotes)
+        assertEquals(listOf("Sci-Fi", "Adventure", "Action"), TmdbGenreCatalog.resolveGenreNames(discover.results.single().genreIds))
+
+        client.getTopRatedMovies(apiKeyOrToken = "v3_key", page = 1)
+        assertEquals("/3/movie/top_rated", lastPath)
+
+        client.getTopRatedTv(apiKeyOrToken = "v3_key", page = 1)
+        assertEquals("/3/tv/top_rated", lastPath)
+
+        client.discoverTv(
+            apiKeyOrToken = "v3_key",
+            sortBy = "first_air_date.desc",
+            genreId = 10765,
+            minRating = 8.0,
+            page = 1,
+        )
+        assertEquals("/3/discover/tv", lastPath)
+        assertEquals("first_air_date.desc", lastSortBy)
+        assertEquals("10765", lastGenres)
+        assertEquals("8.0", lastMinRating)
+        assertEquals("50", lastMinVotes)
+    }
+
     private fun createClient(
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,

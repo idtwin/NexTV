@@ -1,12 +1,16 @@
 package com.nextv.ui.components
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -15,10 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -30,7 +38,7 @@ import com.nextv.player.PlayerScreen
 import com.nextv.ui.navigation.NexTVNavHost
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
-import com.nextv.ui.theme.NexTVBackground
+import com.nextv.ui.theme.CinematicGlass
 
 @Composable
 fun NexTVShell(
@@ -50,6 +58,11 @@ fun NexTVShell(
         lastTopLevelRoute = matchedTopLevel
     }
     val activeRoute = matchedTopLevel ?: lastTopLevelRoute
+    val isFullBleedRoute = !isDetailRoute && (
+        activeRoute == NexTVRoute.Home ||
+            activeRoute == NexTVRoute.VodMovies ||
+            activeRoute == NexTVRoute.VodSeries
+        )
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -58,6 +71,7 @@ fun NexTVShell(
     val activeRailFocusRequester = railFocusRequesters.getValue(activeRoute)
 
     var isContentFocused by remember { mutableStateOf(false) }
+    var isRailFocused by remember { mutableStateOf(false) }
     var focusContentTrigger by remember { mutableIntStateOf(0) }
     var activePlaybackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
     var isRestoringFromPlayback by remember { mutableStateOf(false) }
@@ -96,7 +110,11 @@ fun NexTVShell(
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        runCatching { railFocusRequesters.getValue(NexTVRoute.Home).requestFocus() }
+        withFrameNanos { }
+        val focused = runCatching { contentFocusRequester.requestFocus() }.getOrElse { false }
+        if (!focused) {
+            runCatching { railFocusRequesters.getValue(NexTVRoute.Home).requestFocus() }
+        }
     }
 
     LaunchedEffect(focusContentTrigger) {
@@ -116,70 +134,97 @@ fun NexTVShell(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(NexTVBackground),
+            .background(CinematicGlass.ObsidianGround),
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = activePlaybackRequest == null },
-        ) {
-            TopStatusBar(status = status)
-
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxSize(),
-            ) {
-                NavigationRail(
-                    activeRoute = activeRoute,
-                    railFocusRequesters = railFocusRequesters,
-                    focusEnabled = activePlaybackRequest == null && !isRestoringFromPlayback,
-                    onSelectRoute = { route ->
-                        if (route != activeRoute || isDetailRoute) {
-                            navigateToRoute(route)
-                        }
-                    },
-                    onMoveFocusToContent = {
-                        focusContentTrigger++
+                .then(
+                    if (isFullBleedRoute) {
+                        Modifier
+                    } else {
+                        Modifier.padding(start = 78.dp, top = 58.dp)
                     },
                 )
+                .focusProperties { canFocus = activePlaybackRequest == null }
+                .onFocusChanged { focusState ->
+                    isContentFocused = focusState.hasFocus
+                },
+        ) {
+            NexTVNavHost(
+                navController = navController,
+                contentFocusRequester = contentFocusRequester,
+                activeRailFocusRequester = activeRailFocusRequester,
+                onNavigateToRoute = { target ->
+                    navigateToRoute(target)
+                    focusContentTrigger++
+                },
+                onOpenVodDetail = navigateToVodDetail,
+                onNavigateBack = navigateBackFromDetail,
+                onLaunchPlayback = { request ->
+                    if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
+                        val target = parseTmdbTargetFromMediaKey(request.mediaKey)
+                        if (target != null) {
+                            navigateToVodDetail(target.first, target.second)
+                        } else {
+                            activePlaybackRequest = request
+                        }
+                    } else {
+                        activePlaybackRequest = request
+                    }
+                },
+            )
+            BackHandler(enabled = isContentFocused && activePlaybackRequest == null && !isDetailRoute) {
+                runCatching { activeRailFocusRequester.requestFocus() }
+            }
+        }
 
+        if (activePlaybackRequest == null) {
+            AnimatedVisibility(
+                visible = isRailFocused,
+                enter = fadeIn(animationSpec = tween(180)),
+                exit = fadeOut(animationSpec = tween(160)),
+            ) {
                 Box(
                     modifier = Modifier
-                        .weight(1f)
+                        .width(300.dp)
                         .fillMaxHeight()
-                        .onFocusChanged { focusState ->
-                            isContentFocused = focusState.hasFocus
-                        },
-                ) {
-                    NexTVNavHost(
-                        navController = navController,
-                        contentFocusRequester = contentFocusRequester,
-                        activeRailFocusRequester = activeRailFocusRequester,
-                        onNavigateToRoute = { target ->
-                            navigateToRoute(target)
-                            focusContentTrigger++
-                        },
-                        onOpenVodDetail = navigateToVodDetail,
-                        onNavigateBack = navigateBackFromDetail,
-                        onLaunchPlayback = { request ->
-                            if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
-                                val target = parseTmdbTargetFromMediaKey(request.mediaKey)
-                                if (target != null) {
-                                    navigateToVodDetail(target.first, target.second)
-                                } else {
-                                    activePlaybackRequest = request
-                                }
-                            } else {
-                                activePlaybackRequest = request
-                            }
-                        },
-                    )
-                    BackHandler(enabled = isContentFocused && activePlaybackRequest == null && !isDetailRoute) {
-                        runCatching { activeRailFocusRequester.requestFocus() }
-                    }
-                }
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color(0xD9090C12),
+                                0.65f to Color(0x88090C12),
+                                1.0f to Color.Transparent,
+                            ),
+                        ),
+                )
             }
+
+            TopStatusBar(
+                status = status,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 16.dp),
+            )
+
+            NavigationRail(
+                activeRoute = activeRoute,
+                railFocusRequesters = railFocusRequesters,
+                focusEnabled = !isRestoringFromPlayback,
+                onSelectRoute = { route ->
+                    if (route != activeRoute || isDetailRoute) {
+                        navigateToRoute(route)
+                    }
+                },
+                onMoveFocusToContent = {
+                    focusContentTrigger++
+                },
+                onRailFocusChanged = { focused ->
+                    isRailFocused = focused
+                },
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 16.dp, top = 16.dp, bottom = 16.dp),
+            )
         }
 
         activePlaybackRequest?.let { request ->
@@ -195,11 +240,19 @@ fun NexTVShell(
     }
 }
 
-private fun parseTmdbTargetFromMediaKey(mediaKey: String): Pair<Long, String>? {
-    val parts = mediaKey.trim().split(':')
-    if (parts.size < 2) return null
-    val type = parts[0].lowercase()
-    if (type != "movie" && type != "tv") return null
-    val id = parts[1].toLongOrNull() ?: return null
-    return id to type
+internal fun parseTmdbTargetFromMediaKey(mediaKey: String): Pair<Long, String>? {
+    val parts = mediaKey.trim().split(':').filter { it.isNotEmpty() }
+    val (rawType, rawId) = when {
+        parts.size >= 3 && parts[0].equals("tmdb", ignoreCase = true) -> parts[1] to parts[2]
+        parts.size >= 2 -> parts[0] to parts[1]
+        else -> return null
+    }
+    if (!rawType.equals("movie", ignoreCase = true) &&
+        !rawType.equals("tv", ignoreCase = true) &&
+        !rawType.equals("series", ignoreCase = true)
+    ) {
+        return null
+    }
+    val id = rawId.toLongOrNull() ?: return null
+    return id to normalizeVodMediaType(rawType)
 }

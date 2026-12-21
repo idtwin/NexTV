@@ -9,6 +9,13 @@ import androidx.tv.material3.Typography
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 val NexTVTypography = Typography(
+    displayMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 36.sp,
+        lineHeight = 40.sp,
+        letterSpacing = 1.6.sp,
+    ),
     displaySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,

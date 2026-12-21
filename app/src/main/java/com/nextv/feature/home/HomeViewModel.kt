@@ -6,24 +6,36 @@ import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.EpgProgramEntity
+import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
+import com.nextv.data.db.entity.normalizeVodMediaType
+import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.TmdbMediaSummaryDto
 import com.nextv.feature.epg.EpgGridBuilder
+import com.nextv.feature.vod.HomeMediaFilter
+import com.nextv.feature.vod.VodFilterState
+import com.nextv.feature.vod.VodSortOption
+import com.nextv.feature.vod.extractReleaseYear
+import com.nextv.feature.vod.formatTmdbRating
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.formatDurationMs
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -63,6 +75,16 @@ sealed interface HomeStreamingHero {
     ) : HomeStreamingHero
 }
 
+data class HomeContinueWatchingItem(
+    val mediaKey: String,
+    val title: String,
+    val subtitle: String,
+    val mediaTypeLabel: String,
+    val imageUrl: String?,
+    val progressFraction: Float,
+    val playbackRequest: PlaybackRequest.VodStream,
+)
+
 data class HomeLiveChannelCard(
     val channel: ChannelEntity,
     val programTitle: String,
@@ -83,7 +105,14 @@ data class HomeOnDemandItem(
     val posterUrl: String?,
     val backdropUrl: String?,
     val playbackRequest: PlaybackRequest.VodStream,
-)
+    val overview: String = "",
+    val genreNames: List<String> = emptyList(),
+    val rawRating: Double? = null,
+    val progressFraction: Float = 0f,
+) {
+    val favoriteKey: String
+        get() = vodMediaKey(mediaType, tmdbId)
+}
 
 data class HomeEpgPreviewCell(
     val slotIndex: Int,
@@ -108,8 +137,12 @@ data class HomeUiState(
     val hasRealDebridToken: Boolean = false,
     val liveHero: HomeLiveHero? = null,
     val streamingHero: HomeStreamingHero? = null,
+    val spotlightItem: HomeOnDemandItem? = null,
+    val favoriteVodKeys: Set<String> = emptySet(),
+    val continueWatchingItems: List<HomeContinueWatchingItem> = emptyList(),
     val nowOnAirChannels: List<HomeLiveChannelCard> = emptyList(),
     val onDemandItems: List<HomeOnDemandItem> = emptyList(),
+    val filterState: VodFilterState = VodFilterState(),
     val isTmdbLoading: Boolean = false,
     val tmdbError: String? = null,
     val epgPreview: HomeEpgPreview = HomeEpgPreview(),
@@ -117,11 +150,19 @@ data class HomeUiState(
 
 private data class HomeTmdbCacheState(
     val keyFingerprint: String = "",
+    val filterState: VodFilterState = VodFilterState(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val items: List<HomeOnDemandItem> = emptyList(),
     val topMovieBackdropUrl: String? = null,
     val topMovieOverview: String? = null,
+)
+
+private data class HomeInteractiveOverlay(
+    val tmdbState: HomeTmdbCacheState,
+    val favorites: List<VodFavoriteEntity>,
+    val selectedSpotlightKey: String?,
+    val filterState: VodFilterState,
 )
 
 @HiltViewModel
@@ -133,6 +174,7 @@ class HomeViewModel internal constructor(
     private val tmdbApiClient: TmdbApiClient,
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
+    private val vodFavoriteDao: VodFavoriteDao? = null,
 ) : ViewModel() {
 
     @Inject
@@ -140,6 +182,7 @@ class HomeViewModel internal constructor(
         channelDao: ChannelDao,
         epgProgramDao: EpgProgramDao,
         watchProgressDao: WatchProgressDao,
+        vodFavoriteDao: VodFavoriteDao,
         vaultRepository: VaultRepository,
         tmdbApiClient: TmdbApiClient,
         epgQueryHelper: EpgQueryHelper,
@@ -151,9 +194,13 @@ class HomeViewModel internal constructor(
         tmdbApiClient = tmdbApiClient,
         epgQueryHelper = epgQueryHelper,
         nowProvider = System::currentTimeMillis,
+        vodFavoriteDao = vodFavoriteDao,
     )
 
     private val tmdbCacheState = MutableStateFlow(HomeTmdbCacheState())
+    private val selectedSpotlightKey = MutableStateFlow<String?>(null)
+    private val activeFilterState = MutableStateFlow(VodFilterState())
+    private var fetchJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -162,15 +209,34 @@ class HomeViewModel internal constructor(
                 .distinctUntilChanged()
                 .collect { key ->
                     if (key.isEmpty()) {
-                        tmdbCacheState.value = HomeTmdbCacheState()
+                        fetchJob?.cancel()
+                        tmdbCacheState.value = HomeTmdbCacheState(filterState = activeFilterState.value)
                     } else {
+                        val filter = activeFilterState.value
                         val current = tmdbCacheState.value
-                        if (current.keyFingerprint != key || (current.items.isEmpty() && current.errorMessage != null)) {
-                            fetchTrending(key)
+                        if (current.keyFingerprint != key ||
+                            current.filterState != filter ||
+                            (current.items.isEmpty() && current.errorMessage != null)
+                        ) {
+                            launchFetch(apiKey = key, filter = filter)
                         }
                     }
                 }
         }
+    }
+
+    private val localOverlayFlow = combine(
+        tmdbCacheState,
+        vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
+        selectedSpotlightKey,
+        activeFilterState,
+    ) { tmdbState, favorites, focusedKey, filterState ->
+        HomeInteractiveOverlay(
+            tmdbState = tmdbState,
+            favorites = favorites,
+            selectedSpotlightKey = focusedKey,
+            filterState = filterState,
+        )
     }
 
     val uiState: StateFlow<HomeUiState> = combine(
@@ -178,8 +244,9 @@ class HomeViewModel internal constructor(
         epgProgramDao.observeCount(),
         watchProgressDao.getRecent(5),
         vaultRepository.secrets,
-        tmdbCacheState,
-    ) { channels, _, recentProgress, secrets, tmdbState ->
+        localOverlayFlow,
+    ) { channels, _, recentProgress, secrets, overlay ->
+        val tmdbState = overlay.tmdbState
         val nowMs = nowProvider()
         val halfHourAnchor = EpgGridBuilder.floorToHalfHour(nowMs)
         val slotStarts = (0 until PREVIEW_SLOT_COUNT).map { index ->
@@ -222,10 +289,30 @@ class HomeViewModel internal constructor(
             )
         }
 
+        val progressByCanonicalKey = buildProgressMap(recentProgress)
+        val enrichedItems = tmdbState.items.map { item ->
+            val progress = progressByCanonicalKey[item.key]
+                ?: progressByCanonicalKey[item.favoriteKey]
+                ?: 0f
+            if (progress != item.progressFraction) {
+                item.copy(progressFraction = progress)
+            } else {
+                item
+            }
+        }
+
+        val spotlightItem = enrichedItems.firstOrNull { it.key == overlay.selectedSpotlightKey }
+            ?: enrichedItems.firstOrNull()
+
         val streamingHero = buildStreamingHero(
             recentProgress = recentProgress.firstOrNull(),
             tmdbState = tmdbState,
+            items = enrichedItems,
         )
+
+        val continueWatchingItems = recentProgress.map { entity ->
+            toContinueWatchingItem(entity)
+        }
 
         val nowOnAir = previewChannels.map { channel ->
             val channelPrograms = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
@@ -277,8 +364,12 @@ class HomeViewModel internal constructor(
             hasRealDebridToken = secrets.hasRealDebridToken,
             liveHero = liveHero,
             streamingHero = streamingHero,
+            spotlightItem = spotlightItem,
+            favoriteVodKeys = overlay.favorites.mapTo(HashSet(overlay.favorites.size)) { it.mediaKey },
+            continueWatchingItems = continueWatchingItems,
             nowOnAirChannels = nowOnAir,
-            onDemandItems = tmdbState.items,
+            onDemandItems = enrichedItems,
+            filterState = overlay.filterState,
             isTmdbLoading = tmdbState.isLoading,
             tmdbError = tmdbState.errorMessage,
             epgPreview = HomeEpgPreview(
@@ -292,60 +383,253 @@ class HomeViewModel internal constructor(
         initialValue = HomeUiState(),
     )
 
-    fun retryTmdbFetch() {
+    fun selectSpotlight(itemKey: String) {
+        if (selectedSpotlightKey.value != itemKey) {
+            selectedSpotlightKey.value = itemKey
+        }
+    }
+
+    fun applyFilter(filter: VodFilterState) {
+        val current = activeFilterState.value
+        val tmdbCurrent = tmdbCacheState.value
+        if (current == filter && tmdbCurrent.items.isNotEmpty() && tmdbCurrent.errorMessage == null) {
+            return
+        }
+        activeFilterState.value = filter
+        selectedSpotlightKey.value = null
         viewModelScope.launch {
             val key = vaultRepository.currentSecrets().tmdbApiKey.trim()
             if (key.isNotEmpty()) {
-                fetchTrending(key)
+                launchFetch(apiKey = key, filter = filter)
             }
         }
     }
 
-    private suspend fun fetchTrending(apiKey: String) {
+    fun resetFilter() {
+        applyFilter(VodFilterState())
+    }
+
+    fun retryTmdbFetch() {
+        viewModelScope.launch {
+            val key = vaultRepository.currentSecrets().tmdbApiKey.trim()
+            if (key.isNotEmpty()) {
+                launchFetch(apiKey = key, filter = activeFilterState.value)
+            }
+        }
+    }
+
+    fun toggleWatchlist(item: HomeOnDemandItem) {
+        val dao = vodFavoriteDao ?: return
+        val favKey = item.favoriteKey
+        viewModelScope.launch {
+            val existing = dao.getByMediaKey(favKey)
+            if (existing != null) {
+                dao.deleteByMediaKey(favKey)
+            } else {
+                dao.upsert(
+                    VodFavoriteEntity(
+                        mediaKey = favKey,
+                        tmdbId = item.tmdbId,
+                        mediaType = normalizeVodMediaType(item.mediaType),
+                        title = item.title,
+                        posterUrl = item.posterUrl,
+                        backdropUrl = item.backdropUrl,
+                        releaseYear = item.yearLabel,
+                        rating = item.rawRating,
+                        addedAtEpoch = nowProvider(),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun launchFetch(
+        apiKey: String,
+        filter: VodFilterState,
+    ) {
+        fetchJob?.cancel()
+        fetchJob = viewModelScope.launch {
+            fetchCatalog(apiKey = apiKey, filter = filter)
+        }
+    }
+
+    private suspend fun fetchCatalog(
+        apiKey: String,
+        filter: VodFilterState,
+    ) {
         tmdbCacheState.value = HomeTmdbCacheState(
             keyFingerprint = apiKey,
+            filterState = filter,
             isLoading = true,
         )
         try {
-            val (moviesPage, tvPage) = supervisorScope {
-                val moviesDeferred = async { tmdbApiClient.getTrendingMovies(apiKey, page = 1) }
-                val tvDeferred = async { tmdbApiClient.getTrendingTv(apiKey, page = 1) }
-                moviesDeferred.await() to tvDeferred.await()
+            val needMovies = filter.mediaFilter != HomeMediaFilter.SERIES
+            val needTv = filter.mediaFilter != HomeMediaFilter.MOVIES
+            val genreOption = filter.selectedGenreOption()
+            val useDiscover = !filter.genreLabel.equals("All", ignoreCase = true) ||
+                filter.minRating != null ||
+                filter.sort == VodSortOption.NEWEST
+
+            val (movieDtos, tvDtos) = supervisorScope {
+                val moviesDeferred = if (needMovies) {
+                    async {
+                        if (useDiscover) {
+                            tmdbApiClient.discoverMovies(
+                                apiKeyOrToken = apiKey,
+                                sortBy = filter.sort.movieDiscoverSort,
+                                genreId = genreOption.movieGenreId,
+                                minRating = filter.minRating,
+                                page = 1,
+                            ).results
+                        } else {
+                            when (filter.sort) {
+                                VodSortOption.TRENDING -> tmdbApiClient.getTrendingMovies(apiKey, page = 1).results
+                                VodSortOption.POPULAR -> tmdbApiClient.getPopularMovies(apiKey, page = 1).results
+                                VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = 1).results
+                                VodSortOption.NEWEST -> tmdbApiClient.discoverMovies(
+                                    apiKeyOrToken = apiKey,
+                                    sortBy = filter.sort.movieDiscoverSort,
+                                    page = 1,
+                                ).results
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                val tvDeferred = if (needTv) {
+                    async {
+                        if (useDiscover) {
+                            tmdbApiClient.discoverTv(
+                                apiKeyOrToken = apiKey,
+                                sortBy = filter.sort.tvDiscoverSort,
+                                genreId = genreOption.tvGenreId,
+                                minRating = filter.minRating,
+                                page = 1,
+                            ).results
+                        } else {
+                            when (filter.sort) {
+                                VodSortOption.TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = 1).results
+                                VodSortOption.POPULAR -> tmdbApiClient.getPopularTv(apiKey, page = 1).results
+                                VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedTv(apiKey, page = 1).results
+                                VodSortOption.NEWEST -> tmdbApiClient.discoverTv(
+                                    apiKeyOrToken = apiKey,
+                                    sortBy = filter.sort.tvDiscoverSort,
+                                    page = 1,
+                                ).results
+                            }
+                        }
+                    }
+                } else {
+                    null
+                }
+
+                val resolvedMovies = moviesDeferred?.await().orEmpty()
+                val resolvedTv = tvDeferred?.await().orEmpty()
+                resolvedMovies to resolvedTv
             }
 
-            val movieDtos = moviesPage.results
-            val tvDtos = tvPage.results
-            val mergedDtos = interleave(movieDtos, tvDtos).take(MAX_ONDEMAND_CARDS)
-            val mappedItems = mergedDtos.map { dto ->
-                val isSeries = dto.mediaType.equals("tv", ignoreCase = true) ||
-                    (dto.title.isNullOrBlank() && !dto.name.isNullOrBlank())
-                toOnDemandItem(dto, isSeries = isSeries)
-            }
-            val spotlightMovie = movieDtos.firstOrNull()
+            val mergedItems = when {
+                needMovies && needTv -> {
+                    val mappedMovies = movieDtos.map { toOnDemandItem(it, isSeries = false) }
+                    val mappedTv = tvDtos.map { toOnDemandItem(it, isSeries = true) }
+                    interleave(mappedMovies, mappedTv).take(MAX_ONDEMAND_CARDS)
+                }
 
-            tmdbCacheState.value = HomeTmdbCacheState(
-                keyFingerprint = apiKey,
-                isLoading = false,
-                errorMessage = null,
-                items = mappedItems,
-                topMovieBackdropUrl = spotlightMovie?.backdropUrl ?: spotlightMovie?.posterUrl,
-                topMovieOverview = spotlightMovie?.overview,
-            )
+                needMovies -> movieDtos.take(MAX_ONDEMAND_CARDS).map { toOnDemandItem(it, isSeries = false) }
+                else -> tvDtos.take(MAX_ONDEMAND_CARDS).map { toOnDemandItem(it, isSeries = true) }
+            }
+
+            val spotlightMovie = movieDtos.firstOrNull() ?: tvDtos.firstOrNull()
+
+            if (activeFilterState.value == filter) {
+                tmdbCacheState.value = HomeTmdbCacheState(
+                    keyFingerprint = apiKey,
+                    filterState = filter,
+                    isLoading = false,
+                    errorMessage = null,
+                    items = mergedItems,
+                    topMovieBackdropUrl = spotlightMovie?.backdropUrl ?: spotlightMovie?.posterUrl,
+                    topMovieOverview = spotlightMovie?.overview,
+                )
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            tmdbCacheState.value = HomeTmdbCacheState(
-                keyFingerprint = apiKey,
-                isLoading = false,
-                errorMessage = SafeNetworkError.summarize(t),
-                items = emptyList(),
-            )
+            if (activeFilterState.value == filter) {
+                tmdbCacheState.value = HomeTmdbCacheState(
+                    keyFingerprint = apiKey,
+                    filterState = filter,
+                    isLoading = false,
+                    errorMessage = SafeNetworkError.summarize(t),
+                    items = emptyList(),
+                )
+            }
         }
+    }
+
+    private fun buildProgressMap(recentProgress: List<WatchProgressEntity>): Map<String, Float> {
+        val result = HashMap<String, Float>(recentProgress.size * 2)
+        recentProgress.forEach { entity ->
+            if (entity.durationMs > 0L) {
+                val fraction = (entity.positionMs.toFloat() / entity.durationMs.toFloat()).coerceIn(0f, 1f)
+                result[entity.mediaKey] = fraction
+                canonicalKeyForProgress(entity.mediaKey)?.let { canonical ->
+                    result.putIfAbsent(canonical, fraction)
+                    result.putIfAbsent("tmdb:$canonical", fraction)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun canonicalKeyForProgress(rawKey: String): String? {
+        val parts = rawKey.trim().split(':').filter { it.isNotEmpty() }
+        val (typePart, idPart) = when {
+            parts.size >= 3 && parts[0].equals("tmdb", ignoreCase = true) -> parts[1] to parts[2]
+            parts.size >= 2 -> parts[0] to parts[1]
+            else -> return null
+        }
+        val id = idPart.toLongOrNull() ?: return null
+        return vodMediaKey(typePart, id)
+    }
+
+    private fun toContinueWatchingItem(entity: WatchProgressEntity): HomeContinueWatchingItem {
+        val progressFraction = if (entity.durationMs > 0L) {
+            (entity.positionMs.toFloat() / entity.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0.15f
+        }
+        val resumeFormatted = formatDurationMs(entity.positionMs)
+        val durationFormatted = if (entity.durationMs > 0L) {
+            " / ${formatDurationMs(entity.durationMs)}"
+        } else {
+            ""
+        }
+        return HomeContinueWatchingItem(
+            mediaKey = entity.mediaKey,
+            title = entity.title,
+            subtitle = "Resume $resumeFormatted$durationFormatted",
+            mediaTypeLabel = entity.mediaType.uppercase().ifBlank { "VOD" },
+            imageUrl = entity.posterUrl,
+            progressFraction = progressFraction,
+            playbackRequest = PlaybackRequest.VodStream(
+                mediaKey = entity.mediaKey,
+                title = entity.title,
+                streamUrl = "",
+                posterUrl = entity.posterUrl,
+                backdropUrl = entity.posterUrl,
+                resumePositionMs = entity.positionMs,
+                mediaType = entity.mediaType,
+            ),
+        )
     }
 
     private fun buildStreamingHero(
         recentProgress: WatchProgressEntity?,
         tmdbState: HomeTmdbCacheState,
+        items: List<HomeOnDemandItem>,
     ): HomeStreamingHero? {
         if (recentProgress != null) {
             val progressFraction = if (recentProgress.durationMs > 0L) {
@@ -377,12 +661,13 @@ class HomeViewModel internal constructor(
             )
         }
 
-        val spotlight = tmdbState.items.firstOrNull() ?: return null
+        val spotlight = items.firstOrNull() ?: return null
         return HomeStreamingHero.TrendingSpotlight(
             tmdbId = spotlight.tmdbId,
             mediaType = spotlight.mediaType,
             title = spotlight.title,
             overview = tmdbState.topMovieOverview?.takeIf { it.isNotBlank() }
+                ?: spotlight.overview.takeIf { it.isNotBlank() }
                 ?: "Trending on TMDB this week. Select to view details and resolve Debrid streams.",
             mediaTypeLabel = spotlight.mediaTypeLabel,
             yearLabel = spotlight.yearLabel,
@@ -399,13 +684,8 @@ class HomeViewModel internal constructor(
         val typeTag = if (isSeries) "SERIES" else "MOVIE"
         val normalizedType = if (isSeries) "tv" else "movie"
         val cleanTitle = dto.displayTitle.ifBlank { "Untitled" }
-        val year = (dto.releaseDate ?: dto.firstAirDate)
-            ?.trim()
-            ?.take(4)
-            ?.takeIf { it.length == 4 && it.all(Char::isDigit) }
-        val rating = dto.voteAverage
-            .takeIf { it > 0.0 }
-            ?.let { "★ %.1f".format(it) }
+        val year = extractReleaseYear(dto.releaseDate ?: dto.firstAirDate)
+        val rating = formatTmdbRating(dto.voteAverage)
         val mediaKey = if (isSeries) "tmdb:tv:${dto.id}" else "tmdb:movie:${dto.id}"
         return HomeOnDemandItem(
             key = mediaKey,
@@ -424,7 +704,11 @@ class HomeViewModel internal constructor(
                 posterUrl = dto.posterUrl,
                 backdropUrl = dto.backdropUrl,
                 resumePositionMs = 0L,
+                mediaType = normalizedType,
             ),
+            overview = dto.overview?.trim().orEmpty(),
+            genreNames = TmdbGenreCatalog.resolveGenreNames(dto.genreIds),
+            rawRating = dto.voteAverage.takeIf { it > 0.0 },
         )
     }
 
@@ -445,7 +729,7 @@ class HomeViewModel internal constructor(
 
     private companion object {
         const val MAX_CHANNEL_CARDS = 12
-        const val MAX_ONDEMAND_CARDS = 12
+        const val MAX_ONDEMAND_CARDS = 16
         const val PREVIEW_SLOT_COUNT = 3
         const val PREVIEW_CHANNEL_COUNT = 4
     }

@@ -51,6 +51,7 @@ sealed interface NexTVRoute {
 data class NexTVNavItem(
     val route: NexTVRoute,
     val label: String,
+    val shortLabel: String,
     val icon: ImageVector,
     val accentIsLiveRed: Boolean = false,
 )
@@ -59,42 +60,50 @@ val NexTVNavItems: List<NexTVNavItem> = listOf(
     NexTVNavItem(
         route = NexTVRoute.Home,
         label = "Home",
+        shortLabel = "Home",
         icon = Icons.Rounded.Home,
     ),
     NexTVNavItem(
         route = NexTVRoute.LiveTv,
         label = "Live TV (IPTV)",
+        shortLabel = "Live TV",
         icon = Icons.Rounded.LiveTv,
         accentIsLiveRed = true,
     ),
     NexTVNavItem(
         route = NexTVRoute.Epg,
         label = "TV Guide (EPG)",
+        shortLabel = "TV Guide",
         icon = Icons.Rounded.CalendarViewWeek,
     ),
     NexTVNavItem(
         route = NexTVRoute.VodMovies,
         label = "On-Demand Movies (Debrid)",
+        shortLabel = "Movies",
         icon = Icons.Rounded.Movie,
     ),
     NexTVNavItem(
         route = NexTVRoute.VodSeries,
         label = "TV Series",
+        shortLabel = "TV Series",
         icon = Icons.Rounded.Tv,
     ),
     NexTVNavItem(
         route = NexTVRoute.SearchTorrents,
         label = "Debrid Search & Torrents",
+        shortLabel = "Search",
         icon = Icons.Rounded.Search,
     ),
     NexTVNavItem(
         route = NexTVRoute.Favorites,
         label = "Favorites",
+        shortLabel = "Favorites",
         icon = Icons.Rounded.Favorite,
     ),
     NexTVNavItem(
         route = NexTVRoute.Settings,
         label = "Settings",
+        shortLabel = "Settings",
         icon = Icons.Rounded.Settings,
     ),
 )

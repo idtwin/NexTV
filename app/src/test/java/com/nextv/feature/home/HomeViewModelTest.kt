@@ -18,6 +18,9 @@ import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.feature.vod.HomeMediaFilter
+import com.nextv.feature.vod.VodFilterState
+import com.nextv.feature.vod.VodSortOption
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
@@ -245,6 +248,135 @@ class HomeViewModelTest {
         // EPG preview strip contains 3 half-hour slots + live documentary entry
         assertEquals(3, state.epgPreview.slotLabels.size)
         assertEquals("Live Documentary", state.epgPreview.rows.first().cells.first().programTitle)
+    }
+
+    @Test
+    fun spotlightSelection_watchlistToggle_andFilterBrowse_workCorrectly() = runBlocking {
+        val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
+        val vault = FakeHomeVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_v3_key"))
+
+        val requestedPaths = mutableListOf<String>()
+        val tmdbClient = createMockTmdbClient { request ->
+            requestedPaths.add(request.url.encodedPath)
+            when (request.url.encodedPath) {
+                "/3/trending/movie/week" -> respondJson(
+                    """
+                    {
+                      "page": 1,
+                      "results": [
+                        {
+                          "id": 101,
+                          "title": "Orbital Horizon",
+                          "overview": "Sci-fi voyage.",
+                          "release_date": "2026-08-14",
+                          "vote_average": 8.4,
+                          "genre_ids": [878, 12],
+                          "poster_path": "/orbital.jpg",
+                          "backdrop_path": "/orbital_bg.jpg"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                "/3/trending/tv/week" -> respondJson(
+                    """
+                    {
+                      "page": 1,
+                      "results": [
+                        {
+                          "id": 202,
+                          "name": "Night Shift",
+                          "overview": "Late-night drama.",
+                          "first_air_date": "2026-05-01",
+                          "vote_average": 7.9,
+                          "genre_ids": [18],
+                          "poster_path": "/shift.jpg"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                "/3/discover/movie" -> {
+                    assertEquals("878", request.url.parameters["with_genres"])
+                    assertEquals("7.0", request.url.parameters["vote_average.gte"])
+                    respondJson(
+                        """
+                        {
+                          "page": 1,
+                          "results": [
+                            {
+                              "id": 303,
+                              "title": "Starbound",
+                              "overview": "Filtered sci-fi movie.",
+                              "release_date": "2026-11-02",
+                              "vote_average": 8.9,
+                              "genre_ids": [878],
+                              "poster_path": "/starbound.jpg",
+                              "backdrop_path": "/starbound_bg.jpg"
+                            }
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        val viewModel = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = vault,
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { nowMs },
+            vodFavoriteDao = database.vodFavoriteDao(),
+        )
+
+        val initialState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.onDemandItems.size == 2 }
+        }
+        assertEquals("Orbital Horizon", initialState.spotlightItem?.title)
+        assertEquals(listOf("Sci-Fi", "Adventure"), initialState.spotlightItem?.genreNames)
+
+        // Switching spotlight updates hero item reactively
+        val seriesItem = initialState.onDemandItems[1]
+        viewModel.selectSpotlight(seriesItem.key)
+        val spotlightState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.spotlightItem?.key == seriesItem.key }
+        }
+        assertEquals("Night Shift", spotlightState.spotlightItem?.title)
+
+        // Toggle watchlist persists and removes in Room VodFavoriteDao
+        viewModel.toggleWatchlist(seriesItem)
+        val savedState = withTimeout(5_000L) {
+            viewModel.uiState.first { seriesItem.favoriteKey in it.favoriteVodKeys }
+        }
+        assertTrue(seriesItem.favoriteKey in savedState.favoriteVodKeys)
+
+        viewModel.toggleWatchlist(seriesItem)
+        val removedState = withTimeout(5_000L) {
+            viewModel.uiState.first { seriesItem.favoriteKey !in it.favoriteVodKeys }
+        }
+        assertFalse(seriesItem.favoriteKey in removedState.favoriteVodKeys)
+
+        // Applying Movie + Sci-Fi + 7.0+ filter queries only /discover/movie
+        requestedPaths.clear()
+        viewModel.applyFilter(
+            VodFilterState(
+                sort = VodSortOption.TOP_RATED,
+                mediaFilter = HomeMediaFilter.MOVIES,
+                genreLabel = "Sci-Fi",
+                minRating = 7.0,
+            ),
+        )
+        val filteredState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.onDemandItems.singleOrNull()?.tmdbId == 303L }
+        }
+        assertEquals(listOf("/3/discover/movie"), requestedPaths)
+        assertEquals("Starbound", filteredState.spotlightItem?.title)
+        assertEquals("Movies • Top Rated • Sci-Fi • ★ 7.0+", filteredState.filterState.summaryLabel(true))
     }
 
     private fun createMockTmdbClient(

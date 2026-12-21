@@ -52,6 +52,8 @@ data class TmdbMediaSummaryDto(
     val firstAirDate: String? = null,
     @SerialName("vote_average")
     val voteAverage: Double = 0.0,
+    @SerialName("genre_ids")
+    val genreIds: List<Int> = emptyList(),
 ) {
     val displayTitle: String
         get() = title?.takeIf { it.isNotBlank() } ?: name.orEmpty()

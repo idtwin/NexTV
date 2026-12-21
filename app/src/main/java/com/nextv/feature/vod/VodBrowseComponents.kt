@@ -1,5 +1,7 @@
 package com.nextv.feature.vod
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -8,25 +10,38 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -36,28 +51,28 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import com.nextv.ui.components.NexTVAsyncImage
-import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVFocusRing
+import coil3.compose.AsyncImage
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.CinematicGlassPillButton
+import com.nextv.ui.theme.CinematicMicroBadge
+import com.nextv.ui.theme.CinematicPosterCard
+import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
-import com.nextv.ui.theme.NexTVTextPrimary
-import com.nextv.ui.theme.NexTVTextSecondary
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -85,289 +100,413 @@ fun VodBrowseScreen(
         return
     }
 
-    val filterRequesters = remember {
-        VodCatalogFilter.entries.associateWith { FocusRequester() }
-    }
-    val activeFilterRequester = filterRequesters.getValue(uiState.selectedFilter)
+    var isFilterDrawerOpen by remember { mutableStateOf(false) }
+    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    val heroPlayRequester = remember { FocusRequester() }
+    val filterButtonRequester = remember { FocusRequester() }
     val gridRequester = remember { FocusRequester() }
     val restorePosterRequester = remember { FocusRequester() }
     val restoreTmdbId = uiState.lastFocusedTmdbId ?: uiState.items.firstOrNull()?.tmdbId
 
-    Column(
+    LaunchedEffect(isFilterDrawerOpen) {
+        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            withFrameNanos { }
+            runCatching { filterButtonRequester.requestFocus() }
+        }
+        wasFilterDrawerOpen = isFilterDrawerOpen
+    }
+
+    val activeBackdropUrl = uiState.focusedItem?.let { item ->
+        item.backdropUrl ?: item.posterUrl
+    }
+    val filterCount = uiState.filterState.activeFilterCount(includeMediaFilter = false)
+    val filterBadge = filterCount.takeIf { it > 0 }?.toString()
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(CinematicGlass.ObsidianGround),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(
-                    text = kind.screenTitle,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = NexTVTextPrimary,
-                )
-                Text(
-                    text = if (uiState.items.isNotEmpty()) {
-                        "${uiState.items.size} TMDB titles • ${uiState.selectedFilter.label}"
-                    } else {
-                        "Powered by your personal TMDB API key & BYO Stremio add-ons"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
-                )
-            }
-
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        // Full-bleed crossfading backdrop
+        Crossfade(
+            targetState = activeBackdropUrl,
+            animationSpec = tween(durationMillis = 300),
+            label = "vodBrowseBackdrop",
+        ) { url ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinematicGlass.AmbientObsidianBackdrop),
             ) {
-                VodCatalogFilter.entries.forEachIndexed { index, filter ->
-                    val isSelected = uiState.selectedFilter == filter
-                    val chipRequester = filterRequesters.getValue(filter)
-                    VodFilterChip(
-                        label = filter.label,
-                        isSelected = isSelected,
-                        modifier = Modifier
-                            .focusRequester(chipRequester)
-                            .then(
-                                if (uiState.items.isEmpty() && isSelected && uiState.errorMessage == null) {
-                                    Modifier.focusRequester(contentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .focusProperties {
-                                if (index == 0) {
-                                    left = railFocusRequester
-                                }
-                                if (uiState.items.isNotEmpty()) {
-                                    down = gridRequester
-                                }
-                            },
-                        onClick = { viewModel.selectFilter(filter) },
+                if (!url.isNullOrBlank()) {
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinematicGlass.HeroScrimHorizontal),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinematicGlass.HeroScrimVertical),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinematicGlass.ObsidianGround.copy(alpha = 0.24f)),
+        )
 
-        when {
-            uiState.isLoading && uiState.items.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(NexTVSurface)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !isFilterDrawerOpen }
+                .padding(start = 84.dp, end = 24.dp, top = 62.dp, bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Compact Hero Spotlight Header
+            val focused = uiState.focusedItem
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                if (focused != null) {
+                    val isInWatchlist = focused.mediaKey in uiState.favoriteKeys
+                    val metadataParts = buildList {
+                        focused.yearLabel?.let(::add)
+                        focused.ratingLabel?.let(::add)
+                        if (focused.genreNames.isNotEmpty()) {
+                            add(focused.genreNames.joinToString(" • "))
+                        }
+                    }
+
                     Text(
-                        text = "Loading ${kind.screenTitle} from TMDB...",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NexTVTextSecondary,
+                        text = focused.title.uppercase(),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 28.sp,
+                            lineHeight = 32.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 1.0.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 680.dp),
                     )
-                }
-            }
 
-            uiState.errorMessage != null && uiState.items.isEmpty() -> {
-                VodErrorCard(
-                    message = uiState.errorMessage.orEmpty(),
-                    contentFocusRequester = contentFocusRequester,
-                    railFocusRequester = railFocusRequester,
-                    upFocusRequester = activeFilterRequester,
-                    onRetry = viewModel::retry,
-                )
-            }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (metadataParts.isNotEmpty()) {
+                            Text(
+                                text = metadataParts.joinToString(" • "),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.86f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        CinematicMicroBadge(text = focused.typeBadgeLabel)
+                        CinematicMicroBadge(text = "TMDB")
+                        if (uiState.hasRealDebridToken) {
+                            CinematicMicroBadge(text = "DEBRID RD")
+                        }
+                    }
 
-            uiState.items.isEmpty() -> {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(NexTVSurface)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = "No titles returned by TMDB for ${uiState.selectedFilter.label}.",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NexTVTextSecondary,
-                    )
-                }
-            }
+                    if (focused.overview.isNotBlank()) {
+                        Text(
+                            text = focused.overview,
+                            style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 18.sp),
+                            color = Color.White.copy(alpha = 0.76f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 620.dp),
+                        )
+                    }
 
-            else -> {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(GRID_COLUMNS),
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .focusRequester(gridRequester)
-                        .focusRestorer(restorePosterRequester),
-                    contentPadding = PaddingValues(top = 2.dp, bottom = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    itemsIndexed(
-                        items = uiState.items,
-                        key = { _, item -> item.mediaKey },
-                    ) { index, item ->
-                        val isRestoreTarget = item.tmdbId == restoreTmdbId
-                        VodGridPosterCard(
-                            item = item,
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CinematicPrimaryPillButton(
+                                label = "Play",
+                                icon = Icons.Rounded.PlayArrow,
+                                onClick = { onOpenVodDetail(focused.tmdbId, focused.mediaType) },
+                                height = 36.dp,
+                                modifier = Modifier
+                                    .focusRequester(heroPlayRequester)
+                                    .then(
+                                        if (uiState.items.isEmpty()) {
+                                            Modifier.focusRequester(contentFocusRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        if (uiState.items.isNotEmpty()) down = gridRequester
+                                    },
+                            )
+
+                            CinematicGlassPillButton(
+                                label = "Filter & Browse",
+                                leadingIcon = Icons.Rounded.FilterList,
+                                trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                                badgeText = filterBadge,
+                                isSelected = filterCount > 0,
+                                onClick = { isFilterDrawerOpen = true },
+                                height = 36.dp,
+                                modifier = Modifier
+                                    .focusRequester(filterButtonRequester)
+                                    .focusProperties {
+                                        if (uiState.items.isNotEmpty()) down = gridRequester
+                                    },
+                            )
+
+                            CinematicGlassPillButton(
+                                label = if (isInWatchlist) "In Watchlist" else "Watchlist",
+                                leadingIcon = if (isInWatchlist) Icons.Rounded.BookmarkAdded else Icons.Rounded.Add,
+                                isSelected = isInWatchlist,
+                                onClick = { viewModel.toggleWatchlist(focused) },
+                                height = 36.dp,
+                                modifier = Modifier.focusProperties {
+                                    if (uiState.items.isNotEmpty()) down = gridRequester
+                                },
+                            )
+
+                            CinematicGlassPillButton(
+                                label = "More Info",
+                                leadingIcon = Icons.Rounded.Info,
+                                onClick = { onOpenVodDetail(focused.tmdbId, focused.mediaType) },
+                                height = 36.dp,
+                                modifier = Modifier.focusProperties {
+                                    if (uiState.items.isNotEmpty()) down = gridRequester
+                                },
+                            )
+                        }
+
+                        Text(
+                            text = "${uiState.items.size} titles • ${uiState.filterState.summaryLabel(includeMediaFilter = false)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.68f),
+                            maxLines = 1,
+                        )
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = kind.screenTitle.uppercase(),
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = uiState.filterState.summaryLabel(includeMediaFilter = false),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.72f),
+                            )
+                        }
+
+                        CinematicGlassPillButton(
+                            label = "Filter & Browse",
+                            leadingIcon = Icons.Rounded.FilterList,
+                            trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                            badgeText = filterBadge,
+                            isSelected = filterCount > 0,
+                            onClick = { isFilterDrawerOpen = true },
+                            height = 36.dp,
                             modifier = Modifier
+                                .focusRequester(filterButtonRequester)
                                 .then(
-                                    if (isRestoreTarget) {
-                                        Modifier
-                                            .focusRequester(restorePosterRequester)
-                                            .focusRequester(contentFocusRequester)
+                                    if (uiState.errorMessage == null && !uiState.isLoading) {
+                                        Modifier.focusRequester(contentFocusRequester)
                                     } else {
                                         Modifier
                                     },
                                 )
-                                .focusProperties {
-                                    if (index % GRID_COLUMNS == 0) {
-                                        left = railFocusRequester
-                                    }
-                                    if (index < GRID_COLUMNS) {
-                                        up = activeFilterRequester
-                                    }
-                                }
-                                .onFocusChanged { focusState ->
-                                    if (focusState.isFocused) {
-                                        viewModel.rememberFocusedItem(item.tmdbId)
-                                    }
-                                },
-                            onClick = {
-                                viewModel.rememberFocusedItem(item.tmdbId)
-                                onOpenVodDetail(item.tmdbId, item.mediaType)
-                            },
+                                .focusProperties { left = railFocusRequester },
                         )
                     }
                 }
             }
+
+            // Grid or state panel
+            when {
+                uiState.isLoading && uiState.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(CinematicGlass.CardShape)
+                            .background(CinematicGlass.GlassSurfaceCard)
+                            .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.CardShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "Loading ${kind.screenTitle} from TMDB...",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White.copy(alpha = 0.76f),
+                        )
+                    }
+                }
+
+                uiState.errorMessage != null && uiState.items.isEmpty() -> {
+                    VodErrorCard(
+                        message = uiState.errorMessage.orEmpty(),
+                        contentFocusRequester = contentFocusRequester,
+                        railFocusRequester = railFocusRequester,
+                        upFocusRequester = filterButtonRequester,
+                        onRetry = viewModel::retry,
+                    )
+                }
+
+                uiState.items.isEmpty() -> {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .clip(CinematicGlass.CardShape)
+                            .background(CinematicGlass.GlassSurfaceCard)
+                            .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.CardShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(24.dp),
+                        ) {
+                            Text(
+                                text = "No ${kind.screenTitle} matched ${uiState.filterState.summaryLabel(includeMediaFilter = false)}.",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color.White.copy(alpha = 0.82f),
+                            )
+                            CinematicPrimaryPillButton(
+                                label = "Reset Filters",
+                                icon = Icons.Rounded.RestartAlt,
+                                onClick = viewModel::resetFilter,
+                                modifier = Modifier
+                                    .focusRequester(contentFocusRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = filterButtonRequester
+                                    },
+                            )
+                        }
+                    }
+                }
+
+                else -> {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(GRID_COLUMNS),
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .focusRequester(gridRequester)
+                            .focusRestorer(restorePosterRequester),
+                        contentPadding = PaddingValues(top = 4.dp, bottom = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        itemsIndexed(
+                            items = uiState.items,
+                            key = { _, item -> item.mediaKey },
+                        ) { index, item ->
+                            val isRestoreTarget = item.tmdbId == restoreTmdbId
+                            VodGridPosterCard(
+                                item = item,
+                                showDebridBadge = uiState.hasRealDebridToken,
+                                modifier = Modifier
+                                    .then(
+                                        if (isRestoreTarget) {
+                                            Modifier
+                                                .focusRequester(restorePosterRequester)
+                                                .focusRequester(contentFocusRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                    )
+                                    .focusProperties {
+                                        if (index % GRID_COLUMNS == 0) {
+                                            left = railFocusRequester
+                                        }
+                                        if (index < GRID_COLUMNS) {
+                                            up = heroPlayRequester
+                                        }
+                                    }
+                                    .onFocusChanged { focusState ->
+                                        if (focusState.isFocused) {
+                                            viewModel.rememberFocusedItem(item.tmdbId)
+                                        }
+                                    },
+                                onClick = {
+                                    viewModel.rememberFocusedItem(item.tmdbId)
+                                    onOpenVodDetail(item.tmdbId, item.mediaType)
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
+
+        CinematicFilterBrowseDrawer(
+            isOpen = isFilterDrawerOpen,
+            currentFilter = uiState.filterState,
+            showMediaTypeFilter = false,
+            onApply = viewModel::applyFilter,
+            onReset = viewModel::resetFilter,
+            onDismiss = { isFilterDrawerOpen = false },
+        )
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun VodGridPosterCard(
     item: VodPosterItem,
     modifier: Modifier = Modifier,
     cardWidthDp: Int = 0,
+    showDebridBadge: Boolean = false,
+    progressFraction: Float = item.progressFraction,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     val fallbackIcon = if (item.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie
-    val sizeModifier = if (cardWidthDp > 0) {
-        modifier.size(width = cardWidthDp.dp, height = 196.dp)
+    val sizedModifier = if (cardWidthDp > 0) {
+        modifier.size(width = cardWidthDp.dp, height = 186.dp)
     } else {
         modifier
             .fillMaxWidth()
-            .height(190.dp)
+            .height(186.dp)
     }
 
-    Surface(
+    CinematicPosterCard(
+        title = item.title,
+        posterUrl = item.posterUrl,
+        fallbackIcon = fallbackIcon,
+        typeBadge = item.typeBadgeLabel,
+        showDebridBadge = showDebridBadge,
+        progressFraction = progressFraction,
+        modifier = sizedModifier,
         onClick = onClick,
-        modifier = sizeModifier,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.035f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            NexTVAsyncImage(
-                url = item.posterUrl,
-                contentDescription = item.title,
-                fallbackIcon = fallbackIcon,
-                fallbackLabel = item.title,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(138.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NexTVTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val metaText = listOfNotNull(item.yearLabel, item.ratingLabel)
-                    .joinToString(" • ")
-                    .ifBlank { item.typeBadgeLabel }
-                Text(
-                    text = metaText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NexTVAmber,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun VodFilterChip(
-    label: String,
-    isSelected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(38.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isSelected) NexTVAmber.copy(alpha = 0.2f) else NexTVSurface,
-            contentColor = if (isSelected) NexTVAmber else NexTVTextSecondary,
-            focusedContainerColor = NexTVAmber,
-            focusedContentColor = NexTVBackground,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, if (isSelected) NexTVAmber else NexTVBorder),
-                shape = shape,
-            ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 16.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            )
-        }
-    }
+    )
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -378,62 +517,69 @@ private fun VodUnconfiguredState(
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
-            .padding(24.dp),
+            .background(CinematicGlass.AmbientObsidianBackdrop)
+            .padding(start = 84.dp, end = 24.dp, top = 66.dp, bottom = 24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            onClick = onOpenSettings,
+        Box(
             modifier = Modifier
                 .width(560.dp)
-                .focusRequester(contentFocusRequester)
-                .focusProperties { left = railFocusRequester },
-            shape = ClickableSurfaceDefaults.shape(shape = cardShape),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVSurface,
-                contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
-            ),
-            border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = cardShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
-            ),
+                .clip(CinematicGlass.DrawerShape)
+                .background(CinematicGlass.GlassDrawerFill)
+                .background(CinematicGlass.RailSheen)
+                .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.DrawerShape)
+                .padding(28.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Key,
-                        contentDescription = null,
-                        tint = NexTVAmber,
-                        modifier = Modifier.size(28.dp),
-                    )
-                    Text(
-                        text = kind.screenTitle,
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = NexTVTextPrimary,
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .border(1.dp, Color.White.copy(alpha = 0.24f), CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Key,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = kind.screenTitle,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = Color.White,
+                        )
+                        Text(
+                            text = "Personal TMDB Metadata Required",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.68f),
+                        )
+                    }
                 }
+
                 Text(
-                    text = "Add your personal TMDB API key in Settings to browse trending and popular catalogs, view episodes, and resolve streams via BYO Stremio add-ons.",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = NexTVTextSecondary,
+                    text = "Add your personal TMDB API key in Settings to browse trending, popular, and top-rated ${kind.screenTitle.lowercase()} with 4K backdrops, genre filtering, and BYO Stremio add-on stream resolution.",
+                    style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 21.sp),
+                    color = Color.White.copy(alpha = 0.78f),
                 )
-                Text(
-                    text = "Add TMDB API Key in Settings",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NexTVAmber,
+
+                CinematicPrimaryPillButton(
+                    label = "Open Settings",
+                    icon = Icons.Rounded.Settings,
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .focusRequester(contentFocusRequester)
+                        .focusProperties { left = railFocusRequester },
                 )
             }
         }
@@ -449,7 +595,6 @@ private fun VodErrorCard(
     upFocusRequester: FocusRequester,
     onRetry: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -465,25 +610,35 @@ private fun VodErrorCard(
                     left = railFocusRequester
                     up = upFocusRequester
                 },
-            shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.DrawerShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVSurface,
-                contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
+                containerColor = CinematicGlass.GlassDrawerFill,
+                contentColor = Color.White,
+                focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
+                focusedContentColor = Color.White,
             ),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.6f)), shape = cardShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
+                border = Border(
+                    border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.65f)),
+                    shape = CinematicGlass.DrawerShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(2.dp, Color.White),
+                    shape = CinematicGlass.DrawerShape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(
+                focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 14.dp),
             ),
         ) {
             Column(
-                modifier = Modifier.padding(22.dp),
+                modifier = Modifier.padding(24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Refresh,
@@ -494,23 +649,23 @@ private fun VodErrorCard(
                     Text(
                         text = "Unable to Load TMDB Catalog",
                         style = MaterialTheme.typography.titleLarge,
-                        color = NexTVTextPrimary,
+                        color = Color.White,
                     )
                 }
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = Color.White.copy(alpha = 0.76f),
                 )
                 Text(
-                    text = "Retry",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NexTVAmber,
+                    text = "Select to Retry",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
                 )
             }
         }
     }
 }
 
-private const val GRID_COLUMNS = 5
+private const val GRID_COLUMNS = 6

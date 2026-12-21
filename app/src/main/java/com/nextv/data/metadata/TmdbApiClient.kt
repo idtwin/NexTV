@@ -105,6 +105,88 @@ class TmdbApiClient internal constructor(
         return decodeJson(body)
     }
 
+    suspend fun getTopRatedMovies(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/movie/top_rated",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getTopRatedTv(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/top_rated",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun discoverMovies(
+        apiKeyOrToken: String,
+        sortBy: String = "popularity.desc",
+        genreId: Int? = null,
+        minRating: Double? = null,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val params = buildMap {
+            put("page", page.coerceAtLeast(1).toString())
+            put("include_adult", "false")
+            put("sort_by", sortBy)
+            if (genreId != null) {
+                put("with_genres", genreId.toString())
+            }
+            if (minRating != null) {
+                put("vote_average.gte", "%.1f".format(java.util.Locale.US, minRating))
+            }
+            if (minRating != null || sortBy == "vote_average.desc") {
+                put("vote_count.gte", "100")
+            }
+        }
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/discover/movie",
+            queryParams = params,
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun discoverTv(
+        apiKeyOrToken: String,
+        sortBy: String = "popularity.desc",
+        genreId: Int? = null,
+        minRating: Double? = null,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val params = buildMap {
+            put("page", page.coerceAtLeast(1).toString())
+            put("include_adult", "false")
+            put("sort_by", sortBy)
+            if (genreId != null) {
+                put("with_genres", genreId.toString())
+            }
+            if (minRating != null) {
+                put("vote_average.gte", "%.1f".format(java.util.Locale.US, minRating))
+            }
+            if (minRating != null || sortBy == "vote_average.desc") {
+                put("vote_count.gte", "50")
+            }
+        }
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/discover/tv",
+            queryParams = params,
+        )
+        return decodeJson(body)
+    }
+
     suspend fun searchMulti(
         apiKeyOrToken: String,
         query: String,

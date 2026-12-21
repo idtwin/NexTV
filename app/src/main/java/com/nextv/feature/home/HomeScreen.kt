@@ -1,5 +1,8 @@
 package com.nextv.feature.home
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -17,53 +20,74 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.CalendarViewWeek
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import coil3.compose.AsyncImage
+import com.nextv.feature.vod.CinematicFilterBrowseDrawer
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.navigation.NexTVRoute
-import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVFocusRing
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.CinematicGlassPillButton
+import com.nextv.ui.theme.CinematicMicroBadge
+import com.nextv.ui.theme.CinematicPosterCard
+import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
-import com.nextv.ui.theme.NexTVTextMuted
-import com.nextv.ui.theme.NexTVTextPrimary
-import com.nextv.ui.theme.NexTVTextSecondary
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -76,184 +100,580 @@ fun HomeScreen(
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val isScrolledBelowFold by remember {
+        derivedStateOf { listState.firstVisibleItemIndex > 0 }
+    }
+    val scrolledScrimAlpha by animateFloatAsState(
+        targetValue = if (isScrolledBelowFold) 0.78f else 0f,
+        animationSpec = tween(durationMillis = 260),
+        label = "homeScrolledDim",
+    )
+
+    var isFilterDrawerOpen by remember { mutableStateOf(false) }
+    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    val filterButtonRequester = remember { FocusRequester() }
+    val firstShelfFocusRequester = remember { FocusRequester() }
     val epgNowCellFocusRequester = remember { FocusRequester() }
 
-    LazyColumn(
+    LaunchedEffect(isFilterDrawerOpen) {
+        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            withFrameNanos { }
+            runCatching { filterButtonRequester.requestFocus() }
+        }
+        wasFilterDrawerOpen = isFilterDrawerOpen
+    }
+
+    val activeBackdropUrl = uiState.spotlightItem?.let { spotlight ->
+        spotlight.backdropUrl ?: spotlight.posterUrl
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+            .background(CinematicGlass.ObsidianGround),
     ) {
-        item(key = "hero_row") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(172.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+        // Full-bleed crossfading Hero Backdrop behind status bar & floating rail
+        HomeBackdropLayer(
+            backdropUrl = activeBackdropUrl,
+            scrolledDimAlpha = scrolledScrimAlpha,
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = 56.dp)
+                .focusProperties { canFocus = !isFilterDrawerOpen },
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 84.dp,
+                    end = 24.dp,
+                    top = 20.dp,
+                    bottom = 28.dp,
+                ),
+                verticalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                LiveHeroCard(
-                    hero = uiState.liveHero,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .focusRequester(contentFocusRequester)
-                        .focusProperties { left = railFocusRequester },
-                    onPlay = onLaunchPlayback,
-                    onConfigure = { onNavigateToRoute(NexTVRoute.Settings) },
-                )
+                item(key = "cinematic_hero_stage") {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        HomeHeroSpotlightBlock(
+                            uiState = uiState,
+                            contentFocusRequester = contentFocusRequester,
+                            railFocusRequester = railFocusRequester,
+                            filterButtonRequester = filterButtonRequester,
+                            downShelfRequester = firstShelfFocusRequester,
+                            onOpenVodDetail = onOpenVodDetail,
+                            onLaunchPlayback = onLaunchPlayback,
+                            onOpenFilterDrawer = { isFilterDrawerOpen = true },
+                            onToggleWatchlist = viewModel::toggleWatchlist,
+                            onResetFilter = viewModel::resetFilter,
+                            onRetryTmdb = viewModel::retryTmdbFetch,
+                            onNavigateToRoute = onNavigateToRoute,
+                        )
 
-                StreamingHeroCard(
-                    hero = uiState.streamingHero,
-                    hasTmdbKey = uiState.hasTmdbKey,
-                    isTmdbLoading = uiState.isTmdbLoading,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    onPlay = onLaunchPlayback,
-                    onOpenDetail = onOpenVodDetail,
-                    onConfigure = { onNavigateToRoute(NexTVRoute.Settings) },
-                )
-            }
-        }
+                        Spacer(modifier = Modifier.height(20.dp))
 
-        item(key = "now_on_air_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeaderRow(
-                    title = "LIVE IPTV CHANNELS (NOW ON AIR)",
-                    accentColor = NexTVLiveRed,
-                    trailingLabel = if (uiState.nowOnAirChannels.isNotEmpty()) {
-                        "${uiState.nowOnAirChannels.size} channels"
-                    } else {
-                        null
-                    },
-                )
+                        HomePrimaryShelfSection(
+                            uiState = uiState,
+                            railFocusRequester = railFocusRequester,
+                            heroFocusRequester = contentFocusRequester,
+                            firstShelfFocusRequester = firstShelfFocusRequester,
+                            onSpotlightFocused = viewModel::selectSpotlight,
+                            onOpenVodDetail = onOpenVodDetail,
+                            onNavigateToRoute = onNavigateToRoute,
+                            onRetryTmdb = viewModel::retryTmdbFetch,
+                            onResetFilter = viewModel::resetFilter,
+                        )
+                    }
+                }
 
-                if (uiState.nowOnAirChannels.isEmpty()) {
-                    CompactSectionCtaCard(
-                        title = "No Live IPTV Channels Synced",
-                        description = "Add an Xtream Codes portal or M3U playlist in Settings to populate your live channel strip.",
-                        actionLabel = "Set Up Live IPTV",
-                        icon = Icons.Rounded.LiveTv,
-                        accentColor = NexTVLiveRed,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusProperties { left = railFocusRequester },
-                        onClick = { onNavigateToRoute(NexTVRoute.Settings) },
-                    )
-                } else {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.nowOnAirChannels,
-                            key = { _, item -> item.channel.id },
-                        ) { index, card ->
-                            LiveChannelHomeCard(
-                                item = card,
-                                modifier = if (index == 0) {
-                                    Modifier.focusProperties { left = railFocusRequester }
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { onLaunchPlayback(card.playbackRequest) },
+                if (uiState.continueWatchingItems.isNotEmpty()) {
+                    item(key = "continue_watching_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            CinematicSectionHeader(
+                                title = "CONTINUE WATCHING",
+                                trailingLabel = "${uiState.continueWatchingItems.size} saved",
                             )
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = uiState.continueWatchingItems,
+                                    key = { _, item -> item.mediaKey },
+                                ) { index, item ->
+                                    ContinueWatchingGlassCard(
+                                        item = item,
+                                        modifier = if (index == 0) {
+                                            Modifier.focusProperties { left = railFocusRequester }
+                                        } else {
+                                            Modifier
+                                        },
+                                        onClick = { onLaunchPlayback(item.playbackRequest) },
+                                    )
+                                }
+                            }
                         }
+                    }
+                }
+
+                item(key = "now_on_air_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CinematicSectionHeader(
+                            title = "LIVE IPTV CHANNELS • NOW ON AIR",
+                            trailingLabel = if (uiState.nowOnAirChannels.isNotEmpty()) {
+                                "${uiState.nowOnAirChannels.size} channels"
+                            } else {
+                                null
+                            },
+                        )
+
+                        if (uiState.nowOnAirChannels.isEmpty()) {
+                            GlassCtaRowCard(
+                                title = "No Live IPTV Channels Synced",
+                                description = "Add an Xtream Codes portal or M3U playlist in Settings to populate live channels.",
+                                actionLabel = "Open Settings",
+                                icon = Icons.Rounded.LiveTv,
+                                accentColor = NexTVLiveRed,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusProperties { left = railFocusRequester },
+                                onClick = { onNavigateToRoute(NexTVRoute.Settings) },
+                            )
+                        } else {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(vertical = 4.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = uiState.nowOnAirChannels,
+                                    key = { _, item -> item.channel.id },
+                                ) { index, card ->
+                                    LiveChannelGlassCard(
+                                        item = card,
+                                        modifier = if (index == 0) {
+                                            Modifier.focusProperties { left = railFocusRequester }
+                                        } else {
+                                            Modifier
+                                        },
+                                        onClick = { onLaunchPlayback(card.playbackRequest) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "epg_preview_section") {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CinematicSectionHeader(
+                            title = "EPG PROGRAM GUIDE",
+                            trailingLabel = if (uiState.epgPreview.rows.isNotEmpty()) {
+                                "Select any slot for full guide"
+                            } else {
+                                null
+                            },
+                        )
+
+                        GlassEpgPreviewPanel(
+                            preview = uiState.epgPreview,
+                            railFocusRequester = railFocusRequester,
+                            firstNowCellFocusRequester = epgNowCellFocusRequester,
+                            onOpenGuide = { onNavigateToRoute(NexTVRoute.Epg) },
+                            onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                        )
                     }
                 }
             }
         }
 
-        item(key = "on_demand_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeaderRow(
-                    title = "STREAM ON-DEMAND",
-                    accentColor = NexTVAmber,
-                    trailingLabel = when {
-                        uiState.isTmdbLoading -> "Loading TMDB..."
-                        uiState.onDemandItems.isNotEmpty() -> "TMDB Trending"
-                        else -> null
-                    },
+        CinematicFilterBrowseDrawer(
+            isOpen = isFilterDrawerOpen,
+            currentFilter = uiState.filterState,
+            showMediaTypeFilter = true,
+            onApply = viewModel::applyFilter,
+            onReset = viewModel::resetFilter,
+            onDismiss = { isFilterDrawerOpen = false },
+        )
+    }
+}
+
+@Composable
+private fun HomeBackdropLayer(
+    backdropUrl: String?,
+    scrolledDimAlpha: Float,
+) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Crossfade(
+            targetState = backdropUrl,
+            animationSpec = tween(durationMillis = 320),
+            label = "homeHeroBackdrop",
+        ) { url ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinematicGlass.AmbientObsidianBackdrop),
+            ) {
+                if (!url.isNullOrBlank()) {
+                    AsyncImage(
+                        model = url,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                } else {
+                    // Atmospheric cinema sheen when no TMDB artwork is configured yet
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0x3D4C6B94),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinematicGlass.HeroScrimHorizontal),
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(CinematicGlass.HeroScrimVertical),
+        )
+        if (scrolledDimAlpha > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinematicGlass.ObsidianGround.copy(alpha = scrolledDimAlpha)),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun HomeHeroSpotlightBlock(
+    uiState: HomeUiState,
+    contentFocusRequester: FocusRequester,
+    railFocusRequester: FocusRequester,
+    filterButtonRequester: FocusRequester,
+    downShelfRequester: FocusRequester,
+    onOpenVodDetail: (Long, String) -> Unit,
+    onLaunchPlayback: (PlaybackRequest) -> Unit,
+    onOpenFilterDrawer: () -> Unit,
+    onToggleWatchlist: (HomeOnDemandItem) -> Unit,
+    onResetFilter: () -> Unit,
+    onRetryTmdb: () -> Unit,
+    onNavigateToRoute: (NexTVRoute) -> Unit,
+) {
+    val spotlight = uiState.spotlightItem
+    val filterCount = uiState.filterState.activeFilterCount(includeMediaFilter = true)
+    val filterBadge = filterCount.takeIf { it > 0 }?.toString()
+    val hasShelfTarget = uiState.onDemandItems.isNotEmpty() || !uiState.hasTmdbKey || uiState.tmdbError != null
+
+    Column(
+        modifier = Modifier
+            .widthIn(max = 580.dp)
+            .padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        when {
+            spotlight != null -> {
+                val isInWatchlist = spotlight.favoriteKey in uiState.favoriteVodKeys
+                val metadataParts = buildList {
+                    spotlight.yearLabel?.let(::add)
+                    spotlight.ratingLabel?.let(::add)
+                    if (spotlight.genreNames.isNotEmpty()) {
+                        add(spotlight.genreNames.joinToString(" • "))
+                    }
+                }
+
+                Text(
+                    text = spotlight.title.uppercase(),
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
 
-                when {
-                    uiState.onDemandItems.isNotEmpty() -> {
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            itemsIndexed(
-                                items = uiState.onDemandItems,
-                                key = { _, item -> item.key },
-                            ) { index, item ->
-                                OnDemandPosterCard(
-                                    item = item,
-                                    modifier = if (index == 0) {
-                                        Modifier.focusProperties { left = railFocusRequester }
-                                    } else {
-                                        Modifier
-                                    },
-                                    onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
-                                )
-                            }
-                        }
-                    }
-
-                    uiState.tmdbError != null -> {
-                        CompactSectionCtaCard(
-                            title = "TMDB Feed Unavailable",
-                            description = uiState.tmdbError.orEmpty(),
-                            actionLabel = "Retry TMDB",
-                            icon = Icons.Rounded.Movie,
-                            accentColor = NexTVAmber,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusProperties {
-                                    left = railFocusRequester
-                                    if (uiState.epgPreview.rows.isNotEmpty()) {
-                                        down = epgNowCellFocusRequester
-                                    }
-                                },
-                            onClick = viewModel::retryTmdbFetch,
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (metadataParts.isNotEmpty()) {
+                        Text(
+                            text = metadataParts.joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.86f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     }
+                    CinematicMicroBadge(text = spotlight.mediaTypeLabel)
+                    CinematicMicroBadge(text = "TMDB")
+                    if (uiState.hasRealDebridToken) {
+                        CinematicMicroBadge(text = "DEBRID RD")
+                    }
+                }
 
-                    else -> {
-                        CompactSectionCtaCard(
-                            title = if (uiState.isTmdbLoading) "Loading On-Demand Posters..." else "Configure TMDB & Real-Debrid",
-                            description = "Add your personal TMDB API key in Settings to browse trending movies and series artwork.",
-                            actionLabel = "Open Settings",
-                            icon = Icons.Rounded.Movie,
-                            accentColor = NexTVAmber,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .focusProperties {
-                                    left = railFocusRequester
-                                    if (uiState.epgPreview.rows.isNotEmpty()) {
-                                        down = epgNowCellFocusRequester
-                                    }
-                                },
+                Text(
+                    text = spotlight.overview.ifBlank {
+                        "Featured from your TMDB catalog. Select Play or More Info to inspect cached Real-Debrid and add-on streams."
+                    },
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 20.sp,
+                    ),
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CinematicPrimaryPillButton(
+                        label = "Play",
+                        icon = Icons.Rounded.PlayArrow,
+                        onClick = { onOpenVodDetail(spotlight.tmdbId, spotlight.mediaType) },
+                        modifier = Modifier
+                            .focusRequester(contentFocusRequester)
+                            .focusProperties {
+                                left = railFocusRequester
+                                if (hasShelfTarget) down = downShelfRequester
+                            },
+                    )
+
+                    CinematicGlassPillButton(
+                        label = "Filter & Browse",
+                        leadingIcon = Icons.Rounded.FilterList,
+                        trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                        badgeText = filterBadge,
+                        isSelected = filterCount > 0,
+                        onClick = onOpenFilterDrawer,
+                        modifier = Modifier
+                            .focusRequester(filterButtonRequester)
+                            .focusProperties {
+                                if (hasShelfTarget) down = downShelfRequester
+                            },
+                    )
+
+                    CinematicGlassPillButton(
+                        label = if (isInWatchlist) "In Watchlist" else "Watchlist",
+                        leadingIcon = if (isInWatchlist) Icons.Rounded.BookmarkAdded else Icons.Rounded.Add,
+                        isSelected = isInWatchlist,
+                        onClick = { onToggleWatchlist(spotlight) },
+                        modifier = Modifier.focusProperties {
+                            if (hasShelfTarget) down = downShelfRequester
+                        },
+                    )
+
+                    CinematicGlassPillButton(
+                        label = "More Info",
+                        leadingIcon = Icons.Rounded.Info,
+                        onClick = { onOpenVodDetail(spotlight.tmdbId, spotlight.mediaType) },
+                        modifier = Modifier.focusProperties {
+                            if (hasShelfTarget) down = downShelfRequester
+                        },
+                    )
+                }
+            }
+
+            uiState.hasTmdbKey && !uiState.isTmdbLoading && uiState.tmdbError == null && !uiState.filterState.isDefault -> {
+                Text(
+                    text = "NO MATCHING TITLES",
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Color.White,
+                    maxLines = 1,
+                )
+                Text(
+                    text = "Active filter (${uiState.filterState.summaryLabel(includeMediaFilter = true)}) returned no TMDB results.",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 2,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CinematicPrimaryPillButton(
+                        label = "Reset Filters",
+                        icon = Icons.Rounded.RestartAlt,
+                        onClick = onResetFilter,
+                        modifier = Modifier
+                            .focusRequester(contentFocusRequester)
+                            .focusProperties { left = railFocusRequester },
+                    )
+                    CinematicGlassPillButton(
+                        label = "Filter & Browse",
+                        leadingIcon = Icons.Rounded.FilterList,
+                        trailingIcon = Icons.Rounded.KeyboardArrowDown,
+                        badgeText = filterBadge,
+                        isSelected = true,
+                        onClick = onOpenFilterDrawer,
+                        modifier = Modifier.focusRequester(filterButtonRequester),
+                    )
+                }
+            }
+
+            uiState.liveHero != null -> {
+                val liveHero = uiState.liveHero
+                Text(
+                    text = liveHero.programTitle.uppercase(),
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CinematicMicroBadge(
+                        text = "LIVE NOW",
+                        fillColor = NexTVLiveRed.copy(alpha = 0.28f),
+                        borderColor = NexTVLiveRed.copy(alpha = 0.78f),
+                        textColor = Color.White,
+                    )
+                    Text(
+                        text = listOfNotNull(liveHero.channel.name, liveHero.timeRangeLabel).joinToString(" • "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Text(
+                    text = liveHero.programDescription
+                        ?: "Live IPTV channel ready for immediate playback. Connect TMDB in Settings for on-demand cinema backdrops.",
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    CinematicPrimaryPillButton(
+                        label = "Watch Live",
+                        icon = Icons.Rounded.PlayArrow,
+                        onClick = { onLaunchPlayback(liveHero.playbackRequest) },
+                        modifier = Modifier
+                            .focusRequester(contentFocusRequester)
+                            .focusProperties { left = railFocusRequester },
+                    )
+                    CinematicGlassPillButton(
+                        label = "Live TV",
+                        leadingIcon = Icons.Rounded.LiveTv,
+                        onClick = { onNavigateToRoute(NexTVRoute.LiveTv) },
+                    )
+                    if (uiState.tmdbError != null) {
+                        CinematicGlassPillButton(
+                            label = "Retry TMDB",
+                            leadingIcon = Icons.Rounded.Refresh,
+                            onClick = onRetryTmdb,
+                        )
+                    } else {
+                        CinematicGlassPillButton(
+                            label = "Configure TMDB",
+                            leadingIcon = Icons.Rounded.Settings,
                             onClick = { onNavigateToRoute(NexTVRoute.Settings) },
                         )
                     }
                 }
             }
-        }
 
-        item(key = "epg_preview_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                SectionHeaderRow(
-                    title = "EPG PROGRAM GUIDE",
-                    accentColor = NexTVAmber,
-                    trailingLabel = if (uiState.epgPreview.rows.isNotEmpty()) "Click any cell for full guide" else null,
+            else -> {
+                val heading = when {
+                    uiState.tmdbError != null -> "TMDB FEED UNAVAILABLE"
+                    uiState.hasTmdbKey && uiState.isTmdbLoading -> "LOADING TMDB CATALOG"
+                    else -> "NEXTV CINEMA"
+                }
+                val description = when {
+                    uiState.tmdbError != null -> uiState.tmdbError
+                    uiState.hasTmdbKey && uiState.isTmdbLoading -> "Fetching trending movies and series artwork from TMDB..."
+                    else -> "Bring your own IPTV playlists, XMLTV guide, TMDB metadata key, Real-Debrid token, and Stremio add-ons in Settings."
+                }
+                Text(
+                    text = heading,
+                    style = MaterialTheme.typography.displayMedium,
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
-
-                EpgPreviewStrip(
-                    preview = uiState.epgPreview,
-                    railFocusRequester = railFocusRequester,
-                    firstNowCellFocusRequester = epgNowCellFocusRequester,
-                    onOpenGuide = { onNavigateToRoute(NexTVRoute.Epg) },
-                    onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    CinematicMicroBadge(text = "BYO SOURCES")
+                    CinematicMicroBadge(text = "IPTV + EPG")
+                    CinematicMicroBadge(text = "TMDB + DEBRID")
+                }
+                Text(
+                    text = description,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                    color = Color.White.copy(alpha = 0.78f),
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
                 )
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (uiState.tmdbError != null) {
+                        CinematicPrimaryPillButton(
+                            label = "Retry TMDB",
+                            icon = Icons.Rounded.Refresh,
+                            onClick = onRetryTmdb,
+                            modifier = Modifier
+                                .focusRequester(contentFocusRequester)
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    down = downShelfRequester
+                                },
+                        )
+                    } else {
+                        CinematicPrimaryPillButton(
+                            label = "Set Up Sources",
+                            icon = Icons.Rounded.Settings,
+                            onClick = { onNavigateToRoute(NexTVRoute.Settings) },
+                            modifier = Modifier
+                                .focusRequester(contentFocusRequester)
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    if (!uiState.hasTmdbKey) down = downShelfRequester
+                                },
+                        )
+                    }
+                    CinematicGlassPillButton(
+                        label = "Live TV",
+                        leadingIcon = Icons.Rounded.LiveTv,
+                        onClick = { onNavigateToRoute(NexTVRoute.LiveTv) },
+                    )
+                    CinematicGlassPillButton(
+                        label = "TV Guide",
+                        leadingIcon = Icons.Rounded.CalendarViewWeek,
+                        onClick = { onNavigateToRoute(NexTVRoute.Epg) },
+                    )
+                }
             }
         }
     }
@@ -261,132 +681,180 @@ fun HomeScreen(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun LiveHeroCard(
-    hero: HomeLiveHero?,
-    modifier: Modifier = Modifier,
-    onPlay: (PlaybackRequest) -> Unit,
-    onConfigure: () -> Unit,
+private fun HomePrimaryShelfSection(
+    uiState: HomeUiState,
+    railFocusRequester: FocusRequester,
+    heroFocusRequester: FocusRequester,
+    firstShelfFocusRequester: FocusRequester,
+    onSpotlightFocused: (String) -> Unit,
+    onOpenVodDetail: (Long, String) -> Unit,
+    onNavigateToRoute: (NexTVRoute) -> Unit,
+    onRetryTmdb: () -> Unit,
+    onResetFilter: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
-    Surface(
-        onClick = {
-            if (hero != null) {
-                onPlay(hero.playbackRequest)
-            } else {
-                onConfigure()
-            }
-        },
-        modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        if (hero == null) {
-            HeroEmptyContent(
-                badgeText = "LIVE NOW",
-                badgeColor = NexTVLiveRed,
-                title = "Set Up Live IPTV in Settings",
-                subtitle = "Connect an Xtream Codes account or M3U/XMLTV playlist to watch live channels.",
-                ctaLabel = "Open Settings",
-                icon = Icons.Rounded.Settings,
-            )
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val headerTitle = if (uiState.onDemandItems.isNotEmpty() || uiState.hasTmdbKey) {
+            "TRENDING & RECOMMENDED"
         } else {
-            Box(modifier = Modifier.fillMaxSize()) {
-                NexTVAsyncImage(
-                    url = hero.channel.logoUrl,
-                    contentDescription = hero.channel.name,
-                    fallbackIcon = Icons.Rounded.LiveTv,
-                    fallbackLabel = hero.channel.name,
+            "GET STARTED • BRING YOUR OWN SOURCES"
+        }
+        val trailing = when {
+            uiState.isTmdbLoading -> "Loading TMDB..."
+            !uiState.filterState.isDefault -> uiState.filterState.summaryLabel(includeMediaFilter = true)
+            uiState.onDemandItems.isNotEmpty() -> "TMDB"
+            else -> "Open Settings or Pair by Phone QR"
+        }
+        CinematicSectionHeader(
+            title = headerTitle,
+            trailingLabel = trailing,
+        )
+
+        when {
+            uiState.onDemandItems.isNotEmpty() -> {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    itemsIndexed(
+                        items = uiState.onDemandItems,
+                        key = { _, item -> item.key },
+                    ) { index, item ->
+                        CinematicPosterCard(
+                            title = item.title,
+                            posterUrl = item.posterUrl,
+                            fallbackIcon = if (item.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
+                            typeBadge = item.mediaTypeLabel,
+                            showDebridBadge = uiState.hasRealDebridToken,
+                            progressFraction = item.progressFraction,
+                            modifier = Modifier
+                                .size(width = 118.dp, height = 176.dp)
+                                .then(
+                                    if (index == 0) {
+                                        Modifier
+                                            .focusRequester(firstShelfFocusRequester)
+                                            .focusProperties {
+                                                left = railFocusRequester
+                                                up = heroFocusRequester
+                                            }
+                                    } else {
+                                        Modifier.focusProperties {
+                                            up = heroFocusRequester
+                                        }
+                                    },
+                                )
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused) {
+                                        onSpotlightFocused(item.key)
+                                    }
+                                },
+                            onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
+                        )
+                    }
+                }
+            }
+
+            uiState.tmdbError != null -> {
+                GlassCtaRowCard(
+                    title = "TMDB Feed Unavailable",
+                    description = uiState.tmdbError,
+                    actionLabel = "Retry TMDB",
+                    icon = Icons.Rounded.Refresh,
+                    accentColor = Color.White,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .padding(end = 16.dp)
-                        .size(width = 96.dp, height = 96.dp)
-                        .clip(RoundedCornerShape(12.dp)),
+                        .fillMaxWidth()
+                        .focusRequester(firstShelfFocusRequester)
+                        .focusProperties { left = railFocusRequester },
+                    onClick = onRetryTmdb,
                 )
+            }
+
+            uiState.hasTmdbKey && !uiState.isTmdbLoading -> {
+                GlassCtaRowCard(
+                    title = "No Titles Match Your Filter",
+                    description = "Try clearing the active genre or rating threshold to browse full TMDB catalogs.",
+                    actionLabel = "Reset Filters",
+                    icon = Icons.Rounded.RestartAlt,
+                    accentColor = Color.White,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(firstShelfFocusRequester)
+                        .focusProperties { left = railFocusRequester },
+                    onClick = onResetFilter,
+                )
+            }
+
+            uiState.isTmdbLoading -> {
                 Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    NexTVSurface.copy(alpha = 0.96f),
-                                    NexTVSurface.copy(alpha = 0.78f),
-                                    Color.Transparent,
-                                ),
-                            ),
-                        ),
-                )
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.SpaceBetween,
+                        .fillMaxWidth()
+                        .height(176.dp)
+                        .clip(CinematicGlass.CardShape)
+                        .background(CinematicGlass.GlassSurfaceCard)
+                        .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.CardShape),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        StatusTagPill(text = "LIVE NOW", color = NexTVLiveRed)
-                        Text(
-                            text = hero.channel.name,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NexTVTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
+                    Text(
+                        text = "Loading TMDB Trending & Recommended...",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White.copy(alpha = 0.72f),
+                    )
+                }
+            }
 
-                    Column(
-                        modifier = Modifier.padding(end = 104.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            text = hero.programTitle,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = NexTVTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+            else -> {
+                val onboardingCards = listOf(
+                    OnboardingSourceTile(
+                        title = "TMDB Catalog",
+                        subtitle = "Add your personal API key for 4K hero artwork & metadata",
+                        icon = Icons.Rounded.Movie,
+                        route = NexTVRoute.Settings,
+                    ),
+                    OnboardingSourceTile(
+                        title = "Real-Debrid Cloud",
+                        subtitle = "Connect your private RD token for cached stream resolution",
+                        icon = Icons.Rounded.Key,
+                        route = NexTVRoute.Settings,
+                    ),
+                    OnboardingSourceTile(
+                        title = "Live IPTV & EPG",
+                        subtitle = "Sync Xtream Codes or M3U + XMLTV channels",
+                        icon = Icons.Rounded.LiveTv,
+                        route = NexTVRoute.Settings,
+                    ),
+                    OnboardingSourceTile(
+                        title = "Stremio Add-ons",
+                        subtitle = "Attach BYO manifest URLs or pair instantly via Phone QR",
+                        icon = Icons.Rounded.Extension,
+                        route = NexTVRoute.Settings,
+                    ),
+                    OnboardingSourceTile(
+                        title = "Debrid Search",
+                        subtitle = "Search TMDB titles & inspect cached streams",
+                        icon = Icons.Rounded.Search,
+                        route = NexTVRoute.SearchTorrents,
+                    ),
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(vertical = 4.dp),
+                ) {
+                    itemsIndexed(onboardingCards) { index, card ->
+                        OnboardingGlassTileCard(
+                            tile = card,
+                            modifier = if (index == 0) {
+                                Modifier
+                                    .focusRequester(firstShelfFocusRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = heroFocusRequester
+                                    }
+                            } else {
+                                Modifier.focusProperties {
+                                    up = heroFocusRequester
+                                }
+                            },
+                            onClick = { onNavigateToRoute(card.route) },
                         )
-                        val detail = hero.programDescription ?: hero.timeRangeLabel ?: "Live IPTV stream ready"
-                        Text(
-                            text = detail,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = NexTVTextSecondary,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        LinearElapsedBar(
-                            fraction = hero.progressFraction,
-                            fillColor = NexTVLiveRed,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.PlayArrow,
-                                contentDescription = null,
-                                tint = NexTVLiveRed,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Watch Live",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NexTVTextPrimary,
-                            )
-                        }
                     }
                 }
             }
@@ -394,280 +862,190 @@ private fun LiveHeroCard(
     }
 }
 
+private data class OnboardingSourceTile(
+    val title: String,
+    val subtitle: String,
+    val icon: ImageVector,
+    val route: NexTVRoute,
+)
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun StreamingHeroCard(
-    hero: HomeStreamingHero?,
-    hasTmdbKey: Boolean,
-    isTmdbLoading: Boolean,
+private fun OnboardingGlassTileCard(
+    tile: OnboardingSourceTile,
     modifier: Modifier = Modifier,
-    onPlay: (PlaybackRequest) -> Unit,
-    onOpenDetail: (Long, String) -> Unit,
-    onConfigure: () -> Unit,
+    onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(14.dp)
     Surface(
-        onClick = {
-            when (hero) {
-                is HomeStreamingHero.ContinueWatching -> onPlay(hero.playbackRequest)
-                is HomeStreamingHero.TrendingSpotlight -> onOpenDetail(hero.tmdbId, hero.mediaType)
-                null -> onConfigure()
-            }
-        },
-        modifier = modifier,
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        onClick = onClick,
+        modifier = modifier.size(width = 198.dp, height = 136.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            containerColor = CinematicGlass.GlassSurfaceCard,
+            contentColor = Color.White,
+            focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
+            focusedContentColor = Color.White,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = CinematicGlass.CardShape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
         ),
     ) {
-        when (hero) {
-            null -> HeroEmptyContent(
-                badgeText = "STREAMING NOW",
-                badgeColor = NexTVAmber,
-                title = if (hasTmdbKey && isTmdbLoading) "Fetching Trending Spotlight..." else "Configure TMDB & Real-Debrid",
-                subtitle = "Link your personal TMDB API key and Real-Debrid token in Settings to resume or browse VOD.",
-                ctaLabel = "Open Settings",
-                icon = Icons.Rounded.Movie,
-            )
-
-            is HomeStreamingHero.ContinueWatching -> {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    NexTVAsyncImage(
-                        url = hero.imageUrl,
-                        contentDescription = hero.title,
-                        fallbackIcon = Icons.Rounded.Movie,
-                        fallbackLabel = hero.title,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        NexTVBackground.copy(alpha = 0.94f),
-                                        NexTVBackground.copy(alpha = 0.72f),
-                                        NexTVBackground.copy(alpha = 0.32f),
-                                    ),
-                                ),
-                            ),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            StatusTagPill(text = "STREAMING NOW", color = NexTVAmber)
-                            Text(
-                                text = hero.mediaTypeLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NexTVTextSecondary,
-                            )
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = hero.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = NexTVTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = hero.subtitle,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NexTVTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            LinearElapsedBar(
-                                fraction = hero.progressFraction,
-                                fillColor = NexTVAmber,
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = null,
-                                    tint = NexTVAmber,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Text(
-                                    text = hero.resumeLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = NexTVAmber,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            is HomeStreamingHero.TrendingSpotlight -> {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    NexTVAsyncImage(
-                        url = hero.imageUrl,
-                        contentDescription = hero.title,
-                        fallbackIcon = Icons.Rounded.Movie,
-                        fallbackLabel = hero.title,
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        NexTVBackground.copy(alpha = 0.94f),
-                                        NexTVBackground.copy(alpha = 0.74f),
-                                        NexTVBackground.copy(alpha = 0.30f),
-                                    ),
-                                ),
-                            ),
-                    )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            StatusTagPill(text = "STREAMING NOW", color = NexTVAmber)
-                            Text(
-                                text = listOfNotNull(hero.mediaTypeLabel, hero.yearLabel, hero.ratingLabel).joinToString(" • "),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NexTVTextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = hero.title,
-                                style = MaterialTheme.typography.titleLarge,
-                                color = NexTVTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = hero.overview,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NexTVTextSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Text(
-                            text = "Trending Spotlight",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = NexTVAmber,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun HeroEmptyContent(
-    badgeText: String,
-    badgeColor: Color,
-    title: String,
-    subtitle: String,
-    ctaLabel: String,
-    icon: ImageVector,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(16.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        StatusTagPill(text = badgeText, color = badgeColor)
-
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.titleLarge,
-                color = NexTVTextPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodyMedium,
-                color = NexTVTextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = badgeColor,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = ctaLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = badgeColor,
-            )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.14f))
+                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = tile.icon,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(17.dp),
+                )
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = tile.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = tile.subtitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                    color = Color.White.copy(alpha = 0.70f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun LiveChannelHomeCard(
+private fun ContinueWatchingGlassCard(
+    item: HomeContinueWatchingItem,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.size(width = 228.dp, height = 108.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = CinematicGlass.GlassSurfaceCard,
+            contentColor = Color.White,
+            focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
+            focusedContentColor = Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
+            focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = CinematicGlass.CardShape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
+        ),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            NexTVAsyncImage(
+                url = item.imageUrl,
+                contentDescription = item.title,
+                fallbackIcon = Icons.Rounded.Movie,
+                fallbackLabel = item.title,
+                modifier = Modifier.fillMaxSize(),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Black.copy(alpha = 0.25f),
+                            0.45f to Color.Black.copy(alpha = 0.58f),
+                            1.0f to Color.Black.copy(alpha = 0.92f),
+                        ),
+                    ),
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    CinematicMicroBadge(text = item.mediaTypeLabel)
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = item.subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.74f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    GlassLinearProgressBar(
+                        fraction = item.progressFraction,
+                        fillColor = Color.White,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun LiveChannelGlassCard(
     item: HomeLiveChannelCard,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 206.dp, height = 114.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        modifier = modifier.size(width = 216.dp, height = 112.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            containerColor = CinematicGlass.GlassSurfaceCard,
+            contentColor = Color.White,
+            focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
+            focusedContentColor = Color.White,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
+            focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = CinematicGlass.CardShape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
         ),
     ) {
         Column(
@@ -687,18 +1065,22 @@ private fun LiveChannelHomeCard(
                     fallbackIcon = Icons.Rounded.LiveTv,
                     fallbackLabel = item.channel.name,
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(RoundedCornerShape(6.dp)),
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(7.dp)),
                 )
                 Text(
                     text = item.channel.name,
                     style = MaterialTheme.typography.titleSmall,
-                    color = NexTVTextPrimary,
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                StatusTagPill(text = "LIVE", color = NexTVLiveRed)
+                CinematicMicroBadge(
+                    text = "LIVE",
+                    fillColor = NexTVLiveRed.copy(alpha = 0.25f),
+                    borderColor = NexTVLiveRed.copy(alpha = 0.72f),
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -706,20 +1088,20 @@ private fun LiveChannelHomeCard(
                     text = item.programTitle,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.Medium,
-                    color = NexTVTextPrimary,
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = item.programSubtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = NexTVTextSecondary,
+                    color = Color.White.copy(alpha = 0.68f),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
 
-            LinearElapsedBar(
+            GlassLinearProgressBar(
                 fraction = if (item.hasGuideData) item.progressFraction else 0f,
                 fillColor = NexTVLiveRed,
             )
@@ -729,69 +1111,7 @@ private fun LiveChannelHomeCard(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun OnDemandPosterCard(
-    item: HomeOnDemandItem,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(width = 122.dp, height = 200.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            NexTVAsyncImage(
-                url = item.posterUrl,
-                contentDescription = item.title,
-                fallbackIcon = Icons.Rounded.Movie,
-                fallbackLabel = item.title,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(142.dp)
-                    .clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)),
-            )
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = item.title,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NexTVTextPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                val chipsText = listOfNotNull(item.mediaTypeLabel, item.yearLabel, item.ratingLabel).joinToString(" • ")
-                Text(
-                    text = chipsText,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = NexTVAmber,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun EpgPreviewStrip(
+private fun GlassEpgPreviewPanel(
     preview: HomeEpgPreview,
     railFocusRequester: FocusRequester,
     firstNowCellFocusRequester: FocusRequester,
@@ -799,12 +1119,12 @@ private fun EpgPreviewStrip(
     onOpenSettings: () -> Unit,
 ) {
     if (preview.rows.isEmpty()) {
-        CompactSectionCtaCard(
+        GlassCtaRowCard(
             title = "TV Guide Ready Once Channels Sync",
             description = "Sync an IPTV playlist and XMLTV feed in Settings to view live half-hour time slots here.",
             actionLabel = "Configure EPG",
             icon = Icons.Rounded.CalendarViewWeek,
-            accentColor = NexTVAmber,
+            accentColor = Color.White,
             modifier = Modifier
                 .fillMaxWidth()
                 .focusProperties { left = railFocusRequester },
@@ -816,10 +1136,10 @@ private fun EpgPreviewStrip(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(NexTVSurface)
-            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp))
-            .padding(12.dp),
+            .clip(CinematicGlass.CardShape)
+            .background(CinematicGlass.GlassSurfaceCard)
+            .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.CardShape)
+            .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(
@@ -830,14 +1150,15 @@ private fun EpgPreviewStrip(
             Text(
                 text = "CHANNEL",
                 style = MaterialTheme.typography.labelSmall,
-                color = NexTVTextMuted,
+                color = Color.White.copy(alpha = 0.56f),
                 modifier = Modifier.width(136.dp),
             )
             preview.slotLabels.forEachIndexed { idx, slotLabel ->
                 Text(
                     text = if (idx == 0) "$slotLabel • NOW" else slotLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (idx == 0) NexTVAmber else NexTVTextSecondary,
+                    color = if (idx == 0) Color.White else Color.White.copy(alpha = 0.68f),
+                    fontWeight = if (idx == 0) FontWeight.Bold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
@@ -867,14 +1188,14 @@ private fun EpgPreviewStrip(
                     Text(
                         text = row.channel.name,
                         style = MaterialTheme.typography.titleSmall,
-                        color = NexTVTextPrimary,
+                        color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
                 row.cells.forEach { cell ->
-                    val cellShape = RoundedCornerShape(8.dp)
+                    val cellShape = RoundedCornerShape(9.dp)
                     Surface(
                         onClick = onOpenGuide,
                         modifier = Modifier
@@ -897,27 +1218,27 @@ private fun EpgPreviewStrip(
                         shape = ClickableSurfaceDefaults.shape(shape = cellShape),
                         colors = ClickableSurfaceDefaults.colors(
                             containerColor = if (cell.isLiveSlot && cell.hasGuideData) {
-                                NexTVLiveRed.copy(alpha = 0.14f)
+                                Color.White.copy(alpha = 0.16f)
                             } else {
-                                NexTVBackground
+                                Color.White.copy(alpha = 0.06f)
                             },
-                            contentColor = if (cell.hasGuideData) NexTVTextPrimary else NexTVTextMuted,
-                            focusedContainerColor = NexTVSurfaceElevated,
-                            focusedContentColor = NexTVTextPrimary,
+                            contentColor = if (cell.hasGuideData) Color.White else Color.White.copy(alpha = 0.54f),
+                            focusedContainerColor = Color.White.copy(alpha = 0.28f),
+                            focusedContentColor = Color.White,
                         ),
                         border = ClickableSurfaceDefaults.border(
                             border = Border(
                                 border = BorderStroke(
                                     width = 1.dp,
                                     color = if (cell.isLiveSlot && cell.hasGuideData) {
-                                        NexTVLiveRed.copy(alpha = 0.55f)
+                                        Color.White.copy(alpha = 0.36f)
                                     } else {
-                                        NexTVBorder
+                                        Color.White.copy(alpha = 0.12f)
                                     },
                                 ),
                                 shape = cellShape,
                             ),
-                            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cellShape),
+                            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = cellShape),
                         ),
                     ) {
                         Box(
@@ -942,7 +1263,7 @@ private fun EpgPreviewStrip(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun CompactSectionCtaCard(
+private fun GlassCtaRowCard(
     title: String,
     description: String,
     actionLabel: String,
@@ -951,36 +1272,44 @@ private fun CompactSectionCtaCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 82.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
+        modifier = modifier.heightIn(min = 78.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = CinematicGlass.GlassSurfaceCard,
+            contentColor = Color.White,
+            focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
+            focusedContentColor = Color.White,
+        ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = CinematicGlass.CardShape),
         ),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = accentColor,
-                modifier = Modifier.size(26.dp),
-            )
+            Box(
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(accentColor.copy(alpha = 0.18f))
+                    .border(1.dp, accentColor.copy(alpha = 0.36f), CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = accentColor,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -988,22 +1317,23 @@ private fun CompactSectionCtaCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = NexTVTextPrimary,
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = Color.White.copy(alpha = 0.72f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = actionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = accentColor,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White,
             )
         }
     }
@@ -1011,9 +1341,8 @@ private fun CompactSectionCtaCard(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun SectionHeaderRow(
+private fun CinematicSectionHeader(
     title: String,
-    accentColor: Color,
     trailingLabel: String? = null,
 ) {
     Row(
@@ -1021,56 +1350,27 @@ private fun SectionHeaderRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 4.dp, height = 14.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(accentColor),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = NexTVTextPrimary,
-            )
-        }
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                letterSpacing = 1.4.sp,
+                fontWeight = FontWeight.SemiBold,
+            ),
+            color = Color.White.copy(alpha = 0.74f),
+        )
         if (!trailingLabel.isNullOrBlank()) {
             Text(
                 text = trailingLabel,
                 style = MaterialTheme.typography.labelSmall,
-                color = NexTVTextSecondary,
+                color = Color.White.copy(alpha = 0.58f),
             )
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun StatusTagPill(
-    text: String,
-    color: Color,
-) {
-    Box(
-        modifier = Modifier
-            .clip(RoundedCornerShape(5.dp))
-            .background(color.copy(alpha = 0.2f))
-            .border(1.dp, color.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
-            .padding(horizontal = 7.dp, vertical = 2.dp),
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = color,
-        )
-    }
-}
-
-@Composable
-private fun LinearElapsedBar(
+private fun GlassLinearProgressBar(
     fraction: Float,
     fillColor: Color,
 ) {
@@ -1079,14 +1379,15 @@ private fun LinearElapsedBar(
         modifier = Modifier
             .fillMaxWidth()
             .height(3.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(NexTVBorder),
+            .clip(CircleShape)
+            .background(Color.White.copy(alpha = 0.22f)),
     ) {
         if (clamped > 0f) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth(clamped)
                     .fillMaxHeight()
+                    .clip(CircleShape)
                     .background(fillColor),
             )
         }
