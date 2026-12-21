@@ -112,6 +112,7 @@ fun SettingsScreen(
     val categoryFocusRequesters = remember {
         SettingsCategory.entries.associateWith { FocusRequester() }
     }
+    val paneEntryFocusRequester = remember(selectedCategory) { FocusRequester() }
 
     Column(
         modifier = Modifier
@@ -160,6 +161,7 @@ fun SettingsScreen(
                         category = category,
                         isSelected = category == selectedCategory,
                         railFocusRequester = railFocusRequester,
+                        rightFocusRequester = if (category == selectedCategory) paneEntryFocusRequester else null,
                         focusRequester = categoryFocusRequesters.getValue(category),
                         blockDownEscape = category == SettingsCategory.PLAYBACK,
                         onSelect = { selectedCategory = category },
@@ -186,6 +188,7 @@ fun SettingsScreen(
                         syncedProgramCount = uiState.syncedProgramCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
                         categoryFocusRequester = activeCategoryFocusRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
                         onAddSource = { activeModal = SettingsModal.MANUAL_IPTV },
                         onSyncAll = viewModel::syncIptvNow,
                         onSetAllActive = { viewModel.setActiveIptvProfile(null) },
@@ -206,6 +209,7 @@ fun SettingsScreen(
                         secrets = uiState.secrets,
                         accountState = uiState.realDebridState,
                         categoryFocusRequester = activeCategoryFocusRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
                         onEditToken = { activeModal = SettingsModal.EDIT_DEBRID },
                         onTestConnection = viewModel::testRealDebridConnection,
                         onClearToken = viewModel::clearRealDebridToken,
@@ -220,6 +224,7 @@ fun SettingsScreen(
                         tmdbVerifyState = uiState.tmdbVerifyState,
                         addonRefreshState = uiState.addonRefreshState,
                         categoryFocusRequester = activeCategoryFocusRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
                         onEditTmdb = { activeModal = SettingsModal.EDIT_TMDB },
                         onVerifyTmdb = viewModel::verifyTmdbKey,
                         onClearTmdb = viewModel::clearTmdbApiKey,
@@ -240,6 +245,7 @@ fun SettingsScreen(
                     SettingsCategory.PLAYBACK -> PlaybackSettingsPane(
                         prefs = uiState.playbackPrefs,
                         categoryFocusRequester = activeCategoryFocusRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
                         onFormatSelected = viewModel::setLiveStreamFormat,
                         onAutoReconnectChanged = viewModel::setAutoReconnect,
                         onSubtitleScaleSelected = viewModel::setSubtitleScale,
@@ -416,6 +422,7 @@ private fun CategoryTabButton(
     category: SettingsCategory,
     isSelected: Boolean,
     railFocusRequester: FocusRequester,
+    rightFocusRequester: FocusRequester?,
     focusRequester: FocusRequester,
     blockDownEscape: Boolean,
     onSelect: () -> Unit,
@@ -429,6 +436,9 @@ private fun CategoryTabButton(
             .focusRequester(focusRequester)
             .focusProperties {
                 left = railFocusRequester
+                if (rightFocusRequester != null) {
+                    right = rightFocusRequester
+                }
                 if (blockDownEscape) {
                     down = FocusRequester.Cancel
                 }
@@ -486,6 +496,7 @@ private fun IptvSettingsPane(
     syncedProgramCount: Int,
     lastSyncedEpoch: Long?,
     categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
     onAddSource: () -> Unit,
     onSyncAll: () -> Unit,
     onSetAllActive: () -> Unit,
@@ -563,7 +574,9 @@ private fun IptvSettingsPane(
                     label = "Add Source",
                     accentColor = NexTVAmber,
                     enabled = !isSyncing,
-                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    modifier = Modifier
+                        .focusRequester(entryFocusRequester)
+                        .focusProperties { left = categoryFocusRequester },
                     onClick = onAddSource,
                 )
                 SettingsButton(
@@ -794,6 +807,7 @@ private fun RealDebridSettingsPane(
     secrets: VaultSecrets,
     accountState: RealDebridAccountState,
     categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
     onEditToken: () -> Unit,
     onTestConnection: () -> Unit,
     onClearToken: () -> Unit,
@@ -887,7 +901,9 @@ private fun RealDebridSettingsPane(
                     label = "Edit Token",
                     accentColor = NexTVAmber,
                     enabled = !isTesting,
-                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    modifier = Modifier
+                        .focusRequester(entryFocusRequester)
+                        .focusProperties { left = categoryFocusRequester },
                     onClick = onEditToken,
                 )
                 SettingsButton(
@@ -918,6 +934,7 @@ private fun MetadataAddonsPane(
     tmdbVerifyState: TmdbVerifyState,
     addonRefreshState: AddonRefreshState,
     categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
     onEditTmdb: () -> Unit,
     onVerifyTmdb: () -> Unit,
     onClearTmdb: () -> Unit,
@@ -978,7 +995,9 @@ private fun MetadataAddonsPane(
                     label = "Edit TMDB Key",
                     accentColor = NexTVAmber,
                     enabled = !isVerifyingTmdb,
-                    modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                    modifier = Modifier
+                        .focusRequester(entryFocusRequester)
+                        .focusProperties { left = categoryFocusRequester },
                     onClick = onEditTmdb,
                 )
                 SettingsButton(
@@ -1258,6 +1277,7 @@ private fun MetadataAddonsPane(
 private fun PlaybackSettingsPane(
     prefs: PlaybackPrefs,
     categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
     onFormatSelected: (LiveStreamFormat) -> Unit,
     onAutoReconnectChanged: (Boolean) -> Unit,
     onSubtitleScaleSelected: (SubtitleScale) -> Unit,
@@ -1281,7 +1301,9 @@ private fun PlaybackSettingsPane(
                     ChoiceChip(
                         label = "MPEG-TS",
                         selected = prefs.liveStreamFormat == LiveStreamFormat.TS,
-                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        modifier = Modifier
+                            .focusRequester(entryFocusRequester)
+                            .focusProperties { left = categoryFocusRequester },
                         onClick = { onFormatSelected(LiveStreamFormat.TS) },
                     )
                     ChoiceChip(

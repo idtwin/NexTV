@@ -67,8 +67,16 @@ fun NexTVShell(
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
     }
-    val contentFocusRequester = remember { FocusRequester() }
+    val contentFocusRequesters = remember {
+        NexTVNavItems.associate { item -> item.route to FocusRequester() }
+    }
+    val detailContentFocusRequester = remember { FocusRequester() }
     val activeRailFocusRequester = railFocusRequesters.getValue(activeRoute)
+    val activeContentFocusRequester = if (isDetailRoute) {
+        detailContentFocusRequester
+    } else {
+        contentFocusRequesters.getValue(activeRoute)
+    }
 
     var isContentFocused by remember { mutableStateOf(false) }
     var isRailFocused by remember { mutableStateOf(false) }
@@ -111,7 +119,7 @@ fun NexTVShell(
     LaunchedEffect(Unit) {
         withFrameNanos { }
         withFrameNanos { }
-        val focused = runCatching { contentFocusRequester.requestFocus() }.getOrElse { false }
+        val focused = runCatching { activeContentFocusRequester.requestFocus() }.getOrElse { false }
         if (!focused) {
             runCatching { railFocusRequesters.getValue(NexTVRoute.Home).requestFocus() }
         }
@@ -120,10 +128,15 @@ fun NexTVShell(
     LaunchedEffect(focusContentTrigger) {
         if (focusContentTrigger > 0) {
             try {
-                withFrameNanos { }
-                runCatching { contentFocusRequester.requestFocus() }
-                if (isRestoringFromPlayback) {
+                for (attempt in 0 until 4) {
                     withFrameNanos { }
+                    val target = if (isDetailRoute) {
+                        detailContentFocusRequester
+                    } else {
+                        contentFocusRequesters.getValue(activeRoute)
+                    }
+                    val focused = runCatching { target.requestFocus() }.getOrElse { false }
+                    if (focused && !isRestoringFromPlayback) break
                 }
             } finally {
                 isRestoringFromPlayback = false
@@ -153,7 +166,8 @@ fun NexTVShell(
         ) {
             NexTVNavHost(
                 navController = navController,
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequesters = contentFocusRequesters,
+                detailContentFocusRequester = detailContentFocusRequester,
                 activeRailFocusRequester = activeRailFocusRequester,
                 onNavigateToRoute = { target ->
                     navigateToRoute(target)

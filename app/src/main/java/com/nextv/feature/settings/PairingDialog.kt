@@ -75,9 +75,9 @@ fun PairingDialog(
     val received = pairingState as? PairingServerState.Received
     val isReceived = received != null
 
-    val glassCardFill = Color(0xFA0D131D)
+    val glassCardFill = Color(0xFF0D131D)
     val glassBorder = Color.White.copy(alpha = 0.20f)
-    val glassWellFill = Color(0xCC070B11)
+    val glassWellFill = Color(0xFF070B11)
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -211,7 +211,7 @@ fun PairingDialog(
                             val eventLabel = waiting.lastEvent?.takeIf { it.isNotBlank() } ?: "Update received"
                             "$eventLabel (${waiting.changeCount} synced)"
                         }
-                        else -> "Waiting for phone..."
+                        else -> "Waiting for computer or phone..."
                     }
 
                     Row(

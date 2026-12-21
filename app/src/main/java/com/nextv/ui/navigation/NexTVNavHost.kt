@@ -20,7 +20,8 @@ import com.nextv.player.PlaybackRequest
 @Composable
 fun NexTVNavHost(
     navController: NavHostController,
-    contentFocusRequester: FocusRequester,
+    contentFocusRequesters: Map<NexTVRoute, FocusRequester>,
+    detailContentFocusRequester: FocusRequester,
     activeRailFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
@@ -35,7 +36,7 @@ fun NexTVNavHost(
     ) {
         composable<NexTVRoute.Home> {
             HomeScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.Home),
                 railFocusRequester = activeRailFocusRequester,
                 onNavigateToRoute = onNavigateToRoute,
                 onOpenVodDetail = onOpenVodDetail,
@@ -44,7 +45,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.LiveTv> {
             LiveTvScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.LiveTv),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onLaunchPlayback = onLaunchPlayback,
@@ -52,7 +53,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.Epg> {
             EpgScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.Epg),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onLaunchPlayback = onLaunchPlayback,
@@ -60,7 +61,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.VodMovies> {
             MoviesScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.VodMovies),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
@@ -68,7 +69,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.VodSeries> {
             SeriesScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.VodSeries),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
@@ -76,7 +77,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.VodDetail> {
             VodDetailScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = detailContentFocusRequester,
                 railFocusRequester = activeRailFocusRequester,
                 onNavigateBack = onNavigateBack,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
@@ -85,7 +86,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.SearchTorrents> {
             SearchTorrentsScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.SearchTorrents),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
@@ -94,7 +95,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.Favorites> {
             FavoritesScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.Favorites),
                 railFocusRequester = activeRailFocusRequester,
                 onOpenLiveTv = { onNavigateToRoute(NexTVRoute.LiveTv) },
                 onOpenMovies = { onNavigateToRoute(NexTVRoute.VodMovies) },
@@ -104,7 +105,7 @@ fun NexTVNavHost(
         }
         composable<NexTVRoute.Settings> {
             SettingsScreen(
-                contentFocusRequester = contentFocusRequester,
+                contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.Settings),
                 railFocusRequester = activeRailFocusRequester,
             )
         }

@@ -7,9 +7,12 @@ import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
+import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -24,11 +27,14 @@ import javax.inject.Inject
 
 /**
  * Provides live top-bar status backed by encrypted [VaultRepository], Room [ChannelDao],
- * [IptvSyncManager], [RealDebridAccountManager], and [ConnectivityMonitor].
+ * [IptvSourceDao], [CategoryDao], [IptvSyncManager], [RealDebridAccountManager], and
+ * [ConnectivityMonitor].
  */
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
+    iptvSourceDao: IptvSourceDao,
+    categoryDao: CategoryDao,
     vaultRepository: VaultRepository,
     iptvSyncManager: IptvSyncManager,
     private val realDebridAccountManager: RealDebridAccountManager,
@@ -50,8 +56,22 @@ class ShellViewModel @Inject constructor(
         }
     }
 
+    private val activeChannelCountFlow = combine(
+        iptvSourceDao.getAll(),
+        categoryDao.getAll(),
+        channelDao.getAll(),
+        vaultRepository.secrets.map { it.activeIptvProfileId }.distinctUntilChanged(),
+    ) { sources, categories, channels, activeProfileId ->
+        ActiveIptvFilter.filter(
+            sources = sources,
+            categories = categories,
+            channels = channels,
+            activeProfileId = activeProfileId,
+        ).channels.size
+    }
+
     val systemStatus: StateFlow<SystemStatus> = combine(
-        channelDao.countAll(),
+        activeChannelCountFlow,
         vaultRepository.secrets,
         iptvSyncManager.syncState,
         realDebridAccountManager.accountState,
