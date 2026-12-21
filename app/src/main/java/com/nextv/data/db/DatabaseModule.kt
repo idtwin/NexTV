@@ -30,6 +30,7 @@ object DatabaseModule {
                 NexTVDatabase.MIGRATION_1_2,
                 NexTVDatabase.MIGRATION_2_3,
                 NexTVDatabase.MIGRATION_3_4,
+                NexTVDatabase.MIGRATION_4_5,
             )
             .build()
 

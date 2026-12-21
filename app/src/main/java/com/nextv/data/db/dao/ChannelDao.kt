@@ -22,17 +22,30 @@ interface ChannelDao {
     @Query("SELECT * FROM channels WHERE isHidden = 0 ORDER BY sortOrder ASC, name ASC")
     fun getAll(): Flow<List<ChannelEntity>>
 
+    @Query("SELECT * FROM channels ORDER BY sortOrder ASC, name ASC")
+    fun getAllIncludingHidden(): Flow<List<ChannelEntity>>
+
+    @Query("SELECT * FROM channels WHERE sourceId = :sourceId ORDER BY sortOrder ASC, name ASC")
+    fun getBySource(sourceId: Long): Flow<List<ChannelEntity>>
+
+    @Query("SELECT * FROM channels WHERE sourceId = :sourceId ORDER BY sortOrder ASC, name ASC")
+    suspend fun getBySourceOnce(sourceId: Long): List<ChannelEntity>
+
+    @Query("SELECT * FROM channels WHERE id = :channelId LIMIT 1")
+    suspend fun getById(channelId: Long): ChannelEntity?
+
     @Query(
         "SELECT * FROM channels WHERE categoryId = :categoryId AND isHidden = 0 " +
             "ORDER BY sortOrder ASC, name ASC",
     )
     fun getByCategory(categoryId: Long): Flow<List<ChannelEntity>>
 
-    @Query("SELECT * FROM channels WHERE epgChannelId = :epgChannelId ORDER BY sortOrder ASC, name ASC")
+    @Query("SELECT * FROM channels WHERE epgChannelId = :epgChannelId OR customEpgChannelId = :epgChannelId ORDER BY sortOrder ASC, name ASC")
     suspend fun getByEpgChannelId(epgChannelId: String): List<ChannelEntity>
 
     @Query(
-        "SELECT * FROM channels WHERE isHidden = 0 AND name LIKE '%' || :query || '%' " +
+        "SELECT * FROM channels WHERE isHidden = 0 AND " +
+            "(name LIKE '%' || :query || '%' OR customName LIKE '%' || :query || '%') " +
             "ORDER BY sortOrder ASC, name ASC",
     )
     fun searchByName(query: String): Flow<List<ChannelEntity>>
@@ -43,8 +56,29 @@ interface ChannelDao {
     @Query("SELECT COUNT(*) FROM channels WHERE isHidden = 0")
     fun countAll(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM channels WHERE sourceId = :sourceId")
+    suspend fun countAllBySource(sourceId: Long): Int
+
     @Query("UPDATE channels SET isFavorite = :isFavorite WHERE id = :channelId")
     suspend fun setFavorite(channelId: Long, isFavorite: Boolean)
+
+    @Query("UPDATE channels SET isHidden = :isHidden WHERE id = :channelId")
+    suspend fun setHidden(channelId: Long, isHidden: Boolean)
+
+    @Query("UPDATE channels SET isHidden = :isHidden WHERE id IN (:channelIds)")
+    suspend fun setHiddenByIds(channelIds: List<Long>, isHidden: Boolean)
+
+    @Query(
+        "UPDATE channels SET customName = :customName, customNumber = :customNumber, " +
+            "customEpgChannelId = :customEpgChannelId, isHidden = :isHidden WHERE id = :channelId",
+    )
+    suspend fun updateEdits(
+        channelId: Long,
+        customName: String?,
+        customNumber: Int?,
+        customEpgChannelId: String?,
+        isHidden: Boolean,
+    )
 
     @Query("SELECT externalId FROM channels WHERE sourceId = :sourceId AND isFavorite = 1")
     suspend fun getFavoriteExternalIds(sourceId: Long): List<String>

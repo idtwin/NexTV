@@ -1,11 +1,24 @@
 package com.nextv.core.pairing
 
 import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.IptvProfileSecret
+import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.addons.AddonRepository
+import com.nextv.data.addons.StremioAccountImporter
 import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.dao.CategoryDao
+import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.debrid.RealDebridAccountManager
+import com.nextv.data.debrid.RealDebridAccountState
+import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.IptvSyncState
+import com.nextv.data.metadata.TmdbApiClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -13,24 +26,31 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketException
 import java.net.URLDecoder
 import java.security.MessageDigest
+import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -44,6 +64,7 @@ data class PairingSession(
     val port: Int,
     val pin: String,
     val url: String,
+    val baseUrl: String = "http://$host:$port",
 )
 
 sealed interface PairingServerState {
@@ -61,8 +82,13 @@ sealed interface PairingServerState {
 }
 
 /**
- * Temporary LAN HTTP/1.1 companion server opened while the "Pair via Phone" modal is visible.
- * Supports full-settings POST /save as well as live authenticated /api/addons endpoints.
+ * Temporary LAN HTTP/1.1 companion server opened while the "Setup via Computer or Phone"
+ * modal is visible. Supports:
+ * - Easy computer PIN login at `GET /` -> `POST /api/auth/login` (HttpOnly session cookie + bearer token)
+ * - Direct phone QR login at `GET /?token=<PIN>`
+ * - 5 companion dashboard tabs (Accounts & Keys, Stremio & Add-ons + ephemeral account import,
+ *   Live TV Profiles, EPG & Channel Editor, Playback Settings)
+ * - Legacy `POST /save` form compatibility
  */
 @Singleton
 class LocalPairingServer internal constructor(
@@ -71,18 +97,39 @@ class LocalPairingServer internal constructor(
     private val ioDispatcher: CoroutineDispatcher,
     private val addonDao: AddonDao? = null,
     private val addonRepository: AddonRepository? = null,
+    private val iptvSourceDao: IptvSourceDao? = null,
+    private val categoryDao: CategoryDao? = null,
+    private val channelDao: ChannelDao? = null,
+    private val iptvSyncManager: IptvSyncManager? = null,
+    private val realDebridAccountManager: RealDebridAccountManager? = null,
+    private val tmdbApiClient: TmdbApiClient? = null,
+    private val stremioAccountImporter: StremioAccountImporter? = null,
 ) {
     @Inject
     constructor(
         vaultRepository: VaultRepository,
         addonDao: AddonDao,
         addonRepository: AddonRepository,
+        iptvSourceDao: IptvSourceDao,
+        categoryDao: CategoryDao,
+        channelDao: ChannelDao,
+        iptvSyncManager: IptvSyncManager,
+        realDebridAccountManager: RealDebridAccountManager,
+        tmdbApiClient: TmdbApiClient,
+        stremioAccountImporter: StremioAccountImporter,
     ) : this(
         vaultRepository = vaultRepository,
         lanAddressResolver = LanAddressResolver,
         ioDispatcher = Dispatchers.IO,
         addonDao = addonDao,
         addonRepository = addonRepository,
+        iptvSourceDao = iptvSourceDao,
+        categoryDao = categoryDao,
+        channelDao = channelDao,
+        iptvSyncManager = iptvSyncManager,
+        realDebridAccountManager = realDebridAccountManager,
+        tmdbApiClient = tmdbApiClient,
+        stremioAccountImporter = stremioAccountImporter,
     )
 
     private val _state = MutableStateFlow<PairingServerState>(PairingServerState.Idle)
@@ -94,7 +141,12 @@ class LocalPairingServer internal constructor(
     @Volatile
     private var acceptJob: Job? = null
 
+    @Volatile
+    private var activeSessionToken: String = ""
+
     private val stateLock = Any()
+    private val secureRandom = SecureRandom()
+    private val lenientJson = Json { ignoreUnknownKeys = true }
 
     fun start(
         scope: CoroutineScope,
@@ -111,19 +163,23 @@ class LocalPairingServer internal constructor(
         val displayHost = bindHost ?: lanAddressResolver.resolveLanIpv4()
         val pin = PairingPinGenerator.generatePin()
         val port = serverSocket.localPort
+        val baseUrl = "http://$displayHost:$port"
         val tabQuery = if (focusSection == PairingFocusSection.ADDONS) "&tab=addons" else ""
         val session = PairingSession(
             host = displayHost,
             port = port,
             pin = pin,
-            url = "http://$displayHost:$port/?token=$pin$tabQuery",
+            url = "$baseUrl/?token=$pin$tabQuery",
+            baseUrl = baseUrl,
         )
+        val newSessionToken = generateSessionToken()
 
         synchronized(stateLock) {
             activeSocket = serverSocket
+            activeSessionToken = newSessionToken
             _state.value = PairingServerState.WaitingForPhone(session)
             acceptJob = scope.launch(ioDispatcher) {
-                acceptLoop(serverSocket, session)
+                acceptLoop(serverSocket, session, newSessionToken)
             }
         }
         return session
@@ -135,6 +191,7 @@ class LocalPairingServer internal constructor(
             acceptJob = null
             runCatching { activeSocket?.close() }
             activeSocket = null
+            activeSessionToken = ""
             _state.value = PairingServerState.Idle
         }
     }
@@ -142,6 +199,7 @@ class LocalPairingServer internal constructor(
     private suspend fun acceptLoop(
         serverSocket: ServerSocket,
         session: PairingSession,
+        sessionToken: String,
     ) {
         while (serverSocket.isClosed.not() && kotlin.coroutines.coroutineContext.isActive) {
             val client = try {
@@ -152,7 +210,7 @@ class LocalPairingServer internal constructor(
                 break
             }
 
-            val completed = handleClient(client, session)
+            val completed = handleClient(client, session, sessionToken)
             if (completed) {
                 synchronized(stateLock) {
                     runCatching { serverSocket.close() }
@@ -168,6 +226,7 @@ class LocalPairingServer internal constructor(
     private suspend fun handleClient(
         socket: Socket,
         session: PairingSession,
+        sessionToken: String,
     ): Boolean = withContext(ioDispatcher) {
         try {
             socket.use { client ->
@@ -195,22 +254,45 @@ class LocalPairingServer internal constructor(
                     if (headerLine.isEmpty()) break
                     val colon = headerLine.indexOf(':')
                     if (colon > 0) {
-                        val name = headerLine.substring(0, colon).trim().lowercase()
-                        val value = headerLine.substring(colon + 1).trim()
-                        headers[name] = value
+                        headers[headerLine.substring(0, colon).trim().lowercase()] =
+                            headerLine.substring(colon + 1).trim()
                     }
                 }
 
                 val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
                 val bodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
-                val formParams = if (method == "POST") {
-                    parseUrlEncoded(bodyBytes.toString(Charsets.UTF_8))
+                val bodyText = bodyBytes.toString(Charsets.UTF_8)
+                val contentType = headers["content-type"].orEmpty().lowercase()
+
+                val jsonBody = if (method == "POST" && contentType.contains("application/json")) {
+                    runCatching { lenientJson.parseToJsonElement(bodyText) as? JsonObject }.getOrNull()
+                } else {
+                    null
+                }
+                val formParams = if (method == "POST" && jsonBody == null) {
+                    parseUrlEncoded(bodyText)
                 } else {
                     emptyMap()
                 }
-                val candidateToken = formParams["token"]
-                    ?: queryParams["token"]
-                    ?: headers["x-pairing-token"].orEmpty()
+                val req = RequestPayload(queryParams, formParams, jsonBody)
+
+                val cookieToken = parseCookies(headers["cookie"].orEmpty())[SESSION_COOKIE_NAME].orEmpty()
+                val bearerToken = headers["authorization"]
+                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+                    ?.substring(7)
+                    ?.trim()
+                    .orEmpty()
+                val explicitQueryOrFormToken = req.string("token").orEmpty()
+                val headerToken = headers["x-pairing-token"].orEmpty()
+
+                val authorized = isAuthorized(
+                    expectedPin = session.pin,
+                    expectedSessionToken = sessionToken,
+                    cookieToken = cookieToken,
+                    bearerToken = bearerToken,
+                    headerToken = headerToken,
+                    providedToken = explicitQueryOrFormToken,
+                )
 
                 when {
                     method == "GET" && path == "/favicon.ico" -> {
@@ -219,33 +301,92 @@ class LocalPairingServer internal constructor(
                     }
 
                     method == "GET" && path == "/" -> {
-                        if (!isPinValid(session.pin, candidateToken)) {
-                            writeResponse(
+                        val hasQueryToken = queryParams.containsKey("token")
+                        when {
+                            hasQueryToken && !isPinValid(session.pin, queryParams["token"].orEmpty()) -> {
+                                writeResponse(
+                                    output = output,
+                                    statusCode = 401,
+                                    statusText = "Unauthorized",
+                                    contentType = "text/html",
+                                    body = PairingHtmlPage.renderUnauthorized(),
+                                )
+                            }
+
+                            hasQueryToken -> {
+                                val currentSecrets = vaultRepository.currentSecrets()
+                                writeResponse(
+                                    output = output,
+                                    statusCode = 200,
+                                    statusText = "OK",
+                                    contentType = "text/html",
+                                    body = PairingHtmlPage.renderForm(
+                                        pin = session.pin,
+                                        currentSecrets = currentSecrets,
+                                        initialTab = queryParams["tab"],
+                                    ),
+                                    extraHeaders = listOf(buildSessionCookieHeader(sessionToken)),
+                                )
+                            }
+
+                            cookieToken.isNotEmpty() && isConstantTimeEqual(sessionToken, cookieToken) -> {
+                                val currentSecrets = vaultRepository.currentSecrets()
+                                writeResponse(
+                                    output = output,
+                                    statusCode = 200,
+                                    statusText = "OK",
+                                    contentType = "text/html",
+                                    body = PairingHtmlPage.renderForm(
+                                        pin = session.pin,
+                                        currentSecrets = currentSecrets,
+                                        initialTab = queryParams["tab"],
+                                    ),
+                                )
+                            }
+
+                            else -> {
+                                // Computer browser visiting http://<lan-ip>:<port> without ?token= gets PIN login screen.
+                                writeResponse(
+                                    output = output,
+                                    statusCode = 200,
+                                    statusText = "OK",
+                                    contentType = "text/html",
+                                    body = PairingHtmlPage.renderPinLogin(),
+                                )
+                            }
+                        }
+                        false
+                    }
+
+                    method == "POST" && path == "/api/auth/login" -> {
+                        val candidatePin = req.string("pin") ?: req.string("token").orEmpty()
+                        if (!isPinValid(session.pin, candidatePin)) {
+                            writeJson(
                                 output = output,
                                 statusCode = 401,
                                 statusText = "Unauthorized",
-                                contentType = "text/html",
-                                body = PairingHtmlPage.renderUnauthorized(),
+                                payload = buildJsonObject {
+                                    put("ok", false)
+                                    put("error", "Invalid or expired pairing PIN.")
+                                },
                             )
-                            return@withContext false
+                        } else {
+                            writeJson(
+                                output = output,
+                                statusCode = 200,
+                                statusText = "OK",
+                                payload = buildJsonObject {
+                                    put("ok", true)
+                                    put("sessionToken", sessionToken)
+                                },
+                                extraHeaders = listOf(buildSessionCookieHeader(sessionToken)),
+                            )
                         }
-                        val currentSecrets = vaultRepository.currentSecrets()
-                        writeResponse(
-                            output = output,
-                            statusCode = 200,
-                            statusText = "OK",
-                            contentType = "text/html",
-                            body = PairingHtmlPage.renderForm(
-                                pin = session.pin,
-                                currentSecrets = currentSecrets,
-                                initialTab = queryParams["tab"],
-                            ),
-                        )
                         false
                     }
 
                     method == "POST" && path == "/save" -> {
-                        if (!isPinValid(session.pin, candidateToken)) {
+                        if (!authorized) {
                             writeResponse(
                                 output = output,
                                 statusCode = 401,
@@ -257,15 +398,15 @@ class LocalPairingServer internal constructor(
                         }
 
                         val submission = PairingSubmission(
-                            iptvMode = parseRequestedMode(formParams["iptvMode"]),
-                            serverUrl = formParams["serverUrl"].orEmpty(),
-                            username = formParams["username"].orEmpty(),
-                            password = formParams["password"].orEmpty(),
-                            m3uUrl = formParams["m3uUrl"].orEmpty(),
-                            xmltvUrl = formParams["xmltvUrl"].orEmpty(),
-                            realDebridToken = formParams["realDebridToken"].orEmpty(),
-                            tmdbApiKey = formParams["tmdbApiKey"].orEmpty(),
-                            addonManifestUrlsRaw = formParams["addonManifestUrls"].orEmpty(),
+                            iptvMode = parseRequestedMode(req.string("iptvMode")),
+                            serverUrl = req.string("serverUrl").orEmpty(),
+                            username = req.string("username").orEmpty(),
+                            password = req.string("password").orEmpty(),
+                            m3uUrl = req.string("m3uUrl").orEmpty(),
+                            xmltvUrl = req.string("xmltvUrl").orEmpty(),
+                            realDebridToken = req.string("realDebridToken").orEmpty(),
+                            tmdbApiKey = req.string("tmdbApiKey").orEmpty(),
+                            addonManifestUrlsRaw = req.string("addonManifestUrls").orEmpty(),
                         )
                         vaultRepository.applyPairingUpdate(submission)
                         if (submission.addonManifestUrlsRaw.isNotBlank()) {
@@ -291,8 +432,8 @@ class LocalPairingServer internal constructor(
                     path.startsWith("/api/") -> handleApiRoute(
                         method = method,
                         path = path,
-                        candidateToken = candidateToken,
-                        formParams = formParams,
+                        authorized = authorized,
+                        req = req,
                         session = session,
                         output = output,
                     )
@@ -303,7 +444,7 @@ class LocalPairingServer internal constructor(
                     }
                 }
             }
-        } catch (ce: kotlinx.coroutines.CancellationException) {
+        } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             false
@@ -313,12 +454,12 @@ class LocalPairingServer internal constructor(
     private suspend fun handleApiRoute(
         method: String,
         path: String,
-        candidateToken: String,
-        formParams: Map<String, String>,
+        authorized: Boolean,
+        req: RequestPayload,
         session: PairingSession,
-        output: java.io.OutputStream,
+        output: OutputStream,
     ): Boolean {
-        if (!isPinValid(session.pin, candidateToken)) {
+        if (!authorized) {
             writeJson(
                 output = output,
                 statusCode = 401,
@@ -332,22 +473,114 @@ class LocalPairingServer internal constructor(
         }
 
         return when {
-            method == "GET" && path == "/api/addons" -> {
-                val addonsJson = buildAddonsJsonArray()
+            // ---- TAB 1: ACCOUNTS & KEYS ----
+            method == "GET" && path == "/api/accounts" -> {
+                val secrets = vaultRepository.currentSecrets()
                 writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
                         put("ok", true)
-                        put("addons", addonsJson)
+                        put("rdConfigured", secrets.hasRealDebridToken)
+                        put("rdMasked", SecretMasker.maskSecret(secrets.realDebridToken))
+                        put("tmdbConfigured", secrets.hasTmdbApiKey)
+                        put("tmdbMasked", SecretMasker.maskSecret(secrets.tmdbApiKey))
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/accounts/real-debrid" -> {
+                if (req.boolean("clear") == true) {
+                    vaultRepository.clearRealDebridToken()
+                    realDebridAccountManager?.markNotConfigured()
+                    recordWaitingMutation(session, "Cleared Real-Debrid token")
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("message", "Real-Debrid token cleared.") })
+                    return false
+                }
+                val token = req.string("token").orEmpty().trim()
+                val runTest = req.boolean("test") == true
+                if (token.isNotEmpty()) {
+                    vaultRepository.updateRealDebridToken(token)
+                    recordWaitingMutation(session, "Saved Real-Debrid token")
+                }
+                if (runTest && realDebridAccountManager != null) {
+                    realDebridAccountManager.refreshStatus()
+                    val st = realDebridAccountManager.accountState.value
+                    val payload = when (st) {
+                        is RealDebridAccountState.Premium -> buildJsonObject {
+                            put("ok", true)
+                            put("message", "Connected: Premium (${st.username}).")
+                        }
+                        is RealDebridAccountState.Free -> buildJsonObject {
+                            put("ok", true)
+                            put("message", "Connected: Free tier (${st.username}).")
+                        }
+                        is RealDebridAccountState.Error -> buildJsonObject {
+                            put("ok", false)
+                            put("error", st.message)
+                        }
+                        else -> buildJsonObject {
+                            put("ok", true)
+                            put("message", "Token saved.")
+                        }
+                    }
+                    writeJson(output, 200, "OK", payload)
+                } else {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("message", "Real-Debrid token saved.") })
+                }
+                false
+            }
+
+            method == "POST" && path == "/api/accounts/tmdb" -> {
+                if (req.boolean("clear") == true) {
+                    vaultRepository.clearTmdbApiKey()
+                    recordWaitingMutation(session, "Cleared TMDB key")
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("message", "TMDB API key cleared.") })
+                    return false
+                }
+                val apiKey = req.string("apiKey").orEmpty().trim()
+                val verify = req.boolean("verify") == true
+                if (apiKey.isNotEmpty()) {
+                    vaultRepository.updateTmdbApiKey(apiKey)
+                    recordWaitingMutation(session, "Saved TMDB key")
+                }
+                val tmdbClient = tmdbApiClient
+                if (verify && tmdbClient != null) {
+                    val activeKey = vaultRepository.currentSecrets().tmdbApiKey.trim()
+                    if (activeKey.isEmpty()) {
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "No TMDB key configured.") })
+                        return false
+                    }
+                    val verifyResult = runCatching { tmdbClient.verifyKey(activeKey) }
+                    if (verifyResult.isSuccess) {
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("message", "TMDB API key verified.") })
+                    } else {
+                        writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "TMDB verification failed.") })
+                    }
+                } else {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("message", "TMDB API key saved.") })
+                }
+                false
+            }
+
+            // ---- TAB 2: STREMIO & ADD-ONS ----
+            method == "GET" && path == "/api/addons" -> {
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("addons", buildAddonsJsonArray())
                     },
                 )
                 false
             }
 
             method == "POST" && path == "/api/addons/test" -> {
-                val rawUrl = formParams["url"].orEmpty()
+                val rawUrl = req.string("url").orEmpty()
                 val normalized = SecretMasker.normalizeAddonUrl(rawUrl)
                 val preview = addonRepository?.previewManifest(rawUrl)
                 val payload = when {
@@ -386,33 +619,26 @@ class LocalPairingServer internal constructor(
             }
 
             method == "POST" && path == "/api/addons/add" -> {
-                val rawBlock = formParams["urls"] ?: formParams["url"].orEmpty()
+                val rawBlock = req.string("urls") ?: req.string("url").orEmpty()
                 val parsedUrls = SecretMasker.parseAddonUrls(rawBlock)
                 if (parsedUrls.isEmpty()) {
                     writeJson(
-                        output = output,
-                        statusCode = 200,
-                        statusText = "OK",
-                        payload = buildJsonObject {
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
                             put("ok", false)
                             put("error", "No valid http://, https://, or stremio:// add-on URLs found.")
                         },
                     )
                     return false
                 }
-                parsedUrls.forEach { url ->
-                    vaultRepository.addAddonManifestUrl(url)
-                }
-                val summary = runCatching {
-                    addonRepository?.refreshManifestsForUrls(parsedUrls)
-                }.getOrNull()
-                val updatedCount = summary?.updatedCount ?: 0
-                val failedCount = summary?.failedCount ?: 0
+                parsedUrls.forEach { url -> vaultRepository.addAddonManifestUrl(url) }
+                val summary = runCatching { addonRepository?.refreshManifestsForUrls(parsedUrls) }.getOrNull()
                 recordWaitingMutation(
-                    session = session,
-                    event = if (parsedUrls.size == 1) "Synced 1 add-on" else "Synced ${parsedUrls.size} add-ons",
+                    session,
+                    if (parsedUrls.size == 1) "Synced 1 add-on" else "Synced ${parsedUrls.size} add-ons",
                 )
-                val addonsJson = buildAddonsJsonArray()
                 val resultsJson = buildJsonArray {
                     summary?.items?.forEach { item ->
                         add(
@@ -426,87 +652,106 @@ class LocalPairingServer internal constructor(
                     }
                 }
                 writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
                         put("ok", true)
                         put("addedCount", parsedUrls.size)
-                        put("updatedCount", updatedCount)
-                        put("failedCount", failedCount)
+                        put("updatedCount", summary?.updatedCount ?: 0)
+                        put("failedCount", summary?.failedCount ?: 0)
                         put("results", resultsJson)
-                        put("addons", addonsJson)
+                        put("addons", buildAddonsJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/addons/import-stremio" -> {
+                val importer = stremioAccountImporter
+                if (importer == null) {
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", "Stremio account import is unavailable.")
+                        },
+                    )
+                    return false
+                }
+                val email = req.string("email").orEmpty()
+                val password = req.string("password").orEmpty()
+                val authKey = req.string("authKey").orEmpty()
+                val importOutcome = runCatching {
+                    importer.fetchAddonUrls(email = email, password = password, authKey = authKey)
+                }
+                val urls = importOutcome.getOrElse { err ->
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", err.message ?: "Stremio import failed.")
+                        },
+                    )
+                    return false
+                }
+                urls.forEach { url -> vaultRepository.addAddonManifestUrl(url) }
+                val summary = runCatching { addonRepository?.refreshManifestsForUrls(urls) }.getOrNull()
+                recordWaitingMutation(session, "Imported ${urls.size} Stremio add-on(s)")
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("importedCount", urls.size)
+                        put("updatedCount", summary?.updatedCount ?: 0)
+                        put("addons", buildAddonsJsonArray())
                     },
                 )
                 false
             }
 
             method == "POST" && path == "/api/addons/toggle" -> {
-                val id = formParams["id"].orEmpty().trim()
-                val enabled = formParams["enabled"]?.equals("true", ignoreCase = true) ?: true
+                val id = req.string("id").orEmpty().trim()
+                val enabled = req.boolean("enabled") ?: true
                 if (id.isNotEmpty()) {
                     vaultRepository.setAddonEnabled(id, enabled)
-                    recordWaitingMutation(
-                        session = session,
-                        event = if (enabled) "Enabled add-on" else "Disabled add-on",
-                    )
+                    recordWaitingMutation(session, if (enabled) "Enabled add-on" else "Disabled add-on")
                 }
-                val addonsJson = buildAddonsJsonArray()
-                writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
-                        put("ok", id.isNotEmpty())
-                        put("addons", addonsJson)
-                    },
-                )
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", id.isNotEmpty()); put("addons", buildAddonsJsonArray()) })
                 false
             }
 
             method == "POST" && path == "/api/addons/reorder" -> {
-                val id = formParams["id"].orEmpty().trim()
-                val dir = formParams["direction"].orEmpty().trim().lowercase()
+                val id = req.string("id").orEmpty().trim()
+                val dir = req.string("direction").orEmpty().trim().lowercase()
                 val delta = if (dir == "up") -1 else 1
                 if (id.isNotEmpty()) {
                     vaultRepository.moveAddon(id, delta)
                     recordWaitingMutation(session, "Updated add-on priority")
                 }
-                val addonsJson = buildAddonsJsonArray()
-                writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
-                        put("ok", id.isNotEmpty())
-                        put("addons", addonsJson)
-                    },
-                )
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", id.isNotEmpty()); put("addons", buildAddonsJsonArray()) })
                 false
             }
 
             method == "POST" && path == "/api/addons/remove" -> {
-                val id = formParams["id"].orEmpty().trim()
+                val id = req.string("id").orEmpty().trim()
                 val manifestUrl = resolveManifestUrlById(id)
                 if (id.isNotEmpty() && manifestUrl != null) {
                     vaultRepository.removeAddon(id, manifestUrl)
                     recordWaitingMutation(session, "Removed add-on")
                 }
-                val addonsJson = buildAddonsJsonArray()
-                writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
-                        put("ok", manifestUrl != null)
-                        put("addons", addonsJson)
-                    },
-                )
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", manifestUrl != null); put("addons", buildAddonsJsonArray()) })
                 false
             }
 
             method == "POST" && path == "/api/addons/refresh" -> {
-                val id = formParams["id"].orEmpty().trim()
+                val id = req.string("id").orEmpty().trim()
                 var ok = true
                 var updated = 0
                 var failed = 0
@@ -525,22 +770,405 @@ class LocalPairingServer internal constructor(
                     errMsg = summary?.items?.firstOrNull { !it.succeeded }?.errorMessage
                     recordWaitingMutation(session, "Refreshed $updated add-on(s)")
                 }
-                val addonsJson = buildAddonsJsonArray()
                 writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
                         put("ok", ok)
                         put("updatedCount", updated)
                         put("failedCount", failed)
                         put("error", errMsg.orEmpty())
-                        put("addons", addonsJson)
+                        put("addons", buildAddonsJsonArray())
                     },
                 )
                 false
             }
 
+            // ---- TAB 3: LIVE TV PROFILES ----
+            method == "GET" && path == "/api/iptv/profiles" -> {
+                val secrets = vaultRepository.currentSecrets()
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
+                        put("profiles", buildProfilesJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/profiles/save" -> {
+                val existingId = req.string("id").orEmpty().trim()
+                val existingProfile = vaultRepository.currentSecrets().effectiveIptvProfiles()
+                    .firstOrNull { it.id == existingId }
+                val mode = parseRequestedMode(req.string("mode")) ?: existingProfile?.mode ?: IptvMode.XTREAM
+                val rawExtra = req.string("extraXmltvUrls")
+                val parsedExtra = when {
+                    rawExtra != null -> rawExtra.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
+                    else -> req.stringList("extraXmltvUrls").ifEmpty { existingProfile?.extraXmltvUrls.orEmpty() }
+                }
+                val offsetMinutes = req.int("epgTimeOffsetMinutes") ?: existingProfile?.epgTimeOffsetMinutes ?: 0
+                val rawServer = req.string("serverUrl").orEmpty().trim()
+                val resolvedServer = if (rawServer.isNotEmpty() && existingProfile != null &&
+                    rawServer == SecretMasker.maskUrlForDisplay(existingProfile.serverUrl)
+                ) {
+                    existingProfile.serverUrl
+                } else {
+                    rawServer
+                }
+                val xmltvInput = req.string("xmltvUrl").orEmpty().trim()
+                val resolvedXmltv = if (xmltvInput.isEmpty() && existingProfile != null) {
+                    existingProfile.xmltvUrl
+                } else {
+                    xmltvInput
+                }
+                val candidate = IptvProfileSecret(
+                    id = existingId.ifEmpty { IptvProfileSecret.newId() },
+                    name = req.string("name").orEmpty().trim(),
+                    mode = mode,
+                    serverUrl = resolvedServer,
+                    username = req.string("username").orEmpty().trim(),
+                    password = req.string("password").orEmpty(),
+                    m3uUrl = req.string("m3uUrl").orEmpty().trim(),
+                    xmltvUrl = resolvedXmltv,
+                    extraXmltvUrls = parsedExtra,
+                    epgTimeOffsetMinutes = offsetMinutes,
+                    enabled = req.boolean("enabled") ?: existingProfile?.enabled ?: true,
+                )
+                val saved = vaultRepository.upsertIptvProfile(candidate, preserveBlankSecrets = true)
+                if (!saved.isConfigured) {
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", false)
+                            put("error", if (mode == IptvMode.XTREAM) "Server URL and Username are required." else "M3U URL is required.")
+                        },
+                    )
+                    return false
+                }
+                recordWaitingMutation(session, "Saved IPTV profile '${saved.name}'")
+                val secrets = vaultRepository.currentSecrets()
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("profileId", saved.id)
+                        put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
+                        put("profiles", buildProfilesJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/profiles/toggle" -> {
+                val id = req.string("id").orEmpty().trim()
+                val enabled = req.boolean("enabled") ?: true
+                if (id.isNotEmpty()) {
+                    vaultRepository.setIptvProfileEnabled(id, enabled)
+                    recordWaitingMutation(session, if (enabled) "Enabled IPTV profile" else "Disabled IPTV profile")
+                }
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", id.isNotEmpty()); put("profiles", buildProfilesJsonArray()) })
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/profiles/active" -> {
+                val rawId = req.string("id")?.trim().orEmpty()
+                val targetId = rawId.takeIf { it.isNotEmpty() }
+                vaultRepository.setActiveIptvProfile(targetId)
+                recordWaitingMutation(session, if (targetId == null) "Switched to All Profiles" else "Switched active profile")
+                val secrets = vaultRepository.currentSecrets()
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
+                        put("profiles", buildProfilesJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/profiles/delete" -> {
+                val id = req.string("id").orEmpty().trim()
+                if (id.isNotEmpty()) {
+                    vaultRepository.deleteIptvProfile(id)
+                    recordWaitingMutation(session, "Deleted IPTV profile")
+                }
+                val secrets = vaultRepository.currentSecrets()
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", id.isNotEmpty())
+                        put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
+                        put("profiles", buildProfilesJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/profiles/sync" -> {
+                val syncMgr = iptvSyncManager
+                if (syncMgr == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Sync manager unavailable.") })
+                    return false
+                }
+                val id = req.string("id")?.trim().orEmpty()
+                if (id.isNotEmpty()) {
+                    syncMgr.syncProfile(id)
+                } else {
+                    syncMgr.syncAllEnabledProfiles()
+                }
+                recordWaitingMutation(session, if (id.isNotEmpty()) "Synced IPTV profile" else "Synced all enabled profiles")
+                val st = syncMgr.syncState.value
+                val payload = when (st) {
+                    is IptvSyncState.Success -> buildJsonObject {
+                        put("ok", true)
+                        put("message", "Synced ${st.channelCount} channels, ${st.programCount} EPG programs." + (st.warning?.let { " ($it)" } ?: ""))
+                        put("profiles", buildProfilesJsonArray())
+                    }
+                    is IptvSyncState.Error -> buildJsonObject {
+                        put("ok", false)
+                        put("error", st.message)
+                        put("profiles", buildProfilesJsonArray())
+                    }
+                    else -> buildJsonObject {
+                        put("ok", true)
+                        put("message", "Sync finished.")
+                        put("profiles", buildProfilesJsonArray())
+                    }
+                }
+                writeJson(output, 200, "OK", payload)
+                false
+            }
+
+            // ---- TAB 4: EPG & CHANNEL EDITOR ----
+            method == "GET" && path == "/api/iptv/editor/categories" -> {
+                val profileId = req.string("profileId").orEmpty().trim()
+                val source = resolveSourceByProfileId(profileId)
+                if (source == null || categoryDao == null || channelDao == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("categories", JsonArray(emptyList())) })
+                    return false
+                }
+                val categories = categoryDao.getBySourceOnce(source.id)
+                val channels = channelDao.getBySourceOnce(source.id)
+                val counts = channels.mapNotNull { it.categoryId }.groupingBy { it }.eachCount()
+                val catsJson = buildJsonArray {
+                    categories.forEach { cat ->
+                        add(
+                            buildJsonObject {
+                                put("id", cat.id)
+                                put("name", cat.name)
+                                put("isHidden", cat.isHidden)
+                                put("sortOrder", cat.sortOrder)
+                                put("channelCount", counts[cat.id] ?: 0)
+                            },
+                        )
+                    }
+                }
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("categories", catsJson) })
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/editor/categories/visibility" -> {
+                val isHidden = req.boolean("isHidden") ?: false
+                val applyAll = req.boolean("applyAll") == true
+                if (categoryDao != null) {
+                    if (applyAll) {
+                        val source = resolveSourceByProfileId(req.string("profileId").orEmpty().trim())
+                        if (source != null) {
+                            categoryDao.setAllHiddenForSource(source.id, isHidden)
+                            recordWaitingMutation(session, if (isHidden) "Hid all categories" else "Shown all categories")
+                        }
+                    } else {
+                        val ids = req.longList("categoryIds")
+                        if (ids.isNotEmpty()) {
+                            categoryDao.setHiddenByIds(ids, isHidden)
+                            recordWaitingMutation(session, "Updated category visibility")
+                        }
+                    }
+                }
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", true) })
+                false
+            }
+
+            method == "GET" && path == "/api/iptv/editor/channels" -> {
+                val profileId = req.string("profileId").orEmpty().trim()
+                val categoryId = req.string("categoryId")?.trim()?.toLongOrNull()
+                val query = req.string("q").orEmpty().trim().lowercase()
+                val page = (req.int("page") ?: 0).coerceAtLeast(0)
+                val pageSize = (req.int("pageSize") ?: 50).coerceIn(1, 200)
+                val source = resolveSourceByProfileId(profileId)
+                if (source == null || channelDao == null) {
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", true)
+                            put("total", 0)
+                            put("channels", JsonArray(emptyList()))
+                        },
+                    )
+                    return false
+                }
+                val filtered = channelDao.getBySourceOnce(source.id).filter { ch ->
+                    val matchesCat = categoryId == null || ch.categoryId == categoryId
+                    val matchesQuery = query.isEmpty() ||
+                        ch.name.contains(query, ignoreCase = true) ||
+                        ch.customName.orEmpty().contains(query, ignoreCase = true) ||
+                        ch.epgChannelId.orEmpty().contains(query, ignoreCase = true) ||
+                        ch.customEpgChannelId.orEmpty().contains(query, ignoreCase = true)
+                    matchesCat && matchesQuery
+                }
+                val paged = filtered.drop(page * pageSize).take(pageSize)
+                val channelsJson = buildJsonArray {
+                    paged.forEach { ch ->
+                        add(
+                            buildJsonObject {
+                                put("id", ch.id)
+                                put("name", ch.name)
+                                put("customName", ch.customName.orEmpty())
+                                put("channelNumber", ch.channelNumber?.let(::JsonPrimitive) ?: JsonNull)
+                                put("customNumber", ch.customNumber?.let(::JsonPrimitive) ?: JsonNull)
+                                put("epgChannelId", ch.epgChannelId.orEmpty())
+                                put("customEpgChannelId", ch.customEpgChannelId.orEmpty())
+                                put("isHidden", ch.isHidden)
+                                put("isFavorite", ch.isFavorite)
+                                put("categoryId", ch.categoryId?.let(::JsonPrimitive) ?: JsonNull)
+                            },
+                        )
+                    }
+                }
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("total", filtered.size)
+                        put("channels", channelsJson)
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/editor/channel" -> {
+                val channelId = req.long("channelId")
+                val existing = if (channelId != null) channelDao?.getById(channelId) else null
+                if (channelId == null || channelDao == null || existing == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Channel not found.") })
+                    return false
+                }
+                val customName = req.string("customName")?.trim()?.takeIf { it.isNotEmpty() }
+                val customNumber = req.int("customNumber")
+                val customEpgId = req.string("customEpgChannelId")?.trim()?.takeIf { it.isNotEmpty() }
+                val isHidden = req.boolean("isHidden") ?: existing.isHidden
+                channelDao.updateEdits(
+                    channelId = channelId,
+                    customName = customName,
+                    customNumber = customNumber,
+                    customEpgChannelId = customEpgId,
+                    isHidden = isHidden,
+                )
+                recordWaitingMutation(session, "Updated channel metadata")
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", true) })
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/editor/channels/bulk" -> {
+                val ids = req.longList("channelIds")
+                val isHidden = req.boolean("isHidden") ?: false
+                if (channelDao != null && ids.isNotEmpty()) {
+                    channelDao.setHiddenByIds(ids, isHidden)
+                    recordWaitingMutation(session, "Updated ${ids.size} channel(s)")
+                }
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", true) })
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/editor/epg-offset" -> {
+                val profileId = req.string("profileId").orEmpty().trim()
+                val offsetMinutes = (req.int("offsetMinutes") ?: 0).coerceIn(
+                    IptvProfileSecret.MIN_EPG_OFFSET_MINUTES,
+                    IptvProfileSecret.MAX_EPG_OFFSET_MINUTES,
+                )
+                if (profileId.isEmpty()) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Profile ID is required.") })
+                    return false
+                }
+                vaultRepository.updateIptvProfileEpgOffset(profileId, offsetMinutes)
+                recordWaitingMutation(session, "Updated EPG time-shift offset")
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("offsetMinutes", offsetMinutes) })
+                false
+            }
+
+            // ---- TAB 5: PLAYBACK SETTINGS ----
+            method == "GET" && path == "/api/playback" -> {
+                val prefs = vaultRepository.playbackPrefs.first()
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("liveStreamFormat", prefs.liveStreamFormat.name)
+                        put("autoReconnectLive", prefs.autoReconnectLive)
+                        put("subtitleScale", prefs.subtitleScale.name)
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/playback" -> {
+                var latest = vaultRepository.playbackPrefs.first()
+                vaultRepository.updatePlaybackPrefs { current ->
+                    val nextFormat = when (req.string("liveStreamFormat")?.uppercase()) {
+                        "TS" -> LiveStreamFormat.TS
+                        "HLS" -> LiveStreamFormat.HLS
+                        else -> current.liveStreamFormat
+                    }
+                    val nextReconnect = req.boolean("autoReconnectLive") ?: current.autoReconnectLive
+                    val nextScale = when (req.string("subtitleScale")?.uppercase()) {
+                        "SMALL" -> SubtitleScale.SMALL
+                        "MEDIUM" -> SubtitleScale.MEDIUM
+                        "LARGE" -> SubtitleScale.LARGE
+                        else -> current.subtitleScale
+                    }
+                    latest = current.copy(
+                        liveStreamFormat = nextFormat,
+                        autoReconnectLive = nextReconnect,
+                        subtitleScale = nextScale,
+                    )
+                    latest
+                }
+                recordWaitingMutation(session, "Updated playback settings")
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("liveStreamFormat", latest.liveStreamFormat.name)
+                        put("autoReconnectLive", latest.autoReconnectLive)
+                        put("subtitleScale", latest.subtitleScale.name)
+                    },
+                )
+                false
+            }
+
+            // ---- FINISH ----
             method == "POST" && path == "/api/finish" -> {
                 val current = synchronized(stateLock) { _state.value }
                 val changes = (current as? PairingServerState.WaitingForPhone)?.changeCount ?: 0
@@ -549,10 +1177,10 @@ class LocalPairingServer internal constructor(
                     _state.value = PairingServerState.Received(session = session, summary = summary)
                 }
                 writeJson(
-                    output = output,
-                    statusCode = 200,
-                    statusText = "OK",
-                    payload = buildJsonObject {
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
                         put("ok", true)
                         put("summary", summary)
                     },
@@ -562,15 +1190,60 @@ class LocalPairingServer internal constructor(
 
             else -> {
                 writeJson(
-                    output = output,
-                    statusCode = 404,
-                    statusText = "Not Found",
-                    payload = buildJsonObject {
+                    output,
+                    404,
+                    "Not Found",
+                    buildJsonObject {
                         put("ok", false)
                         put("error", "Unknown API route.")
                     },
                 )
                 false
+            }
+        }
+    }
+
+    private suspend fun resolveSourceByProfileId(profileId: String) =
+        if (profileId.isEmpty()) {
+            null
+        } else {
+            iptvSourceDao?.getByProfileId(profileId)
+                ?: iptvSourceDao?.getAllOnce()?.firstOrNull { it.profileId == profileId }
+        }
+
+    private suspend fun buildProfilesJsonArray(): JsonArray {
+        val secrets = vaultRepository.currentSecrets()
+        val profiles = secrets.effectiveIptvProfiles()
+        val sourcesByPid = iptvSourceDao?.getAllOnce()?.associateBy { it.profileId }.orEmpty()
+        return buildJsonArray {
+            profiles.forEach { profile ->
+                val source = sourcesByPid[profile.id]
+                val channelCount = if (source != null) {
+                    channelDao?.countAllBySource(source.id) ?: 0
+                } else {
+                    0
+                }
+                val displayHost = when (profile.mode) {
+                    IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
+                    IptvMode.M3U -> SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                    IptvMode.NONE -> "Not configured"
+                }
+                add(
+                    buildJsonObject {
+                        put("id", profile.id)
+                        put("name", profile.name)
+                        put("mode", profile.mode.name)
+                        put("displayHost", displayHost)
+                        put("username", if (profile.mode == IptvMode.XTREAM) profile.username else "")
+                        put("hasPassword", profile.password.isNotBlank())
+                        put("hasXmltv", profile.xmltvUrl.isNotBlank())
+                        put("extraXmltvCount", profile.extraXmltvUrls.size)
+                        put("epgTimeOffsetMinutes", profile.epgTimeOffsetMinutes)
+                        put("enabled", profile.enabled)
+                        put("channelCount", channelCount)
+                        put("status", source?.status ?: "READY_TO_SYNC")
+                    },
+                )
             }
         }
     }
@@ -605,6 +1278,7 @@ class LocalPairingServer internal constructor(
             return buildJsonArray {
                 entities.forEach { entity ->
                     val resources = parseResourcesList(entity.resourcesJson)
+                    val catalogCount = addonRepository?.parseCatalogs(entity.catalogsJson)?.size ?: 0
                     val verified = entity.version.isNotBlank() &&
                         !entity.version.equals("pending", ignoreCase = true)
                     add(
@@ -615,6 +1289,7 @@ class LocalPairingServer internal constructor(
                             put("description", entity.description.orEmpty())
                             put("host", SecretMasker.maskUrlForDisplay(entity.manifestUrl))
                             put("resources", JsonArray(resources.map { JsonPrimitive(it) }))
+                            put("catalogCount", catalogCount)
                             put("enabled", entity.isEnabled)
                             put("priority", entity.priority)
                             put("status", if (verified) "verified" else "pending")
@@ -634,6 +1309,7 @@ class LocalPairingServer internal constructor(
                         put("description", "")
                         put("host", SecretMasker.maskUrlForDisplay(url))
                         put("resources", JsonArray(emptyList()))
+                        put("catalogCount", 0)
                         put("enabled", true)
                         put("priority", index)
                         put("status", "pending")
@@ -647,14 +1323,60 @@ class LocalPairingServer internal constructor(
         addonRepository?.let { return it.parseResources(resourcesJson) }
         val raw = resourcesJson?.trim().orEmpty()
         if (raw.isEmpty()) return emptyList()
-        return runCatching { Json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+        return runCatching { lenientJson.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun generateSessionToken(): String {
+        val bytes = ByteArray(24)
+        secureRandom.nextBytes(bytes)
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun buildSessionCookieHeader(sessionToken: String): String =
+        "Set-Cookie: $SESSION_COOKIE_NAME=$sessionToken; Path=/; HttpOnly; SameSite=Strict"
+
+    private fun isAuthorized(
+        expectedPin: String,
+        expectedSessionToken: String,
+        cookieToken: String,
+        bearerToken: String,
+        headerToken: String,
+        providedToken: String,
+    ): Boolean =
+        (cookieToken.isNotEmpty() && isConstantTimeEqual(expectedSessionToken, cookieToken)) ||
+            (bearerToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, bearerToken) || isPinValid(expectedPin, bearerToken))) ||
+            (headerToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, headerToken) || isPinValid(expectedPin, headerToken))) ||
+            (providedToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, providedToken) || isPinValid(expectedPin, providedToken)))
+
+    private fun isPinValid(expectedPin: String, providedPin: String): Boolean =
+        isConstantTimeEqual(expectedPin, providedPin.trim().uppercase())
+
+    private fun isConstantTimeEqual(expected: String, actual: String): Boolean {
+        if (expected.isEmpty() || actual.isEmpty()) return false
+        return MessageDigest.isEqual(
+            expected.toByteArray(Charsets.UTF_8),
+            actual.toByteArray(Charsets.UTF_8),
+        )
+    }
+
+    private fun parseCookies(cookieHeader: String): Map<String, String> {
+        if (cookieHeader.isBlank()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        cookieHeader.split(';').forEach { part ->
+            val eqIdx = part.indexOf('=')
+            if (eqIdx > 0) {
+                result[part.substring(0, eqIdx).trim()] = part.substring(eqIdx + 1).trim()
+            }
+        }
+        return result
     }
 
     private fun writeJson(
-        output: java.io.OutputStream,
+        output: OutputStream,
         statusCode: Int,
         statusText: String,
         payload: JsonObject,
+        extraHeaders: List<String> = emptyList(),
     ) {
         writeResponse(
             output = output,
@@ -662,6 +1384,7 @@ class LocalPairingServer internal constructor(
             statusText = statusText,
             contentType = "application/json",
             body = payload.toString(),
+            extraHeaders = extraHeaders,
         )
     }
 
@@ -671,12 +1394,6 @@ class LocalPairingServer internal constructor(
             "M3U" -> IptvMode.M3U
             else -> null
         }
-
-    private fun isPinValid(expectedPin: String, providedPin: String): Boolean {
-        val expectedBytes = expectedPin.toByteArray(Charsets.UTF_8)
-        val providedBytes = providedPin.trim().uppercase().toByteArray(Charsets.UTF_8)
-        return MessageDigest.isEqual(expectedBytes, providedBytes)
-    }
 
     private fun parseUrlEncoded(raw: String): Map<String, String> {
         if (raw.isBlank()) return emptyMap()
@@ -722,11 +1439,12 @@ class LocalPairingServer internal constructor(
     }
 
     private fun writeResponse(
-        output: java.io.OutputStream,
+        output: OutputStream,
         statusCode: Int,
         statusText: String,
         contentType: String,
         body: String,
+        extraHeaders: List<String> = emptyList(),
     ) {
         val bodyBytes = body.toByteArray(Charsets.UTF_8)
         val headers = buildString {
@@ -734,6 +1452,7 @@ class LocalPairingServer internal constructor(
             append("Content-Type: ").append(contentType).append("; charset=utf-8\r\n")
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             append("Cache-Control: no-store\r\n")
+            extraHeaders.forEach { h -> append(h).append("\r\n") }
             append("Connection: close\r\n")
             append("\r\n")
         }
@@ -742,9 +1461,67 @@ class LocalPairingServer internal constructor(
         output.flush()
     }
 
+    private class RequestPayload(
+        private val queryParams: Map<String, String>,
+        private val formParams: Map<String, String>,
+        private val jsonBody: JsonObject?,
+    ) {
+        fun string(key: String): String? {
+            jsonBody?.get(key)?.let { el ->
+                if (el is JsonNull) return null
+                if (el is JsonPrimitive) return el.content
+            }
+            return formParams[key] ?: queryParams[key]
+        }
+
+        fun boolean(key: String): Boolean? {
+            jsonBody?.get(key)?.let { el ->
+                if (el is JsonPrimitive) {
+                    return el.booleanOrNull ?: el.content.equals("true", ignoreCase = true)
+                }
+            }
+            return (formParams[key] ?: queryParams[key])?.equals("true", ignoreCase = true)
+        }
+
+        fun int(key: String): Int? {
+            jsonBody?.get(key)?.let { el ->
+                if (el is JsonNull) return null
+                if (el is JsonPrimitive) return el.intOrNull ?: el.content.trim().toIntOrNull()
+            }
+            return (formParams[key] ?: queryParams[key])?.trim()?.toIntOrNull()
+        }
+
+        fun long(key: String): Long? {
+            jsonBody?.get(key)?.let { el ->
+                if (el is JsonNull) return null
+                if (el is JsonPrimitive) return el.longOrNull ?: el.content.trim().toLongOrNull()
+            }
+            return (formParams[key] ?: queryParams[key])?.trim()?.toLongOrNull()
+        }
+
+        fun longList(key: String): List<Long> {
+            val jsonArr = jsonBody?.get(key) as? JsonArray
+            if (jsonArr != null) {
+                return jsonArr.mapNotNull { (it as? JsonPrimitive)?.let { p -> p.longOrNull ?: p.content.toLongOrNull() } }
+            }
+            return (formParams[key] ?: queryParams[key]).orEmpty()
+                .split(',')
+                .mapNotNull { it.trim().toLongOrNull() }
+        }
+
+        fun stringList(key: String): List<String> {
+            val jsonArr = jsonBody?.get(key) as? JsonArray
+            if (jsonArr != null) {
+                return jsonArr.mapNotNull { (it as? JsonPrimitive)?.content?.trim()?.takeIf(String::isNotEmpty) }
+            }
+            return emptyList()
+        }
+    }
+
     private companion object {
+        const val SESSION_COOKIE_NAME = "nextv_session"
         const val SOCKET_TIMEOUT_MS = 10_000
-        const val MAX_BODY_BYTES = 128 * 1024
+        const val MAX_BODY_BYTES = 512 * 1024
         const val MAX_HEADER_LINE_BYTES = 8 * 1024
     }
 }

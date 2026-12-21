@@ -2,9 +2,13 @@ package com.nextv.feature.epg
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.VaultRepository
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +16,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
@@ -49,11 +56,17 @@ class EpgViewModel internal constructor(
     epgProgramDao: EpgProgramDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
+    categoryDao: CategoryDao? = null,
+    iptvSourceDao: IptvSourceDao? = null,
+    vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
 
     @Inject
     constructor(
         channelDao: ChannelDao,
+        categoryDao: CategoryDao,
+        iptvSourceDao: IptvSourceDao,
+        vaultRepository: VaultRepository,
         epgProgramDao: EpgProgramDao,
         epgQueryHelper: EpgQueryHelper,
     ) : this(
@@ -61,15 +74,33 @@ class EpgViewModel internal constructor(
         epgProgramDao = epgProgramDao,
         epgQueryHelper = epgQueryHelper,
         nowProvider = System::currentTimeMillis,
+        categoryDao = categoryDao,
+        iptvSourceDao = iptvSourceDao,
+        vaultRepository = vaultRepository,
     )
 
     private val focusState = MutableStateFlow(EpgFocusState())
+
+    private val scopeFilterFlow = combine(
+        iptvSourceDao?.getAll() ?: flowOf(emptyList()),
+        categoryDao?.getAll() ?: flowOf(emptyList()),
+        vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
+    ) { sources, categories, activeProfileId ->
+        Triple(sources, categories, activeProfileId)
+    }
 
     val uiState: StateFlow<EpgUiState> = combine(
         channelDao.getAll(),
         epgProgramDao.observeCount(),
         focusState,
-    ) { channels, _, currentFocus ->
+        scopeFilterFlow,
+    ) { rawChannels, _, currentFocus, (sources, categories, activeProfileId) ->
+        val channels = ActiveIptvFilter.filter(
+            sources = sources,
+            categories = categories,
+            channels = rawChannels,
+            activeProfileId = activeProfileId,
+        ).channels
         val nowMs = nowProvider()
         val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
         val anchorEpochMs = currentFocus.anchorEpochMs ?: nowMs
@@ -83,7 +114,7 @@ class EpgViewModel internal constructor(
             )
         }
 
-        val epgIds = channels.mapNotNull { it.epgChannelId?.trim()?.takeIf(String::isNotEmpty) }
+        val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }
         val programsByEpgId = if (epgIds.isEmpty()) {
             emptyMap()
         } else {
@@ -96,7 +127,7 @@ class EpgViewModel internal constructor(
 
         val rows = withContext(Dispatchers.Default) {
             channels.map { channel ->
-                val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+                val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
                 EpgChannelRow(
                     channel = channel,
                     cells = EpgGridBuilder.buildRowCells(
@@ -154,7 +185,7 @@ class EpgViewModel internal constructor(
     ) {
         focusState.value = focusState.value.copy(
             futureNotice = EpgFutureNotice(
-                channelName = channel.name,
+                channelName = channel.effectiveName,
                 programTitle = cell.title,
                 timeRange = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
             ),

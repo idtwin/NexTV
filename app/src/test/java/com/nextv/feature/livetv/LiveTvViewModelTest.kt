@@ -4,6 +4,10 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.nextv.core.crypto.PairingSubmission
+import com.nextv.core.crypto.PlaybackPrefs
+import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.crypto.VaultSecrets
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
@@ -13,6 +17,8 @@ import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.feature.epg.EpgGridBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -169,5 +175,128 @@ class LiveTvViewModelTest {
         }
         assertEquals("Mock News HD", favState.channels.single().channel.name)
         assertEquals(1, favState.categories.first { it.id == LiveTvUiState.FAVORITES_CATEGORY_ID }.channelCount)
+    }
+
+    @Test
+    fun activeProfileHiddenCategoriesAndCustomChannelOverridesAreApplied() = runBlocking {
+        val nowMs = 1_700_000_000_000L
+        val srcA = database.iptvSourceDao().insert(
+            IptvSourceEntity(
+                profileId = "prof-a",
+                name = "Profile A",
+                type = "XTREAM",
+                serverUrl = "https://a.example.invalid",
+                isEnabled = true,
+                createdAtEpoch = 100L,
+            ),
+        )
+        val srcB = database.iptvSourceDao().insert(
+            IptvSourceEntity(
+                profileId = "prof-b",
+                name = "Profile B",
+                type = "M3U",
+                serverUrl = "vault://m3u",
+                isEnabled = true,
+                createdAtEpoch = 200L,
+            ),
+        )
+        val catVisible = database.categoryDao().insert(
+            CategoryEntity(sourceId = srcA, externalId = "vis", name = "Visible Cat", type = "LIVE", isHidden = false),
+        )
+        val catHidden = database.categoryDao().insert(
+            CategoryEntity(sourceId = srcA, externalId = "hid", name = "Hidden Cat", type = "LIVE", isHidden = true),
+        )
+        val catB = database.categoryDao().insert(
+            CategoryEntity(sourceId = srcB, externalId = "bcat", name = "Profile B Cat", type = "LIVE", isHidden = false),
+        )
+
+        database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(
+                    sourceId = srcA,
+                    categoryId = catVisible,
+                    externalId = "a1",
+                    epgChannelId = "old.epg",
+                    name = "Raw A1",
+                    customName = "Renamed A1",
+                    customNumber = 55,
+                    customEpgChannelId = "mapped.epg",
+                    streamUrl = "https://a.example.invalid/1.ts",
+                ),
+                ChannelEntity(
+                    sourceId = srcA,
+                    categoryId = catHidden,
+                    externalId = "a2",
+                    name = "In Hidden Cat",
+                    streamUrl = "https://a.example.invalid/2.ts",
+                ),
+                ChannelEntity(
+                    sourceId = srcB,
+                    categoryId = catB,
+                    externalId = "b1",
+                    name = "Profile B Channel",
+                    streamUrl = "https://b.example.invalid/1.m3u8",
+                ),
+            ),
+        )
+        database.epgProgramDao().insertAll(
+            listOf(
+                EpgProgramEntity(
+                    epgChannelId = "mapped.epg",
+                    title = "Mapped Guide Show",
+                    startEpoch = nowMs - 60_000L,
+                    endEpoch = nowMs + 600_000L,
+                ),
+            ),
+        )
+
+        val fakeVault = FakeLiveTvVault(VaultSecrets(activeIptvProfileId = "prof-a"))
+        val viewModel = LiveTvViewModel(
+            channelDao = database.channelDao(),
+            categoryDao = database.categoryDao(),
+            epgProgramDao = database.epgProgramDao(),
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { nowMs },
+            iptvSourceDao = database.iptvSourceDao(),
+            vaultRepository = fakeVault,
+        )
+
+        val scoped = withTimeout(5_000L) {
+            viewModel.uiState.first { it.channels.size == 1 && it.categories.size == 3 }
+        }
+        assertEquals(1, scoped.totalChannelCount)
+        assertEquals("Renamed A1", scoped.channels.single().playbackRequest.channelName)
+        assertEquals(55, scoped.channels.single().displayNumber)
+        assertEquals("Mapped Guide Show", scoped.channels.single().currentProgramTitle)
+        assertEquals(listOf("All Channels", "Favorites", "Visible Cat"), scoped.categories.map { it.name })
+
+        // Switch to All Enabled Profiles (null)
+        fakeVault.setActiveIptvProfile(null)
+        val merged = withTimeout(5_000L) {
+            viewModel.uiState.first { it.totalChannelCount == 2 }
+        }
+        assertEquals(listOf("All Channels", "Favorites", "Profile B Cat", "Visible Cat"), merged.categories.map { it.name })
+    }
+
+    private class FakeLiveTvVault(initial: VaultSecrets) : VaultRepository {
+        private val _secrets = MutableStateFlow(initial)
+        override val secrets: Flow<VaultSecrets> = _secrets
+        override val playbackPrefs: Flow<PlaybackPrefs> = MutableStateFlow(PlaybackPrefs())
+        override suspend fun currentSecrets(): VaultSecrets = _secrets.value
+        override suspend fun setActiveIptvProfile(profileId: String?) {
+            _secrets.value = _secrets.value.copy(activeIptvProfileId = profileId)
+        }
+        override suspend fun applyPairingUpdate(submission: PairingSubmission) = Unit
+        override suspend fun updateXtreamSource(serverUrl: String, username: String, password: String) = Unit
+        override suspend fun updateM3uSource(m3uUrl: String, xmltvUrl: String) = Unit
+        override suspend fun clearIptvConfig() = Unit
+        override suspend fun updateRealDebridToken(token: String) = Unit
+        override suspend fun clearRealDebridToken() = Unit
+        override suspend fun updateTmdbApiKey(apiKey: String) = Unit
+        override suspend fun clearTmdbApiKey() = Unit
+        override suspend fun addAddonManifestUrl(rawUrl: String) = Unit
+        override suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = Unit
+        override suspend fun removeAddon(addonId: String, manifestUrl: String) = Unit
+        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) = Unit
     }
 }

@@ -38,6 +38,7 @@ class XmltvStreamingParser internal constructor(
         nowEpochMillis: Long = System.currentTimeMillis(),
         pastWindowMillis: Long = DEFAULT_PAST_WINDOW_MILLIS,
         futureWindowMillis: Long = DEFAULT_FUTURE_WINDOW_MILLIS,
+        timeOffsetMillis: Long = 0L,
         batchSize: Int = DEFAULT_BATCH_SIZE,
         onBatch: suspend (List<ParsedXmltvProgram>) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
@@ -77,8 +78,10 @@ class XmltvStreamingParser internal constructor(
                             if (tagName == TAG_PROGRAMME) {
                                 inProgramme = true
                                 currentChannelId = parser.getAttributeValue(null, ATTR_CHANNEL)?.trim().orEmpty()
-                                val start = parseXmltvTimestamp(parser.getAttributeValue(null, ATTR_START))
-                                val stop = parseXmltvTimestamp(parser.getAttributeValue(null, ATTR_STOP))
+                                val rawStart = parseXmltvTimestamp(parser.getAttributeValue(null, ATTR_START))
+                                val rawStop = parseXmltvTimestamp(parser.getAttributeValue(null, ATTR_STOP))
+                                val start = rawStart?.plus(timeOffsetMillis)
+                                val stop = rawStop?.plus(timeOffsetMillis)
                                 acceptProgramme = currentChannelId.isNotEmpty() &&
                                     start != null &&
                                     stop != null &&

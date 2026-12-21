@@ -1,11 +1,21 @@
 package com.nextv.data.addons
 
 import com.nextv.data.debrid.DebridCandidate
+import kotlinx.serialization.Serializable
 
+@Serializable
+data class StremioCatalogExtra(
+    val name: String,
+    val isRequired: Boolean = false,
+    val options: List<String> = emptyList(),
+)
+
+@Serializable
 data class StremioCatalogDescriptor(
     val type: String,
     val id: String,
     val name: String? = null,
+    val extra: List<StremioCatalogExtra> = emptyList(),
 )
 
 data class StremioManifest(

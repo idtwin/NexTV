@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Border
@@ -84,7 +85,7 @@ fun PairingDialog(
     ) {
         Box(
             modifier = Modifier
-                .width(700.dp)
+                .width(740.dp)
                 .clip(RoundedCornerShape(20.dp))
                 .background(glassCardFill)
                 .border(1.25.dp, glassBorder, RoundedCornerShape(20.dp))
@@ -94,26 +95,36 @@ fun PairingDialog(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
             ) {
-                if (session != null) {
-                    QrCodeCanvas(
-                        content = session.url,
-                        modifier = Modifier.size(220.dp),
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(220.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(glassWellFill)
-                            .border(1.dp, glassBorder, RoundedCornerShape(14.dp)),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "Starting...",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = NexTVTextSecondary,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (session != null) {
+                        QrCodeCanvas(
+                            content = session.url,
+                            modifier = Modifier.size(204.dp),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(204.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(glassWellFill)
+                                .border(1.dp, glassBorder, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Starting...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NexTVTextSecondary,
+                            )
+                        }
                     }
+                    Text(
+                        text = "Scan with Phone Camera",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NexTVTextSecondary,
+                    )
                 }
 
                 Column(
@@ -126,7 +137,7 @@ fun PairingDialog(
                         color = NexTVTextPrimary,
                     )
                     Text(
-                        text = "Scan the QR code with your phone camera or open the local URL below on the same Wi-Fi/LAN.",
+                        text = "Open the address below in a laptop or desktop browser on the same Wi-Fi, or scan the QR code with your phone.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = NexTVTextSecondary,
                     )
@@ -138,24 +149,54 @@ fun PairingDialog(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(glassWellFill)
                                 .border(1.dp, glassBorder, RoundedCornerShape(12.dp))
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = session.url,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                                color = NexTVTextPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = "COMPUTER / LAPTOP ADDRESS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NexTVTextSecondary,
+                                )
+                                Text(
+                                    text = session.baseUrl,
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = NexTVTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(glassBorder),
                             )
-                            Text(
-                                text = "One-Time PIN: ${session.pin}",
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold,
-                                ),
-                                color = NexTVAmber,
-                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "6-CHAR PIN",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = NexTVTextSecondary,
+                                )
+                                Text(
+                                    text = session.pin,
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontFamily = FontFamily.Monospace,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 6.sp,
+                                    ),
+                                    color = NexTVAmber,
+                                )
+                            }
                         }
                     }
 

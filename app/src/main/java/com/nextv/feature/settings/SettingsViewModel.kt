@@ -2,6 +2,8 @@ package com.nextv.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
@@ -14,10 +16,13 @@ import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.AddonEntity
+import com.nextv.data.db.entity.CategoryEntity
+import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncManager
@@ -50,12 +55,34 @@ sealed interface AddonRefreshState {
     ) : AddonRefreshState
 }
 
+data class IptvProfileUiItem(
+    val profile: IptvProfileSecret,
+    val sourceId: Long?,
+    val channelCount: Int,
+    val status: String,
+    val lastSyncedEpoch: Long?,
+    val isActive: Boolean,
+    val isSyncing: Boolean,
+)
+
+data class EpgEditorUiState(
+    val profileId: String? = null,
+    val selectedCategoryId: Long? = null,
+    val categories: List<CategoryEntity> = emptyList(),
+    val categoryChannelCounts: Map<Long, Int> = emptyMap(),
+    val channels: List<ChannelEntity> = emptyList(),
+)
+
 private data class IptvSyncSummary(
     val syncState: IptvSyncState = IptvSyncState.Idle,
+    val syncingProfileId: String? = null,
     val channelCount: Int = 0,
     val programCount: Int = 0,
     val lastSyncedEpoch: Long? = null,
     val sourceStatus: String? = null,
+    val sources: List<com.nextv.data.db.entity.IptvSourceEntity> = emptyList(),
+    val allChannels: List<ChannelEntity> = emptyList(),
+    val allCategories: List<CategoryEntity> = emptyList(),
 )
 
 private data class AddonHealthSummary(
@@ -69,6 +96,7 @@ private data class BackendStatusSummary(
     val tmdbVerifyState: TmdbVerifyState = TmdbVerifyState.Idle,
     val addonRefreshState: AddonRefreshState = AddonRefreshState.Idle,
     val addonHealth: AddonHealthSummary = AddonHealthSummary(),
+    val editorSelection: Pair<String?, Long?> = null to null,
 )
 
 data class SettingsUiState(
@@ -80,10 +108,13 @@ data class SettingsUiState(
     val busyAddonIds: Set<String> = emptySet(),
     val pairingState: PairingServerState = PairingServerState.Idle,
     val iptvSyncState: IptvSyncState = IptvSyncState.Idle,
+    val iptvProfiles: List<IptvProfileUiItem> = emptyList(),
+    val activeIptvProfileId: String? = null,
     val syncedChannelCount: Int = 0,
     val syncedProgramCount: Int = 0,
     val lastSyncedEpoch: Long? = null,
     val iptvSourceStatus: String? = null,
+    val editorState: EpgEditorUiState = EpgEditorUiState(),
     val realDebridState: RealDebridAccountState = RealDebridAccountState.NotConfigured,
     val tmdbVerifyState: TmdbVerifyState = TmdbVerifyState.Idle,
     val addonRefreshState: AddonRefreshState = AddonRefreshState.Idle,
@@ -99,13 +130,15 @@ class SettingsViewModel @Inject constructor(
     private val tmdbApiClient: TmdbApiClient,
     private val addonRepository: AddonRepository,
     iptvSourceDao: IptvSourceDao,
-    channelDao: ChannelDao,
+    private val categoryDao: CategoryDao,
+    private val channelDao: ChannelDao,
     epgProgramDao: EpgProgramDao,
 ) : ViewModel() {
 
     private val _tmdbVerifyState = MutableStateFlow<TmdbVerifyState>(TmdbVerifyState.Idle)
     private val _addonRefreshState = MutableStateFlow<AddonRefreshState>(AddonRefreshState.Idle)
     private val _addonHealthState = MutableStateFlow(AddonHealthSummary())
+    private val _editorSelection = MutableStateFlow<Pair<String?, Long?>>(null to null)
 
     init {
         viewModelScope.launch {
@@ -125,18 +158,32 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    private val iptvCatalogFlow = combine(
+        iptvSourceDao.getAll(),
+        categoryDao.getAll(),
+        channelDao.getAllIncludingHidden(),
+    ) { sources, categories, allChannels ->
+        Triple(sources, categories, allChannels)
+    }
+
     private val iptvSummaryFlow = combine(
         iptvSyncManager.syncState,
-        channelDao.countAll(),
+        iptvSyncManager.syncingProfileId,
         epgProgramDao.observeCount(),
-        iptvSourceDao.observePrimary(),
-    ) { syncState, channelCount, programCount, primarySource ->
+        iptvCatalogFlow,
+    ) { syncState, syncingProfileId, programCount, (sources, categories, allChannels) ->
+        val primarySource = sources.firstOrNull()
+        val visibleCount = allChannels.count { !it.isHidden }
         IptvSyncSummary(
             syncState = syncState,
-            channelCount = channelCount,
+            syncingProfileId = syncingProfileId,
+            channelCount = visibleCount,
             programCount = programCount,
-            lastSyncedEpoch = primarySource?.lastSyncedEpoch,
+            lastSyncedEpoch = sources.mapNotNull { it.lastSyncedEpoch }.maxOrNull() ?: primarySource?.lastSyncedEpoch,
             sourceStatus = primarySource?.status,
+            sources = sources,
+            allChannels = allChannels,
+            allCategories = categories,
         )
     }
 
@@ -145,14 +192,15 @@ class SettingsViewModel @Inject constructor(
         realDebridAccountManager.accountState,
         _tmdbVerifyState,
         _addonRefreshState,
-        _addonHealthState,
-    ) { iptvSummary, rdState, tmdbState, addonState, addonHealth ->
+        combine(_addonHealthState, _editorSelection) { health, editor -> health to editor },
+    ) { iptvSummary, rdState, tmdbState, addonState, (addonHealth, editorSelection) ->
         BackendStatusSummary(
             iptv = iptvSummary,
             realDebridState = rdState,
             tmdbVerifyState = tmdbState,
             addonRefreshState = addonState,
             addonHealth = addonHealth,
+            editorSelection = editorSelection,
         )
     }
 
@@ -166,6 +214,50 @@ class SettingsViewModel @Inject constructor(
         val resourcesById = addons.associate { addon ->
             addon.id to addonRepository.parseResources(addon.resourcesJson)
         }
+        val profiles = secrets.effectiveIptvProfiles()
+        val sourcesByPid = backend.iptv.sources.associateBy { it.profileId }
+        val channelCountsBySource = backend.iptv.allChannels.groupingBy { it.sourceId }.eachCount()
+
+        val profileItems = profiles.map { profile ->
+            val src = sourcesByPid[profile.id]
+            IptvProfileUiItem(
+                profile = profile,
+                sourceId = src?.id,
+                channelCount = src?.let { channelCountsBySource[it.id] ?: 0 } ?: 0,
+                status = src?.status ?: IptvSyncManager.STATUS_READY_TO_SYNC,
+                lastSyncedEpoch = src?.lastSyncedEpoch,
+                isActive = secrets.activeIptvProfileId == profile.id,
+                isSyncing = backend.iptv.syncingProfileId == profile.id,
+            )
+        }
+
+        val requestedEditorPid = backend.editorSelection.first
+        val resolvedEditorPid = requestedEditorPid?.takeIf { id -> profiles.any { it.id == id } }
+            ?: secrets.activeIptvProfileId?.takeIf { id -> profiles.any { it.id == id } }
+            ?: profiles.firstOrNull()?.id
+        val editorSourceId = resolvedEditorPid?.let { sourcesByPid[it]?.id }
+        val editorCategories = if (editorSourceId != null) {
+            backend.iptv.allCategories.filter { it.sourceId == editorSourceId }
+        } else {
+            emptyList()
+        }
+        val editorAllChannels = if (editorSourceId != null) {
+            backend.iptv.allChannels.filter { it.sourceId == editorSourceId }
+        } else {
+            emptyList()
+        }
+        val editorCatCounts = editorAllChannels
+            .mapNotNull { it.categoryId }
+            .groupingBy { it }
+            .eachCount()
+        val requestedCatId = backend.editorSelection.second
+        val validCatId = requestedCatId?.takeIf { cid -> editorCategories.any { it.id == cid } }
+        val editorFilteredChannels = if (validCatId != null) {
+            editorAllChannels.filter { it.categoryId == validCatId }
+        } else {
+            editorAllChannels
+        }
+
         SettingsUiState(
             secrets = secrets,
             playbackPrefs = prefs,
@@ -175,10 +267,19 @@ class SettingsViewModel @Inject constructor(
             busyAddonIds = backend.addonHealth.busyIds,
             pairingState = pairingState,
             iptvSyncState = backend.iptv.syncState,
+            iptvProfiles = profileItems,
+            activeIptvProfileId = secrets.activeIptvProfileId,
             syncedChannelCount = backend.iptv.channelCount,
             syncedProgramCount = backend.iptv.programCount,
             lastSyncedEpoch = backend.iptv.lastSyncedEpoch,
             iptvSourceStatus = backend.iptv.sourceStatus,
+            editorState = EpgEditorUiState(
+                profileId = resolvedEditorPid,
+                selectedCategoryId = validCatId,
+                categories = editorCategories,
+                categoryChannelCounts = editorCatCounts,
+                channels = editorFilteredChannels,
+            ),
             realDebridState = backend.realDebridState,
             tmdbVerifyState = backend.tmdbVerifyState,
             addonRefreshState = backend.addonRefreshState,
@@ -199,7 +300,114 @@ class SettingsViewModel @Inject constructor(
 
     fun syncIptvNow() {
         viewModelScope.launch {
-            iptvSyncManager.syncNow()
+            iptvSyncManager.syncAllEnabledProfiles()
+        }
+    }
+
+    fun syncIptvProfile(profileId: String) {
+        viewModelScope.launch {
+            iptvSyncManager.syncProfile(profileId)
+        }
+    }
+
+    fun setActiveIptvProfile(profileId: String?) {
+        viewModelScope.launch {
+            vaultRepository.setActiveIptvProfile(profileId)
+        }
+    }
+
+    fun setIptvProfileEnabled(profileId: String, enabled: Boolean) {
+        viewModelScope.launch {
+            vaultRepository.setIptvProfileEnabled(profileId, enabled)
+        }
+    }
+
+    fun deleteIptvProfile(profileId: String) {
+        viewModelScope.launch {
+            vaultRepository.deleteIptvProfile(profileId)
+        }
+    }
+
+    fun saveIptvProfile(
+        id: String?,
+        name: String,
+        mode: IptvMode,
+        serverUrl: String,
+        username: String,
+        password: String,
+        m3uUrl: String,
+        xmltvUrl: String,
+    ) {
+        viewModelScope.launch {
+            vaultRepository.upsertIptvProfile(
+                IptvProfileSecret(
+                    id = id.orEmpty(),
+                    name = name,
+                    mode = mode,
+                    serverUrl = serverUrl,
+                    username = username,
+                    password = password,
+                    m3uUrl = m3uUrl,
+                    xmltvUrl = xmltvUrl,
+                ),
+                preserveBlankSecrets = true,
+            )
+        }
+    }
+
+    fun selectEditorProfile(profileId: String) {
+        _editorSelection.value = profileId to null
+    }
+
+    fun selectEditorCategory(categoryId: Long?) {
+        _editorSelection.value = _editorSelection.value.first to categoryId
+    }
+
+    fun adjustProfileEpgOffset(profileId: String, deltaMinutes: Int) {
+        viewModelScope.launch {
+            val current = vaultRepository.currentSecrets().effectiveIptvProfiles()
+                .firstOrNull { it.id == profileId } ?: return@launch
+            val next = (current.epgTimeOffsetMinutes + deltaMinutes).coerceIn(
+                IptvProfileSecret.MIN_EPG_OFFSET_MINUTES,
+                IptvProfileSecret.MAX_EPG_OFFSET_MINUTES,
+            )
+            vaultRepository.updateIptvProfileEpgOffset(profileId, next)
+        }
+    }
+
+    fun resetProfileEpgOffset(profileId: String) {
+        viewModelScope.launch {
+            vaultRepository.updateIptvProfileEpgOffset(profileId, 0)
+        }
+    }
+
+    fun toggleCategoryHidden(categoryId: Long, isHidden: Boolean) {
+        viewModelScope.launch {
+            categoryDao.setHidden(categoryId, isHidden)
+        }
+    }
+
+    fun toggleChannelHidden(channelId: Long, isHidden: Boolean) {
+        viewModelScope.launch {
+            channelDao.setHidden(channelId, isHidden)
+        }
+    }
+
+    fun saveChannelEdit(
+        channelId: Long,
+        customName: String?,
+        customNumber: Int?,
+        customEpgChannelId: String?,
+        isHidden: Boolean,
+    ) {
+        viewModelScope.launch {
+            channelDao.updateEdits(
+                channelId = channelId,
+                customName = customName?.trim()?.takeIf { it.isNotEmpty() },
+                customNumber = customNumber,
+                customEpgChannelId = customEpgChannelId?.trim()?.takeIf { it.isNotEmpty() },
+                isHidden = isHidden,
+            )
         }
     }
 

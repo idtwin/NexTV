@@ -1,10 +1,10 @@
 package com.nextv.data.iptv
 
 import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.VaultRepository
-import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.core.network.StreamingHttpFetcher
 import com.nextv.data.db.dao.CategoryDao
@@ -39,14 +39,20 @@ sealed interface IptvSyncState {
         val warning: String? = null,
         val accountStatus: String? = null,
         val accountExpiryEpochSeconds: Long? = null,
+        val profileId: String? = null,
     ) : IptvSyncState
 
-    data class Error(val message: String) : IptvSyncState
+    data class Error(
+        val message: String,
+        val profileId: String? = null,
+    ) : IptvSyncState
 }
 
 /**
- * Coordinates Live IPTV playlist/API sync and non-fatal streaming XMLTV EPG updates
- * into Room while preserving user channel favorites across re-syncs.
+ * Coordinates single- and multi-profile Live IPTV playlist/API sync and non-fatal streaming
+ * XMLTV EPG updates (with primary + extra URLs and time-shift offsets) into Room while
+ * preserving user favorites, hidden flags, custom names, custom numbers, custom EPG IDs,
+ * and sort orders across re-syncs.
  */
 @Singleton
 class IptvSyncManager internal constructor(
@@ -90,64 +96,58 @@ class IptvSyncManager internal constructor(
     private val _syncState = MutableStateFlow<IptvSyncState>(IptvSyncState.Idle)
     val syncState: StateFlow<IptvSyncState> = _syncState.asStateFlow()
 
+    private val _syncingProfileId = MutableStateFlow<String?>(null)
+    val syncingProfileId: StateFlow<String?> = _syncingProfileId.asStateFlow()
+
     override suspend fun syncSource(sourceId: Long) {
-        syncNow()
+        val profileId = iptvSourceDao.getById(sourceId)?.profileId
+        if (!profileId.isNullOrBlank()) {
+            syncProfile(profileId)
+        } else {
+            syncAllEnabledProfiles()
+        }
     }
 
     suspend fun clearEpgAndReset() {
         epgProgramDao.deleteAll()
         _syncState.value = IptvSyncState.Idle
+        _syncingProfileId.value = null
     }
 
     suspend fun syncNow() {
+        syncAllEnabledProfiles()
+    }
+
+    suspend fun syncProfile(profileId: String) {
         if (!syncMutex.tryLock()) return
         var activeSource: IptvSourceEntity? = null
         try {
             val secrets = vaultRepository.currentSecrets()
-            if (!secrets.isIptvConfigured) {
-                _syncState.value = IptvSyncState.Error("No IPTV source configured.")
+            val profile = secrets.effectiveIptvProfiles().firstOrNull { it.id == profileId }
+            if (profile == null || !profile.isConfigured) {
+                _syncState.value = IptvSyncState.Error("Selected IPTV profile is not configured.", profileId = profileId)
                 return
             }
             val prefs = vaultRepository.playbackPrefs.first()
-            val source = ensureActiveSource(secrets)
-            activeSource = source
+            _syncingProfileId.value = profile.id
 
-            _syncState.value = IptvSyncState.SyncingChannels
-            iptvSourceDao.updateSyncStatus(
-                id = source.id,
-                lastSyncedEpoch = source.lastSyncedEpoch,
-                status = STATUS_SYNCING,
+            val source = ensureSourceForProfile(profile)
+            activeSource = source
+            val totalSources = iptvSourceDao.getAllOnce().size
+            val epgCoordinator = EpgClearCoordinator(
+                clearAllOnFirstBatch = totalSources <= 1,
+                channelEpgIdsToReplace = if (totalSources > 1) {
+                    collectSourceEpgIds(source.id)
+                } else {
+                    emptyList()
+                },
             )
 
-            val favExternalIds = channelDao.getFavoriteExternalIds(source.id).toSet()
-            val favStreamUrls = channelDao.getFavoriteStreamUrls(source.id).toSet()
-
-            val result = when (secrets.activeIptvMode) {
-                IptvMode.XTREAM -> syncXtream(
-                    sourceId = source.id,
-                    secrets = secrets,
-                    prefs = prefs,
-                    favExternalIds = favExternalIds,
-                    favStreamUrls = favStreamUrls,
-                )
-                IptvMode.M3U -> syncM3u(
-                    sourceId = source.id,
-                    secrets = secrets,
-                    favExternalIds = favExternalIds,
-                    favStreamUrls = favStreamUrls,
-                )
-                IptvMode.NONE -> throw IllegalStateException("No IPTV source configured.")
-            }
-
-            val finalDbStatus = if (result.warning == null) {
-                STATUS_CONNECTED
-            } else {
-                STATUS_CONNECTED_NO_EPG
-            }
-            iptvSourceDao.updateSyncStatus(
-                id = source.id,
-                lastSyncedEpoch = result.syncedAtEpochMillis,
-                status = finalDbStatus,
+            val result = executeProfileSync(
+                profile = profile,
+                source = source,
+                prefs = prefs,
+                epgCoordinator = epgCoordinator,
             )
             _syncState.value = result
         } catch (ce: CancellationException) {
@@ -160,23 +160,163 @@ class IptvSyncManager internal constructor(
                     status = STATUS_ERROR,
                 )
             }
-            _syncState.value = IptvSyncState.Error(SafeNetworkError.summarize(e))
+            _syncState.value = IptvSyncState.Error(
+                message = SafeNetworkError.summarize(e),
+                profileId = profileId,
+            )
         } finally {
+            _syncingProfileId.value = null
             syncMutex.unlock()
         }
     }
 
-    private suspend fun syncXtream(
-        sourceId: Long,
-        secrets: VaultSecrets,
+    suspend fun syncAllEnabledProfiles() {
+        if (!syncMutex.tryLock()) return
+        try {
+            val secrets = vaultRepository.currentSecrets()
+            val enabledProfiles = secrets.effectiveIptvProfiles().filter { it.enabled && it.isConfigured }
+            if (enabledProfiles.isEmpty()) {
+                _syncState.value = IptvSyncState.Error("No enabled IPTV source configured.")
+                return
+            }
+            val prefs = vaultRepository.playbackPrefs.first()
+            val epgCoordinator = EpgClearCoordinator(
+                clearAllOnFirstBatch = true,
+                channelEpgIdsToReplace = emptyList(),
+            )
+
+            var totalChannels = 0
+            var totalPrograms = 0
+            val warnings = mutableListOf<String>()
+            var lastAccountStatus: String? = null
+            var lastAccountExpiry: Long? = null
+            var anySuccess = false
+            var lastError: String? = null
+            var lastSyncedAt = nowProvider()
+
+            for (profile in enabledProfiles) {
+                var activeSource: IptvSourceEntity? = null
+                _syncingProfileId.value = profile.id
+                try {
+                    val source = ensureSourceForProfile(profile)
+                    activeSource = source
+                    val outcome = executeProfileSync(
+                        profile = profile,
+                        source = source,
+                        prefs = prefs,
+                        epgCoordinator = epgCoordinator,
+                    )
+                    anySuccess = true
+                    totalChannels += outcome.channelCount
+                    totalPrograms += outcome.programCount
+                    lastSyncedAt = outcome.syncedAtEpochMillis
+                    if (!outcome.warning.isNullOrBlank()) {
+                        warnings.add(
+                            if (enabledProfiles.size > 1) "${profile.name}: ${outcome.warning}" else outcome.warning,
+                        )
+                    }
+                    if (outcome.accountStatus != null) lastAccountStatus = outcome.accountStatus
+                    if (outcome.accountExpiryEpochSeconds != null) lastAccountExpiry = outcome.accountExpiryEpochSeconds
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    val summary = SafeNetworkError.summarize(e)
+                    lastError = summary
+                    activeSource?.let { source ->
+                        iptvSourceDao.updateSyncStatus(
+                            id = source.id,
+                            lastSyncedEpoch = source.lastSyncedEpoch,
+                            status = STATUS_ERROR,
+                        )
+                    }
+                    warnings.add("${profile.name}: $summary")
+                }
+            }
+
+            if (anySuccess) {
+                _syncState.value = IptvSyncState.Success(
+                    channelCount = totalChannels,
+                    programCount = totalPrograms,
+                    syncedAtEpochMillis = lastSyncedAt,
+                    warning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+                    accountStatus = lastAccountStatus,
+                    accountExpiryEpochSeconds = lastAccountExpiry,
+                    profileId = enabledProfiles.singleOrNull()?.id,
+                )
+            } else {
+                _syncState.value = IptvSyncState.Error(
+                    message = lastError ?: "Failed to sync IPTV profiles.",
+                    profileId = enabledProfiles.singleOrNull()?.id,
+                )
+            }
+        } finally {
+            _syncingProfileId.value = null
+            syncMutex.unlock()
+        }
+    }
+
+    private suspend fun executeProfileSync(
+        profile: IptvProfileSecret,
+        source: IptvSourceEntity,
         prefs: PlaybackPrefs,
-        favExternalIds: Set<String>,
-        favStreamUrls: Set<String>,
+        epgCoordinator: EpgClearCoordinator,
+    ): IptvSyncState.Success {
+        _syncState.value = IptvSyncState.SyncingChannels
+        iptvSourceDao.updateSyncStatus(
+            id = source.id,
+            lastSyncedEpoch = source.lastSyncedEpoch,
+            status = STATUS_SYNCING,
+        )
+
+        val previousCategories = categoryDao.getBySourceOnce(source.id)
+        val previousChannels = channelDao.getBySourceOnce(source.id)
+        val categorySnapshot = CategorySnapshot.from(previousCategories)
+        val channelSnapshot = ChannelSnapshot.from(previousChannels)
+
+        val result = when (profile.mode) {
+            IptvMode.XTREAM -> syncXtreamProfile(
+                sourceId = source.id,
+                profile = profile,
+                prefs = prefs,
+                categorySnapshot = categorySnapshot,
+                channelSnapshot = channelSnapshot,
+                epgCoordinator = epgCoordinator,
+            )
+            IptvMode.M3U -> syncM3uProfile(
+                sourceId = source.id,
+                profile = profile,
+                categorySnapshot = categorySnapshot,
+                channelSnapshot = channelSnapshot,
+                epgCoordinator = epgCoordinator,
+            )
+            IptvMode.NONE -> throw IllegalStateException("Profile '${profile.name}' has no IPTV mode configured.")
+        }
+
+        val finalDbStatus = if (result.warning == null) {
+            STATUS_CONNECTED
+        } else {
+            STATUS_CONNECTED_NO_EPG
+        }
+        iptvSourceDao.updateSyncStatus(
+            id = source.id,
+            lastSyncedEpoch = result.syncedAtEpochMillis,
+            status = finalDbStatus,
+        )
+        return result
+    }
+
+    private suspend fun syncXtreamProfile(
+        sourceId: Long,
+        profile: IptvProfileSecret,
+        prefs: PlaybackPrefs,
+        categorySnapshot: CategorySnapshot,
+        channelSnapshot: ChannelSnapshot,
+        epgCoordinator: EpgClearCoordinator,
     ): IptvSyncState.Success {
         val accountInfo = xtreamApiClient.getAccountInfo(
-            serverUrl = secrets.serverUrl,
-            username = secrets.username,
-            password = secrets.password,
+            serverUrl = profile.serverUrl,
+            username = profile.username,
+            password = profile.password,
         )
         if (!accountInfo.isAuthenticated) {
             val statusLabel = accountInfo.userInfo?.status ?: "invalid credentials"
@@ -184,14 +324,14 @@ class IptvSyncManager internal constructor(
         }
 
         val remoteCategories = xtreamApiClient.getLiveCategories(
-            serverUrl = secrets.serverUrl,
-            username = secrets.username,
-            password = secrets.password,
+            serverUrl = profile.serverUrl,
+            username = profile.username,
+            password = profile.password,
         )
         val remoteStreams = xtreamApiClient.getLiveStreams(
-            serverUrl = secrets.serverUrl,
-            username = secrets.username,
-            password = secrets.password,
+            serverUrl = profile.serverUrl,
+            username = profile.username,
+            password = profile.password,
         )
 
         channelDao.deleteBySource(sourceId)
@@ -199,29 +339,31 @@ class IptvSyncManager internal constructor(
 
         if (remoteCategories.isNotEmpty()) {
             val categoryEntities = remoteCategories.mapIndexed { index, cat ->
+                val preserved = categorySnapshot.find(cat.categoryId, cat.categoryName)
                 CategoryEntity(
                     sourceId = sourceId,
                     externalId = cat.categoryId,
                     name = cat.categoryName,
                     type = CATEGORY_TYPE_LIVE,
-                    sortOrder = index,
+                    sortOrder = preserved?.sortOrder ?: index,
+                    isHidden = preserved?.isHidden ?: false,
                 )
             }
             categoryDao.upsertAll(categoryEntities)
         }
 
-        val categoryMap = categoryDao.getBySource(sourceId)
-            .first()
+        val categoryMap = categoryDao.getBySourceOnce(sourceId)
             .associate { it.externalId to it.id }
 
         val channelEntities = remoteStreams.mapIndexed { index, stream ->
             val streamUrl = xtreamApiClient.buildLiveStreamUrl(
-                serverUrl = secrets.serverUrl,
-                username = secrets.username,
-                password = secrets.password,
+                serverUrl = profile.serverUrl,
+                username = profile.username,
+                password = profile.password,
                 streamId = stream.streamId,
                 format = prefs.liveStreamFormat,
             )
+            val preserved = channelSnapshot.find(stream.streamId, streamUrl)
             ChannelEntity(
                 sourceId = sourceId,
                 categoryId = stream.categoryId?.let { categoryMap[it] },
@@ -231,24 +373,38 @@ class IptvSyncManager internal constructor(
                 streamUrl = streamUrl,
                 logoUrl = stream.streamIcon,
                 channelNumber = stream.num,
-                isFavorite = stream.streamId in favExternalIds || streamUrl in favStreamUrls,
-                sortOrder = index,
+                isFavorite = preserved?.isFavorite ?: false,
+                isHidden = preserved?.isHidden ?: false,
+                customName = preserved?.customName,
+                customNumber = preserved?.customNumber,
+                customEpgChannelId = preserved?.customEpgChannelId,
+                sortOrder = preserved?.sortOrder ?: index,
             )
         }
         channelEntities.chunked(CHANNEL_BATCH_SIZE).forEach { chunk ->
             channelDao.insertAll(chunk)
         }
 
-        _syncState.value = IptvSyncState.SyncingEpg
         val nowMillis = nowProvider()
-        val xmltvUrl = secrets.xmltvUrl.trim().ifBlank {
+        val primaryXmltv = profile.xmltvUrl.trim().ifBlank {
             xtreamApiClient.buildDefaultXmltvUrl(
-                serverUrl = secrets.serverUrl,
-                username = secrets.username,
-                password = secrets.password,
+                serverUrl = profile.serverUrl,
+                username = profile.username,
+                password = profile.password,
             )
         }
-        val epgOutcome = syncXmltvNonFatal(epgUrl = xmltvUrl, nowMillis = nowMillis)
+        val epgUrls = buildXmltvUrlList(primaryXmltv, profile.extraXmltvUrls)
+        val epgOutcome = if (epgUrls.isNotEmpty()) {
+            _syncState.value = IptvSyncState.SyncingEpg
+            syncXmltvUrlsNonFatal(
+                epgUrls = epgUrls,
+                nowMillis = nowMillis,
+                offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
+                epgCoordinator = epgCoordinator,
+            )
+        } else {
+            EpgSyncOutcome(programCount = 0, warning = null)
+        }
 
         return IptvSyncState.Success(
             channelCount = channelEntities.size,
@@ -257,16 +413,18 @@ class IptvSyncManager internal constructor(
             warning = epgOutcome.warning,
             accountStatus = accountInfo.userInfo?.status,
             accountExpiryEpochSeconds = accountInfo.userInfo?.expDate,
+            profileId = profile.id,
         )
     }
 
-    private suspend fun syncM3u(
+    private suspend fun syncM3uProfile(
         sourceId: Long,
-        secrets: VaultSecrets,
-        favExternalIds: Set<String>,
-        favStreamUrls: Set<String>,
+        profile: IptvProfileSecret,
+        categorySnapshot: CategorySnapshot,
+        channelSnapshot: ChannelSnapshot,
+        epgCoordinator: EpgClearCoordinator,
     ): IptvSyncState.Success {
-        val m3uUrl = secrets.m3uUrl.trim()
+        val m3uUrl = profile.m3uUrl.trim()
         require(m3uUrl.isNotBlank()) { "M3U playlist URL is empty." }
 
         val syncedChannelCount = streamingHttpFetcher.getStream(m3uUrl) { statusCode, stream ->
@@ -289,13 +447,16 @@ class IptvSyncManager internal constructor(
                         ?.let { groupName ->
                             val key = groupName.lowercase()
                             categoryIdByKey[key] ?: run {
+                                val externalCatId = "m3u_$key"
+                                val preservedCat = categorySnapshot.find(externalCatId, groupName)
                                 val insertedId = categoryDao.insert(
                                     CategoryEntity(
                                         sourceId = sourceId,
-                                        externalId = "m3u_$key",
+                                        externalId = externalCatId,
                                         name = groupName,
                                         type = CATEGORY_TYPE_LIVE,
-                                        sortOrder = categoryIdByKey.size,
+                                        sortOrder = preservedCat?.sortOrder ?: categoryIdByKey.size,
+                                        isHidden = preservedCat?.isHidden ?: false,
                                     ),
                                 )
                                 categoryIdByKey[key] = insertedId
@@ -305,7 +466,8 @@ class IptvSyncManager internal constructor(
 
                     val externalId = parsed.tvgId?.takeIf { it.isNotBlank() }
                         ?: stableM3uKey(parsed.streamUrl)
-                    val isFav = externalId in favExternalIds || parsed.streamUrl in favStreamUrls
+                    val preserved = channelSnapshot.find(externalId, parsed.streamUrl)
+                    val order = nextChannelOrder++
 
                     entities.add(
                         ChannelEntity(
@@ -317,8 +479,12 @@ class IptvSyncManager internal constructor(
                             streamUrl = parsed.streamUrl,
                             logoUrl = parsed.logoUrl,
                             channelNumber = parsed.channelNumber,
-                            isFavorite = isFav,
-                            sortOrder = nextChannelOrder++,
+                            isFavorite = preserved?.isFavorite ?: false,
+                            isHidden = preserved?.isHidden ?: false,
+                            customName = preserved?.customName,
+                            customNumber = preserved?.customNumber,
+                            customEpgChannelId = preserved?.customEpgChannelId,
+                            sortOrder = preserved?.sortOrder ?: order,
                         ),
                     )
                 }
@@ -327,10 +493,15 @@ class IptvSyncManager internal constructor(
         }
 
         val nowMillis = nowProvider()
-        val xmltvUrl = secrets.xmltvUrl.trim()
-        val epgOutcome = if (xmltvUrl.isNotBlank()) {
+        val epgUrls = buildXmltvUrlList(profile.xmltvUrl, profile.extraXmltvUrls)
+        val epgOutcome = if (epgUrls.isNotEmpty()) {
             _syncState.value = IptvSyncState.SyncingEpg
-            syncXmltvNonFatal(epgUrl = xmltvUrl, nowMillis = nowMillis)
+            syncXmltvUrlsNonFatal(
+                epgUrls = epgUrls,
+                nowMillis = nowMillis,
+                offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
+                epgCoordinator = epgCoordinator,
+            )
         } else {
             EpgSyncOutcome(programCount = 0, warning = null)
         }
@@ -340,12 +511,43 @@ class IptvSyncManager internal constructor(
             programCount = epgOutcome.programCount,
             syncedAtEpochMillis = nowMillis,
             warning = epgOutcome.warning,
+            profileId = profile.id,
         )
     }
 
-    private suspend fun syncXmltvNonFatal(
+    private suspend fun syncXmltvUrlsNonFatal(
+        epgUrls: List<String>,
+        nowMillis: Long,
+        offsetMillis: Long,
+        epgCoordinator: EpgClearCoordinator,
+    ): EpgSyncOutcome {
+        var totalPrograms = 0
+        val warnings = mutableListOf<String>()
+
+        for (epgUrl in epgUrls) {
+            val outcome = syncSingleXmltvNonFatal(
+                epgUrl = epgUrl,
+                nowMillis = nowMillis,
+                offsetMillis = offsetMillis,
+                epgCoordinator = epgCoordinator,
+            )
+            totalPrograms += outcome.programCount
+            if (!outcome.warning.isNullOrBlank()) {
+                warnings.add(outcome.warning)
+            }
+        }
+
+        return EpgSyncOutcome(
+            programCount = totalPrograms,
+            warning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+        )
+    }
+
+    private suspend fun syncSingleXmltvNonFatal(
         epgUrl: String,
         nowMillis: Long,
+        offsetMillis: Long,
+        epgCoordinator: EpgClearCoordinator,
     ): EpgSyncOutcome = try {
         streamingHttpFetcher.getStream(epgUrl) { statusCode, stream ->
             if (statusCode !in 200..299) {
@@ -354,16 +556,13 @@ class IptvSyncManager internal constructor(
                     warning = "EPG unavailable (HTTP $statusCode); synced channels kept.",
                 )
             }
-            var clearedExisting = false
             val totalPrograms = xmltvParser.parse(
                 inputStream = stream,
                 nowEpochMillis = nowMillis,
+                timeOffsetMillis = offsetMillis,
                 batchSize = EPG_BATCH_SIZE,
             ) { parsedBatch ->
-                if (!clearedExisting) {
-                    epgProgramDao.deleteAll()
-                    clearedExisting = true
-                }
+                epgCoordinator.prepareForInsert(epgProgramDao)
                 val entities = parsedBatch.map { program ->
                     EpgProgramEntity(
                         epgChannelId = program.channelId,
@@ -377,7 +576,7 @@ class IptvSyncManager internal constructor(
                 }
                 epgProgramDao.insertAll(entities)
             }
-            if (!clearedExisting) {
+            if (!epgCoordinator.hasCleared && totalPrograms == 0) {
                 epgProgramDao.deleteExpiredBefore(
                     nowMillis - XmltvStreamingParser.DEFAULT_PAST_WINDOW_MILLIS,
                 )
@@ -393,39 +592,47 @@ class IptvSyncManager internal constructor(
         )
     }
 
-    private suspend fun ensureActiveSource(secrets: VaultSecrets): IptvSourceEntity {
-        val existing = iptvSourceDao.getPrimary()
-        if (existing != null && existing.type == secrets.activeIptvMode.name) {
-            return existing
-        }
+    private suspend fun collectSourceEpgIds(sourceId: Long): List<String> =
+        channelDao.getBySourceOnce(sourceId)
+            .flatMap { listOfNotNull(it.epgChannelId, it.customEpgChannelId) }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+    private fun buildXmltvUrlList(primaryUrl: String, extraUrls: List<String>): List<String> =
+        buildList {
+            primaryUrl.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            extraUrls.forEach { raw ->
+                raw.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }.distinct()
+
+    private suspend fun ensureSourceForProfile(profile: IptvProfileSecret): IptvSourceEntity {
+        val byProfile = iptvSourceDao.getByProfileId(profile.id)
+        val existing = byProfile ?: iptvSourceDao.getAllOnce().firstOrNull { it.profileId.isNullOrBlank() }
         val now = nowProvider()
-        val stub = when (secrets.activeIptvMode) {
-            IptvMode.XTREAM -> IptvSourceEntity(
-                id = existing?.id ?: 0L,
-                name = "Xtream IPTV",
-                type = IptvMode.XTREAM.name,
-                serverUrl = SecretMasker.maskUrlForDisplay(secrets.serverUrl),
-                epgUrl = if (secrets.xmltvUrl.isNotBlank()) "vault://xmltv" else null,
-                credentialKey = "vault:xtream",
-                isEnabled = true,
-                lastSyncedEpoch = null,
-                status = STATUS_READY_TO_SYNC,
-                createdAtEpoch = existing?.createdAtEpoch ?: now,
-            )
-            IptvMode.M3U -> IptvSourceEntity(
-                id = existing?.id ?: 0L,
-                name = "M3U Playlist",
-                type = IptvMode.M3U.name,
-                serverUrl = "vault://m3u",
-                epgUrl = if (secrets.xmltvUrl.isNotBlank()) "vault://xmltv" else null,
-                credentialKey = "vault:m3u",
-                isEnabled = true,
-                lastSyncedEpoch = null,
-                status = STATUS_READY_TO_SYNC,
-                createdAtEpoch = existing?.createdAtEpoch ?: now,
-            )
+        val hasEpg = profile.xmltvUrl.isNotBlank() || profile.extraXmltvUrls.isNotEmpty()
+        val displayServer = when (profile.mode) {
+            IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
+            IptvMode.M3U -> "vault://m3u"
             IptvMode.NONE -> throw IllegalStateException("No IPTV source configured.")
         }
+        val stub = IptvSourceEntity(
+            id = existing?.id ?: 0L,
+            profileId = profile.id,
+            name = profile.name.ifBlank {
+                if (profile.mode == IptvMode.XTREAM) "Xtream IPTV" else "M3U Playlist"
+            },
+            type = profile.mode.name,
+            serverUrl = displayServer,
+            epgUrl = if (hasEpg) "vault://xmltv" else null,
+            credentialKey = "vault:profile:${profile.id}",
+            isEnabled = profile.enabled,
+            epgOffsetMinutes = profile.epgTimeOffsetMinutes,
+            lastSyncedEpoch = existing?.takeIf { it.type == profile.mode.name }?.lastSyncedEpoch,
+            status = existing?.takeIf { it.type == profile.mode.name }?.status ?: STATUS_READY_TO_SYNC,
+            createdAtEpoch = existing?.createdAtEpoch ?: now,
+        )
         val rowId = iptvSourceDao.upsert(stub)
         val resolvedId = existing?.id ?: rowId
         return iptvSourceDao.getById(resolvedId) ?: stub.copy(id = resolvedId)
@@ -438,6 +645,89 @@ class IptvSyncManager internal constructor(
         return "m3u_${hex.take(16)}"
     }
 
+    private class EpgClearCoordinator(
+        private val clearAllOnFirstBatch: Boolean,
+        private val channelEpgIdsToReplace: List<String>,
+    ) {
+        var hasCleared: Boolean = false
+            private set
+
+        suspend fun prepareForInsert(epgProgramDao: EpgProgramDao) {
+            if (hasCleared) return
+            hasCleared = true
+            if (clearAllOnFirstBatch) {
+                epgProgramDao.deleteAll()
+            } else {
+                channelEpgIdsToReplace.chunked(SQLITE_IN_CHUNK_SIZE).forEach { chunk ->
+                    epgProgramDao.deleteByChannelIds(chunk)
+                }
+            }
+        }
+    }
+
+    private data class CategoryCustomization(
+        val isHidden: Boolean,
+        val sortOrder: Int,
+    )
+
+    private class CategorySnapshot(
+        private val byExternalId: Map<String, CategoryCustomization>,
+        private val byNameLower: Map<String, CategoryCustomization>,
+    ) {
+        fun find(externalId: String, name: String): CategoryCustomization? =
+            byExternalId[externalId] ?: byNameLower[name.trim().lowercase()]
+
+        companion object {
+            fun from(categories: List<CategoryEntity>): CategorySnapshot {
+                val byExt = HashMap<String, CategoryCustomization>(categories.size)
+                val byName = HashMap<String, CategoryCustomization>(categories.size)
+                categories.forEach { cat ->
+                    val custom = CategoryCustomization(isHidden = cat.isHidden, sortOrder = cat.sortOrder)
+                    byExt[cat.externalId] = custom
+                    byName[cat.name.trim().lowercase()] = custom
+                }
+                return CategorySnapshot(byExt, byName)
+            }
+        }
+    }
+
+    private data class ChannelCustomization(
+        val isFavorite: Boolean,
+        val isHidden: Boolean,
+        val customName: String?,
+        val customNumber: Int?,
+        val customEpgChannelId: String?,
+        val sortOrder: Int,
+    )
+
+    private class ChannelSnapshot(
+        private val byExternalId: Map<String, ChannelCustomization>,
+        private val byStreamUrl: Map<String, ChannelCustomization>,
+    ) {
+        fun find(externalId: String, streamUrl: String): ChannelCustomization? =
+            byExternalId[externalId] ?: byStreamUrl[streamUrl]
+
+        companion object {
+            fun from(channels: List<ChannelEntity>): ChannelSnapshot {
+                val byExt = HashMap<String, ChannelCustomization>(channels.size)
+                val byUrl = HashMap<String, ChannelCustomization>(channels.size)
+                channels.forEach { ch ->
+                    val custom = ChannelCustomization(
+                        isFavorite = ch.isFavorite,
+                        isHidden = ch.isHidden,
+                        customName = ch.customName,
+                        customNumber = ch.customNumber,
+                        customEpgChannelId = ch.customEpgChannelId,
+                        sortOrder = ch.sortOrder,
+                    )
+                    byExt[ch.externalId] = custom
+                    byUrl[ch.streamUrl] = custom
+                }
+                return ChannelSnapshot(byExt, byUrl)
+            }
+        }
+    }
+
     private data class EpgSyncOutcome(
         val programCount: Int,
         val warning: String?,
@@ -446,6 +736,7 @@ class IptvSyncManager internal constructor(
     companion object {
         private const val CHANNEL_BATCH_SIZE = 500
         private const val EPG_BATCH_SIZE = 1_000
+        private const val SQLITE_IN_CHUNK_SIZE = 500
         private const val CATEGORY_TYPE_LIVE = "LIVE"
         const val STATUS_READY_TO_SYNC = "READY_TO_SYNC"
         const val STATUS_SYNCING = "SYNCING"

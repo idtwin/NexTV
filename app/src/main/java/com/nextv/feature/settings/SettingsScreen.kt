@@ -92,6 +92,7 @@ private enum class SettingsCategory(
 private enum class SettingsModal {
     PAIR_QR,
     MANUAL_IPTV,
+    EPG_EDITOR,
     EDIT_DEBRID,
     EDIT_TMDB,
     ADD_ADDON,
@@ -107,7 +108,7 @@ fun SettingsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var selectedCategory by remember { mutableStateOf(SettingsCategory.IPTV) }
     var activeModal by remember { mutableStateOf<SettingsModal?>(null) }
-    var pairingTitle by remember { mutableStateOf("Pair via Phone") }
+    var pairingTitle by remember { mutableStateOf("Setup via Computer or Phone") }
     val categoryFocusRequesters = remember {
         SettingsCategory.entries.associateWith { FocusRequester() }
     }
@@ -128,7 +129,7 @@ fun SettingsScreen(
         QuickSetupCard(
             secrets = uiState.secrets,
             onPairClick = {
-                pairingTitle = "Pair via Phone"
+                pairingTitle = "Setup via Computer or Phone"
                 viewModel.startPairingSession(PairingFocusSection.ALL)
                 activeModal = SettingsModal.PAIR_QR
             },
@@ -178,15 +179,27 @@ fun SettingsScreen(
                 val activeCategoryFocusRequester = categoryFocusRequesters.getValue(selectedCategory)
                 when (selectedCategory) {
                     SettingsCategory.IPTV -> IptvSettingsPane(
-                        secrets = uiState.secrets,
+                        profiles = uiState.iptvProfiles,
+                        activeProfileId = uiState.activeIptvProfileId,
                         syncState = uiState.iptvSyncState,
                         syncedChannelCount = uiState.syncedChannelCount,
                         syncedProgramCount = uiState.syncedProgramCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
                         categoryFocusRequester = activeCategoryFocusRequester,
-                        onEditManual = { activeModal = SettingsModal.MANUAL_IPTV },
-                        onSyncNow = viewModel::syncIptvNow,
-                        onClear = viewModel::clearIptvConfig,
+                        onAddSource = { activeModal = SettingsModal.MANUAL_IPTV },
+                        onSyncAll = viewModel::syncIptvNow,
+                        onSetAllActive = { viewModel.setActiveIptvProfile(null) },
+                        onSetProfileActive = { pid -> viewModel.setActiveIptvProfile(pid) },
+                        onSyncProfile = viewModel::syncIptvProfile,
+                        onToggleProfileEnabled = viewModel::setIptvProfileEnabled,
+                        onDeleteProfile = viewModel::deleteIptvProfile,
+                        onOpenEditor = { pid ->
+                            if (pid != null) {
+                                viewModel.selectEditorProfile(pid)
+                            }
+                            activeModal = SettingsModal.EPG_EDITOR
+                        },
+                        onClearAll = viewModel::clearIptvConfig,
                     )
 
                     SettingsCategory.REAL_DEBRID -> RealDebridSettingsPane(
@@ -247,15 +260,35 @@ fun SettingsScreen(
         )
 
         SettingsModal.MANUAL_IPTV -> ManualIptvDialog(
-            initialMode = uiState.secrets.activeIptvMode,
-            initialServerUrl = if (uiState.secrets.serverUrl.isNotBlank()) {
-                SecretMasker.maskUrlForDisplay(uiState.secrets.serverUrl)
-            } else {
-                ""
+            initialMode = IptvMode.XTREAM,
+            initialProfileName = "",
+            initialServerUrl = "",
+            initialUsername = "",
+            onSaveProfile = { name, mode, serverUrl, username, password, m3uUrl, xmltvUrl ->
+                viewModel.saveIptvProfile(
+                    id = null,
+                    name = name,
+                    mode = mode,
+                    serverUrl = serverUrl,
+                    username = username,
+                    password = password,
+                    m3uUrl = m3uUrl,
+                    xmltvUrl = xmltvUrl,
+                )
             },
-            initialUsername = uiState.secrets.username,
-            onSaveXtream = viewModel::saveXtream,
-            onSaveM3u = viewModel::saveM3u,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.EPG_EDITOR -> EpgChannelEditorDialog(
+            profiles = uiState.iptvProfiles,
+            editorState = uiState.editorState,
+            onSelectProfile = viewModel::selectEditorProfile,
+            onSelectCategory = viewModel::selectEditorCategory,
+            onAdjustOffset = viewModel::adjustProfileEpgOffset,
+            onResetOffset = viewModel::resetProfileEpgOffset,
+            onToggleCategoryHidden = viewModel::toggleCategoryHidden,
+            onToggleChannelHidden = viewModel::toggleChannelHidden,
+            onSaveChannelEdit = viewModel::saveChannelEdit,
             onDismiss = { activeModal = null },
         )
 
@@ -301,8 +334,9 @@ private fun QuickSetupCard(
     modifier: Modifier = Modifier,
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val profileCount = secrets.effectiveIptvProfiles().size
     val summary = buildString {
-        append(if (secrets.isIptvConfigured) "IPTV Configured" else "IPTV Empty")
+        append(if (profileCount > 0) "$profileCount IPTV Profile(s)" else "IPTV Empty")
         append(" • ")
         append(if (secrets.hasRealDebridToken) "Debrid Key Saved" else "Debrid Offline")
         append(" • ")
@@ -348,7 +382,7 @@ private fun QuickSetupCard(
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Pair via Phone (QR Code)",
+                    text = "Setup via Computer or Phone (Web & QR)",
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = NexTVTextPrimary,
                 )
@@ -367,7 +401,7 @@ private fun QuickSetupCard(
                     .padding(horizontal = 14.dp, vertical = 7.dp),
             ) {
                 Text(
-                    text = "Open QR",
+                    text = "Open Setup",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = NexTVBackground,
                 )
@@ -442,38 +476,31 @@ private fun CategoryTabButton(
 private val SyncTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm")
 private val ExpiryDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun IptvSettingsPane(
-    secrets: VaultSecrets,
+    profiles: List<IptvProfileUiItem>,
+    activeProfileId: String?,
     syncState: IptvSyncState,
     syncedChannelCount: Int,
     syncedProgramCount: Int,
     lastSyncedEpoch: Long?,
     categoryFocusRequester: FocusRequester,
-    onEditManual: () -> Unit,
-    onSyncNow: () -> Unit,
-    onClear: () -> Unit,
+    onAddSource: () -> Unit,
+    onSyncAll: () -> Unit,
+    onSetAllActive: () -> Unit,
+    onSetProfileActive: (String) -> Unit,
+    onSyncProfile: (String) -> Unit,
+    onToggleProfileEnabled: (String, Boolean) -> Unit,
+    onDeleteProfile: (String) -> Unit,
+    onOpenEditor: (String?) -> Unit,
+    onClearAll: () -> Unit,
 ) {
     val isSyncing = syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg
-    val modeLabel = when (secrets.activeIptvMode) {
-        IptvMode.XTREAM -> "Xtream Codes"
-        IptvMode.M3U -> "M3U Playlist"
-        IptvMode.NONE -> "Not Configured"
-    }
-    val summary = when (secrets.activeIptvMode) {
-        IptvMode.XTREAM -> {
-            val host = SecretMasker.maskUrlForDisplay(secrets.serverUrl)
-            val user = secrets.username.ifBlank { "No user" }
-            "$host • User: $user • Password: ${SecretMasker.maskSecret(secrets.password)}"
-        }
-        IptvMode.M3U -> {
-            val host = SecretMasker.maskUrlForDisplay(secrets.m3uUrl)
-            val epg = if (secrets.xmltvUrl.isNotBlank()) "XMLTV configured" else "No XMLTV"
-            "Playlist: $host • $epg"
-        }
-        IptvMode.NONE -> "Use QR Pairing or Edit Manually to add your Xtream or M3U source."
-    }
+    val hasEnabledProfile = profiles.any { it.profile.enabled && it.profile.isConfigured }
+    val activeLabel = activeProfileId?.let { pid ->
+        profiles.firstOrNull { it.profile.id == pid }?.profile?.name
+    } ?: "All Enabled Profiles"
 
     val syncSuccess = syncState as? IptvSyncState.Success
     val syncWarning = syncSuccess?.warning
@@ -488,7 +515,7 @@ private fun IptvSettingsPane(
         }
         is IptvSyncState.Idle -> when {
             syncedChannelCount > 0 -> "Sync Status: Connected" to NexTVConnectedGreen
-            secrets.isIptvConfigured -> "Sync Status: Ready to Sync" to NexTVAmber
+            hasEnabledProfile -> "Sync Status: Ready to Sync" to NexTVAmber
             else -> "Sync Status: Idle" to NexTVTextSecondary
         }
     }
@@ -508,40 +535,63 @@ private fun IptvSettingsPane(
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         item {
-            Text(
-                text = "IPTV Sources",
-                style = MaterialTheme.typography.titleLarge,
-                color = NexTVTextPrimary,
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text(
+                    text = "IPTV Sources (${profiles.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = NexTVTextPrimary,
+                )
+                Text(
+                    text = "Active: $activeLabel",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NexTVAmber,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         item {
-            InfoBlock(
-                label = "Active Mode: $modeLabel",
-                value = summary,
-                accentColor = if (secrets.isIptvConfigured) NexTVConnectedGreen else NexTVTextSecondary,
-            )
-        }
-        item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 SettingsButton(
-                    label = "Edit Manually",
+                    label = "Add Source",
                     accentColor = NexTVAmber,
                     enabled = !isSyncing,
                     modifier = Modifier.focusProperties { left = categoryFocusRequester },
-                    onClick = onEditManual,
+                    onClick = onAddSource,
                 )
                 SettingsButton(
-                    label = if (isSyncing) "Syncing..." else "Sync Now",
-                    accentColor = if (secrets.isIptvConfigured) NexTVConnectedGreen else NexTVTextMuted,
-                    enabled = secrets.isIptvConfigured && !isSyncing,
-                    onClick = onSyncNow,
+                    label = "All Profiles",
+                    accentColor = if (activeProfileId == null) NexTVConnectedGreen else NexTVTextPrimary,
+                    enabled = profiles.isNotEmpty(),
+                    onClick = onSetAllActive,
                 )
                 SettingsButton(
-                    label = "Clear IPTV",
-                    accentColor = NexTVLiveRed,
-                    enabled = secrets.isIptvConfigured && !isSyncing,
-                    onClick = onClear,
+                    label = if (isSyncing) "Syncing..." else "Sync All",
+                    accentColor = if (hasEnabledProfile) NexTVConnectedGreen else NexTVTextMuted,
+                    enabled = hasEnabledProfile && !isSyncing,
+                    onClick = onSyncAll,
                 )
+                SettingsButton(
+                    label = "Manage EPG & Channels",
+                    accentColor = if (profiles.isNotEmpty()) NexTVTextPrimary else NexTVTextMuted,
+                    enabled = profiles.isNotEmpty(),
+                    onClick = { onOpenEditor(activeProfileId ?: profiles.firstOrNull()?.profile?.id) },
+                )
+                if (profiles.isNotEmpty()) {
+                    SettingsButton(
+                        label = "Clear All",
+                        accentColor = NexTVLiveRed,
+                        enabled = !isSyncing,
+                        onClick = onClearAll,
+                    )
+                }
             }
         }
         item {
@@ -560,7 +610,149 @@ private fun IptvSettingsPane(
                 )
             }
         }
+        if (profiles.isEmpty()) {
+            item {
+                InfoBlock(
+                    label = "No Live TV Profiles Yet",
+                    value = "Use Setup via Computer or Phone (Web & QR) or click Add Source to configure named Xtream or M3U playlists.",
+                    accentColor = NexTVTextSecondary,
+                )
+            }
+        } else {
+            itemsIndexed(profiles, key = { _, item -> item.profile.id }) { _, item ->
+                val profile = item.profile
+                val modeLabel = when (profile.mode) {
+                    IptvMode.XTREAM -> "XTREAM"
+                    IptvMode.M3U -> "M3U"
+                    IptvMode.NONE -> "NONE"
+                }
+                val hostDisplay = when (profile.mode) {
+                    IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
+                    IptvMode.M3U -> SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                    IptvMode.NONE -> "Not configured"
+                }
+                val offsetText = formatEpgOffset(profile.epgTimeOffsetMinutes)
+                val statusColor = when {
+                    item.isSyncing -> NexTVAmber
+                    item.status == IptvSyncManagerStatus.ERROR -> NexTVLiveRed
+                    item.channelCount > 0 -> NexTVConnectedGreen
+                    else -> NexTVTextSecondary
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(NexTVBackground)
+                        .border(
+                            width = if (item.isActive) 1.5.dp else 1.dp,
+                            color = if (item.isActive) NexTVConnectedGreen.copy(alpha = 0.7f) else NexTVBorder,
+                            shape = RoundedCornerShape(12.dp),
+                        )
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(NexTVAmber.copy(alpha = 0.16f))
+                                .border(1.dp, NexTVAmber.copy(alpha = 0.4f), RoundedCornerShape(6.dp))
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text(
+                                text = modeLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NexTVAmber,
+                            )
+                        }
+                        Text(
+                            text = profile.name,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (profile.enabled) NexTVTextPrimary else NexTVTextMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (item.isActive) {
+                            Text(
+                                text = "ACTIVE",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = NexTVConnectedGreen,
+                            )
+                        }
+                        Text(
+                            text = "${item.channelCount} ch • EPG $offsetText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = statusColor,
+                        )
+                    }
+
+                    val metaLine = buildString {
+                        append(hostDisplay)
+                        if (profile.mode == IptvMode.XTREAM && profile.username.isNotBlank()) {
+                            append(" • User: ${profile.username}")
+                        }
+                        if (profile.extraXmltvUrls.isNotEmpty()) {
+                            append(" • +${profile.extraXmltvUrls.size} extra EPG")
+                        }
+                        if (!profile.enabled) {
+                            append(" • Disabled")
+                        }
+                    }
+                    Text(
+                        text = metaLine,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SettingsButton(
+                            label = if (item.isActive) "Active" else "Set Active",
+                            accentColor = if (item.isActive) NexTVConnectedGreen else NexTVTextPrimary,
+                            modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                            onClick = { onSetProfileActive(profile.id) },
+                        )
+                        SettingsButton(
+                            label = if (item.isSyncing) "Syncing..." else "Sync",
+                            accentColor = NexTVAmber,
+                            enabled = !isSyncing && profile.isConfigured,
+                            onClick = { onSyncProfile(profile.id) },
+                        )
+                        SettingsButton(
+                            label = if (profile.enabled) "Disable" else "Enable",
+                            accentColor = if (profile.enabled) NexTVConnectedGreen else NexTVTextSecondary,
+                            onClick = { onToggleProfileEnabled(profile.id, !profile.enabled) },
+                        )
+                        SettingsButton(
+                            label = "EPG & Channels",
+                            accentColor = NexTVTextPrimary,
+                            onClick = { onOpenEditor(profile.id) },
+                        )
+                        SettingsButton(
+                            label = "Delete",
+                            accentColor = NexTVLiveRed,
+                            enabled = !isSyncing,
+                            onClick = { onDeleteProfile(profile.id) },
+                        )
+                    }
+                }
+            }
+        }
     }
+}
+
+private object IptvSyncManagerStatus {
+    const val ERROR = "ERROR"
 }
 
 private fun buildSyncSummaryText(

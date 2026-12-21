@@ -447,15 +447,15 @@ private fun FavoriteChannelCard(
             ) {
                 NexTVAsyncImage(
                     url = item.channel.logoUrl,
-                    contentDescription = item.channel.name,
+                    contentDescription = item.channel.effectiveName,
                     fallbackIcon = Icons.Rounded.LiveTv,
-                    fallbackLabel = item.channel.name,
+                    fallbackLabel = item.channel.effectiveName,
                     modifier = Modifier
                         .size(32.dp)
                         .clip(RoundedCornerShape(6.dp)),
                 )
                 Text(
-                    text = item.channel.name,
+                    text = item.channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
                     color = NexTVTextPrimary,
                     maxLines = 1,

@@ -373,9 +373,9 @@ private fun ChannelBrowserRow(
 
                 NexTVAsyncImage(
                     url = row.channel.logoUrl,
-                    contentDescription = row.channel.name,
+                    contentDescription = row.channel.effectiveName,
                     fallbackIcon = Icons.Rounded.LiveTv,
-                    fallbackLabel = row.channel.name,
+                    fallbackLabel = row.channel.effectiveName,
                     modifier = Modifier
                         .size(44.dp)
                         .clip(RoundedCornerShape(8.dp)),
@@ -386,7 +386,7 @@ private fun ChannelBrowserRow(
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
                     Text(
-                        text = row.channel.name,
+                        text = row.channel.effectiveName,
                         style = MaterialTheme.typography.titleMedium,
                         color = NexTVTextPrimary,
                         maxLines = 1,

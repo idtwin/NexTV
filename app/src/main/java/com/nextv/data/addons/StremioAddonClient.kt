@@ -78,10 +78,41 @@ class StremioAddonClient @Inject constructor(
             val obj = element as? JsonObject ?: return@mapNotNull null
             val catType = obj.optStr("type") ?: return@mapNotNull null
             val catId = obj.optStr("id") ?: return@mapNotNull null
+            val extraList = (obj["extra"] as? JsonArray)?.mapNotNull { extraEl ->
+                val eObj = extraEl as? JsonObject ?: return@mapNotNull null
+                val eName = eObj.optStr("name") ?: return@mapNotNull null
+                val isReq = (eObj["isRequired"] as? JsonPrimitive)?.content?.equals("true", ignoreCase = true) == true
+                val options = (eObj["options"] as? JsonArray)?.mapNotNull { opt ->
+                    (opt as? JsonPrimitive)?.optString()
+                }.orEmpty()
+                StremioCatalogExtra(
+                    name = eName,
+                    isRequired = isReq,
+                    options = options,
+                )
+            }.orEmpty().ifEmpty {
+                val legacyGenres = (obj["genres"] as? JsonArray)?.mapNotNull { opt ->
+                    (opt as? JsonPrimitive)?.optString()
+                }.orEmpty()
+                val legacySupported = (obj["extraSupported"] as? JsonArray)?.mapNotNull { opt ->
+                    (opt as? JsonPrimitive)?.optString()
+                }.orEmpty()
+                val legacyRequired = (obj["extraRequired"] as? JsonArray)?.mapNotNull { opt ->
+                    (opt as? JsonPrimitive)?.optString()
+                }?.toSet().orEmpty()
+                legacySupported.map { extraName ->
+                    StremioCatalogExtra(
+                        name = extraName,
+                        isRequired = extraName in legacyRequired,
+                        options = if (extraName.equals("genre", ignoreCase = true)) legacyGenres else emptyList(),
+                    )
+                }
+            }
             StremioCatalogDescriptor(
                 type = catType,
                 id = catId,
                 name = obj.optStr("name"),
+                extra = extraList,
             )
         }.orEmpty()
 

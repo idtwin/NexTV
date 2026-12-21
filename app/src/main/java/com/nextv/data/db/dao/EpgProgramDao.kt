@@ -45,6 +45,9 @@ interface EpgProgramDao {
     @Query("DELETE FROM epg_programs WHERE endEpoch < :cutoffEpoch")
     suspend fun deleteExpiredBefore(cutoffEpoch: Long)
 
+    @Query("DELETE FROM epg_programs WHERE epgChannelId IN (:epgChannelIds)")
+    suspend fun deleteByChannelIds(epgChannelIds: List<String>)
+
     @Query("DELETE FROM epg_programs")
     suspend fun deleteAll()
 

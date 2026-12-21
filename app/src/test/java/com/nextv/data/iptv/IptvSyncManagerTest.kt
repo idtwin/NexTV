@@ -5,6 +5,7 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
@@ -243,6 +244,152 @@ class IptvSyncManagerTest {
         assertFalse(errorState.message.contains("password_999"))
         assertFalse(errorState.message.contains("portal.example.invalid"))
         assertEquals(IptvSyncManager.STATUS_ERROR, database.iptvSourceDao().getPrimary()?.status)
+    }
+
+    @Test
+    fun multiProfileSync_appliesEpgOffsetIngestsExtraXmltvAndPreservesAllCustomizations() = runTest {
+        val xtreamProfile = IptvProfileSecret(
+            id = "prof-xtream",
+            name = "Main Xtream",
+            mode = IptvMode.XTREAM,
+            serverUrl = "https://xtream.example.invalid",
+            username = "user1",
+            password = "pw1",
+            xmltvUrl = "https://xtream.example.invalid/primary.xml",
+            extraXmltvUrls = listOf("https://epg.example.invalid/extra.xml"),
+            epgTimeOffsetMinutes = 60, // +1 hour shift
+            enabled = true,
+        )
+        val m3uProfile = IptvProfileSecret(
+            id = "prof-m3u",
+            name = "Backup M3U",
+            mode = IptvMode.M3U,
+            m3uUrl = "https://m3u.example.invalid/list.m3u",
+            xmltvUrl = "https://m3u.example.invalid/guide.xml",
+            enabled = true,
+        )
+        vaultRepository.setSecrets(
+            VaultSecrets(iptvProfiles = listOf(xtreamProfile, m3uProfile)),
+        )
+
+        val extraXmltv = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <programme start="20261218113000 +0000" stop="20261218130000 +0000" channel="epg.extra">
+                <title>Extra Feed Show</title>
+              </programme>
+            </tv>
+        """.trimIndent()
+        val m3uBody = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="epg.m3u" group-title="Movies",Cinema One
+            https://m3u.example.invalid/cinema1.m3u8
+        """.trimIndent()
+
+        val manager = createSyncManager { request ->
+            val host = request.url.host
+            val path = request.url.encodedPath
+            when {
+                host == "xtream.example.invalid" && path.endsWith("/player_api.php") -> when (request.url.parameters["action"]) {
+                    null -> respondJson("""{"user_info":{"status":"Active","auth":1}}""")
+                    "get_live_categories" -> respondJson("""[{"category_id":"10","category_name":"News"},{"category_id":"20","category_name":"Sports"}]""")
+                    "get_live_streams" -> respondJson(
+                        """
+                        [
+                          {"stream_id":"101","name":"News One","category_id":"10","epg_channel_id":"epg.news","num":1},
+                          {"stream_id":"202","name":"Sports Live","category_id":"20","epg_channel_id":"epg.sports","num":2}
+                        ]
+                        """.trimIndent(),
+                    )
+                    else -> respondJson("[]")
+                }
+                host == "xtream.example.invalid" && path == "/primary.xml" -> respondXml(sampleXmltvFixture())
+                host == "epg.example.invalid" && path == "/extra.xml" -> respondXml(extraXmltv)
+                host == "m3u.example.invalid" && path == "/list.m3u" -> respond(
+                    content = m3uBody,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                )
+                host == "m3u.example.invalid" && path == "/guide.xml" -> respondXml(
+                    """
+                    <?xml version="1.0" encoding="UTF-8"?>
+                    <tv>
+                      <programme start="20261218120000 +0000" stop="20261218140000 +0000" channel="epg.m3u">
+                        <title>M3U Movie Night</title>
+                      </programme>
+                    </tv>
+                    """.trimIndent(),
+                )
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+
+        manager.syncAllEnabledProfiles()
+
+        val allSources = database.iptvSourceDao().getAllOnce()
+        assertEquals(2, allSources.size)
+        val xtreamSource = database.iptvSourceDao().getByProfileId("prof-xtream")!!
+        val m3uSource = database.iptvSourceDao().getByProfileId("prof-m3u")!!
+        assertEquals(2, database.channelDao().countAllBySource(xtreamSource.id))
+        assertEquals(1, database.channelDao().countAllBySource(m3uSource.id))
+
+        // Verify +1 hour EPG time-shift offset applied to Xtream primary XMLTV
+        val newsPrograms = database.epgProgramDao().getProgramsInWindow(
+            epgChannelId = "epg.news",
+            windowStartEpoch = Instant.parse("2026-12-18T12:00:00Z").toEpochMilli(),
+            windowEndEpoch = Instant.parse("2026-12-18T15:00:00Z").toEpochMilli(),
+        )
+        assertEquals(1, newsPrograms.size)
+        assertEquals(Instant.parse("2026-12-18T12:30:00Z").toEpochMilli(), newsPrograms.single().startEpoch)
+        assertEquals(Instant.parse("2026-12-18T14:00:00Z").toEpochMilli(), newsPrograms.single().endEpoch)
+
+        // Verify extra XMLTV URL ingested
+        val extraPrograms = database.epgProgramDao().getProgramsInWindow(
+            epgChannelId = "epg.extra",
+            windowStartEpoch = Instant.parse("2026-12-18T12:00:00Z").toEpochMilli(),
+            windowEndEpoch = Instant.parse("2026-12-18T15:00:00Z").toEpochMilli(),
+        )
+        assertEquals(listOf("Extra Feed Show"), extraPrograms.map { it.title })
+
+        // Apply user customizations on Xtream categories & channels
+        val xtreamCats = database.categoryDao().getBySourceOnce(xtreamSource.id)
+        val sportsCat = xtreamCats.first { it.externalId == "20" }
+        database.categoryDao().setHidden(sportsCat.id, true)
+
+        val xtreamChannels = database.channelDao().getBySourceOnce(xtreamSource.id)
+        val newsCh = xtreamChannels.first { it.externalId == "101" }
+        database.channelDao().setFavorite(newsCh.id, true)
+        database.channelDao().updateEdits(
+            channelId = newsCh.id,
+            customName = "My News HD",
+            customNumber = 77,
+            customEpgChannelId = "epg.extra",
+            isHidden = false,
+        )
+        val sportsCh = xtreamChannels.first { it.externalId == "202" }
+        database.channelDao().setHidden(sportsCh.id, true)
+
+        // Re-sync ONLY the Xtream profile
+        manager.syncProfile("prof-xtream")
+
+        // M3U profile remains intact
+        assertEquals(1, database.channelDao().countAllBySource(m3uSource.id))
+
+        // Xtream customizations survived re-sync
+        val afterCats = database.categoryDao().getBySourceOnce(xtreamSource.id)
+        assertTrue(afterCats.first { it.externalId == "20" }.isHidden)
+        assertFalse(afterCats.first { it.externalId == "10" }.isHidden)
+
+        val afterChannels = database.channelDao().getBySourceOnce(xtreamSource.id)
+        val afterNews = afterChannels.first { it.externalId == "101" }
+        assertTrue(afterNews.isFavorite)
+        assertEquals("My News HD", afterNews.customName)
+        assertEquals(77, afterNews.customNumber)
+        assertEquals("epg.extra", afterNews.customEpgChannelId)
+        assertFalse(afterNews.isHidden)
+
+        val afterSports = afterChannels.first { it.externalId == "202" }
+        assertTrue(afterSports.isHidden)
     }
 
     private fun createSyncManager(

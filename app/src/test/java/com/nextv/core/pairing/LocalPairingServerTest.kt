@@ -1,181 +1,307 @@
 package com.nextv.core.pairing
 
+import android.app.Application
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
 import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.IptvProfileSecret
+import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.data.db.NexTVDatabase
+import com.nextv.data.db.entity.CategoryEntity
+import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.db.entity.IptvSourceEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class LocalPairingServerTest {
-    private val fakeRepo = FakeVaultRepository(
-        initialSecrets = VaultSecrets(
-            serverUrl = "https://existing.example.invalid:8080",
-            username = "existing_user",
-            password = "existing_saved_password",
-            activeIptvMode = IptvMode.XTREAM,
-            realDebridToken = "EXISTING_RD_SECRET",
-        ),
-    )
+    private lateinit var database: NexTVDatabase
+    private lateinit var fakeRepo: FakeVaultRepository
+    private lateinit var server: LocalPairingServer
 
-    private val server = LocalPairingServer(
-        vaultRepository = fakeRepo,
-        lanAddressResolver = LanAddressResolver,
-        ioDispatcher = Dispatchers.IO,
-    )
+    @Before
+    fun setUp() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        database = Room
+            .inMemoryDatabaseBuilder(context, NexTVDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+
+        fakeRepo = FakeVaultRepository(
+            initialSecrets = VaultSecrets(
+                serverUrl = "https://existing.example.invalid:8080",
+                username = "existing_user",
+                password = "existing_saved_password",
+                activeIptvMode = IptvMode.XTREAM,
+                realDebridToken = "EXISTING_RD_SECRET",
+                iptvProfiles = listOf(
+                    IptvProfileSecret(
+                        id = "prof-existing",
+                        name = "Main Xtream",
+                        mode = IptvMode.XTREAM,
+                        serverUrl = "https://existing.example.invalid:8080",
+                        username = "existing_user",
+                        password = "existing_saved_password",
+                        enabled = true,
+                    ),
+                ),
+            ),
+        )
+
+        server = LocalPairingServer(
+            vaultRepository = fakeRepo,
+            lanAddressResolver = LanAddressResolver,
+            ioDispatcher = Dispatchers.IO,
+            iptvSourceDao = database.iptvSourceDao(),
+            categoryDao = database.categoryDao(),
+            channelDao = database.channelDao(),
+        )
+    }
 
     @After
     fun tearDown() {
         server.stop()
+        database.close()
     }
 
     @Test
-    fun pairingServer_enforcesPinNormalizesAddonsAndPreservesBlankSecrets() = runBlocking {
+    fun computerPinLogin_enforces401WithoutSessionUnlocksDashboardAndNeverLeaksSecrets() = runBlocking {
+        val sourceId = database.iptvSourceDao().insert(
+            IptvSourceEntity(
+                profileId = "prof-existing",
+                name = "Main Xtream",
+                type = "XTREAM",
+                serverUrl = "https://existing.example.invalid:8080",
+                status = "CONNECTED",
+                createdAtEpoch = 100L,
+            ),
+        )
+        val catId = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "news", name = "News", type = "LIVE"),
+        )
+        val chId = database.channelDao().insert(
+            ChannelEntity(
+                sourceId = sourceId,
+                categoryId = catId,
+                externalId = "ch-1",
+                epgChannelId = "orig.epg",
+                name = "World News",
+                streamUrl = "https://secret.stream.invalid/live/user/pw/1.ts",
+                channelNumber = 1,
+            ),
+        )
+
         val session = server.start(scope = this, bindHost = "127.0.0.1")
-        assertTrue(server.state.value is PairingServerState.WaitingForPhone)
+        try {
+            val base = session.baseUrl
 
-        val base = "http://${session.host}:${session.port}"
+            // GET / without token renders computer PIN login page (200) without leaking secrets
+            val (loginStatus, loginHtml) = httpGet("$base/")
+            assertEquals(200, loginStatus)
+            assertTrue(loginHtml.contains("Enter the 6-character PIN shown on your TV"))
+            assertFalse(loginHtml.contains("existing_saved_password"))
+            assertFalse(loginHtml.contains("EXISTING_RD_SECRET"))
+            assertFalse(loginHtml.contains("secret.stream.invalid"))
 
-        // Missing or bad token -> 401
-        assertEquals(401, httpGet("$base/").first)
-        assertEquals(401, httpGet("$base/?token=WRONG1").first)
+            // Bad query token -> 401
+            assertEquals(401, httpGet("$base/?token=WRONG1").first)
 
-        // Valid GET returns HTML form without echoing stored passwords/tokens
-        val (getStatus, getBody) = httpGet("$base/?token=${session.pin}")
-        assertEquals(200, getStatus)
-        assertTrue(getBody.contains("NexTV Quick Setup"))
-        assertTrue(getBody.contains("existing_user"))
-        assertFalse(getBody.contains("existing_saved_password"))
-        assertFalse(getBody.contains("EXISTING_RD_SECRET"))
+            // All unauthenticated API calls -> 401
+            assertEquals(401, httpGet("$base/api/accounts").first)
+            assertEquals(401, httpGet("$base/api/addons").first)
+            assertEquals(401, httpGet("$base/api/iptv/profiles").first)
+            assertEquals(401, httpGet("$base/api/iptv/editor/channels?profileId=prof-existing").first)
+            assertEquals(401, httpGet("$base/api/playback").first)
+            assertEquals(401, httpPost("$base/save", mapOf("token" to "WRONG1", "realDebridToken" to "HIJACK")).first)
 
-        // POST /save with bad PIN -> 401 and repository unchanged
-        val badPostStatus = httpPost(
-            url = "$base/save",
-            form = mapOf(
-                "token" to "WRONG1",
-                "realDebridToken" to "HIJACK_TOKEN",
-            ),
-        )
-        assertEquals(401, badPostStatus)
-        assertEquals("EXISTING_RD_SECRET", fakeRepo.currentSecrets().realDebridToken)
+            // Wrong PIN on /api/auth/login -> 401
+            assertEquals(401, httpPostJson("$base/api/auth/login", """{"pin":"WRONG1"}""").first)
 
-        // Valid POST /save normalizes stremio:// -> https://, keeps blank password, updates new fields
-        val okPostStatus = httpPost(
-            url = "$base/save",
-            form = mapOf(
-                "token" to session.pin,
-                "iptvMode" to "XTREAM",
-                "serverUrl" to "https://portal.example.invalid:8443",
-                "username" to "updated_user",
-                "password" to "",
-                "tmdbApiKey" to "MOCK_TMDB_KEY_9999",
-                "addonManifestUrls" to "stremio://mock.addon.invalid/manifest.json",
-            ),
-        )
-        assertEquals(200, okPostStatus)
+            // Valid PIN unlocks session cookie & returns sessionToken
+            val authRes = httpPostJsonFull("$base/api/auth/login", """{"pin":"${session.pin}"}""")
+            assertEquals(200, authRes.code)
+            assertTrue(authRes.body.contains("\"ok\":true"))
+            val cookieHeader = authRes.setCookie.substringBefore(';')
+            assertTrue(cookieHeader.startsWith("nextv_session="))
 
-        val updated = fakeRepo.currentSecrets()
-        assertEquals("https://portal.example.invalid:8443", updated.serverUrl)
-        assertEquals("updated_user", updated.username)
-        assertEquals("existing_saved_password", updated.password)
-        assertEquals("EXISTING_RD_SECRET", updated.realDebridToken)
-        assertEquals("MOCK_TMDB_KEY_9999", updated.tmdbApiKey)
-        assertEquals(listOf("https://mock.addon.invalid/manifest.json"), updated.addonManifestUrls)
-        assertTrue(server.state.value is PairingServerState.Received)
+            // Unlocked GET / serves full 5-tab companion dashboard without leaking secrets
+            val (dashCode, dashHtml) = httpGet("$base/", cookie = cookieHeader)
+            assertEquals(200, dashCode)
+            assertTrue(dashHtml.contains("NexTV Companion Dashboard"))
+            assertFalse(dashHtml.contains("existing_saved_password"))
+            assertFalse(dashHtml.contains("EXISTING_RD_SECRET"))
 
-        server.stop()
-        assertTrue(server.state.value is PairingServerState.Idle)
+            // Create a second named M3U profile via JSON API
+            val createRes = httpPostJson(
+                "$base/api/iptv/profiles/save",
+                """{"name":"Backup M3U","mode":"M3U","m3uUrl":"https://m3u.example.invalid/secret.m3u","xmltvUrl":"https://m3u.example.invalid/epg.xml","epgTimeOffsetMinutes":90}""",
+                cookie = cookieHeader,
+            )
+            assertEquals(200, createRes.first)
+            assertTrue(createRes.second.contains("Backup M3U"))
+            assertFalse("Raw M3U path leaked: ${createRes.second}", createRes.second.contains("secret.m3u"))
+            assertFalse("Password leaked: ${createRes.second}", createRes.second.contains("existing_saved_password"))
+
+            val createdProfile = fakeRepo.currentSecrets().iptvProfiles.first { it.name == "Backup M3U" }
+            assertEquals(90, createdProfile.epgTimeOffsetMinutes)
+
+            // Switch active profile to the newly created profile
+            val activeRes = httpPostJson(
+                "$base/api/iptv/profiles/active",
+                """{"id":"${createdProfile.id}"}""",
+                cookie = cookieHeader,
+            )
+            assertEquals(200, activeRes.first)
+            assertEquals(createdProfile.id, fakeRepo.currentSecrets().activeIptvProfileId)
+
+            // Editor channels endpoint never leaks streamUrl
+            val chList = httpGet("$base/api/iptv/editor/channels?profileId=prof-existing&q=World", cookie = cookieHeader)
+            assertEquals(200, chList.first)
+            assertTrue(chList.second.contains("World News"))
+            assertFalse(chList.second.contains("secret.stream.invalid"))
+
+            // Hide category & edit channel metadata live to Room
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/iptv/editor/categories/visibility",
+                    """{"categoryIds":[$catId],"isHidden":true}""",
+                    cookie = cookieHeader,
+                ).first,
+            )
+            assertTrue(database.categoryDao().getBySourceOnce(sourceId).first().isHidden)
+
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/iptv/editor/channel",
+                    """{"channelId":$chId,"customName":"Renamed World News","customNumber":12,"customEpgChannelId":"custom.world","isHidden":false}""",
+                    cookie = cookieHeader,
+                ).first,
+            )
+            val editedChannel = database.channelDao().getById(chId)!!
+            assertEquals("Renamed World News", editedChannel.effectiveName)
+            assertEquals(12, editedChannel.effectiveChannelNumber)
+            assertEquals("custom.world", editedChannel.effectiveEpgChannelId)
+
+            // Update EPG offset & playback settings
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/iptv/editor/epg-offset",
+                    """{"profileId":"prof-existing","offsetMinutes":-120}""",
+                    cookie = cookieHeader,
+                ).first,
+            )
+            assertEquals(-120, fakeRepo.currentSecrets().iptvProfiles.first { it.id == "prof-existing" }.epgTimeOffsetMinutes)
+
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/playback",
+                    """{"liveStreamFormat":"HLS","autoReconnectLive":false,"subtitleScale":"LARGE"}""",
+                    cookie = cookieHeader,
+                ).first,
+            )
+            val updatedPrefs = fakeRepo.playbackPrefs.first()
+            assertEquals(LiveStreamFormat.HLS, updatedPrefs.liveStreamFormat)
+            assertFalse(updatedPrefs.autoReconnectLive)
+            assertEquals(SubtitleScale.LARGE, updatedPrefs.subtitleScale)
+        } finally {
+            server.stop()
+        }
     }
 
     @Test
-    fun pairingServer_liveAddonApiTestsReordersTogglesRemovesAndFinishesWithoutSecretLeaks() = runBlocking {
+    fun pairingServer_legacyQrAndSaveAndAddonApiContinueWorking() = runBlocking {
         val session = server.start(
             scope = this,
             focusSection = PairingFocusSection.ADDONS,
             bindHost = "127.0.0.1",
         )
-        assertTrue(session.url.contains("&tab=addons"))
-        val base = "http://${session.host}:${session.port}"
+        try {
+            val base = session.baseUrl
 
-        // UI GET with ?tab=addons keeps secrets hidden and opens Add-ons tab
-        val (htmlCode, htmlBody) = httpGet("$base/?token=${session.pin}&tab=addons")
-        assertEquals(200, htmlCode)
-        assertTrue(htmlBody.contains("INITIAL_TAB = 'addons'"))
-        assertFalse(htmlBody.contains("existing_saved_password"))
+            // QR GET with ?token=<PIN> returns 200 dashboard with Set-Cookie
+            val (getStatus, getBody) = httpGet("$base/?token=${session.pin}&tab=addons")
+            assertEquals(200, getStatus)
+            assertTrue(getBody.contains("INITIAL_TAB = 'addons'"))
+            assertFalse(getBody.contains("existing_saved_password"))
 
-        // Bad PIN rejected on JSON API
-        assertEquals(401, httpGet("$base/api/addons").first)
-        assertEquals(401, httpPost("$base/api/addons/add", mapOf("token" to "BADPIN", "urls" to "https://x.invalid/manifest.json")))
+            // Add-on API works with token
+            val url1 = "stremio://one.example.invalid/secret-cfg/manifest.json"
+            val url2 = "https://two.example.invalid/cfg"
+            val addResp = httpPost("$base/api/addons/add", mapOf("token" to session.pin, "urls" to "$url1\n$url2"))
+            assertEquals(200, addResp.first)
+            assertTrue(addResp.second.contains("\"addedCount\":2"))
+            assertFalse(addResp.second.contains("secret-cfg"))
 
-        val secretSegment = "secret-cfg-token-480p,720p|mode=fast"
-        val url1 = "stremio://one.example.invalid/$secretSegment/manifest.json"
-        val url2 = "https://two.example.invalid/cfg"
-        val addResp = httpPostWithBody(
-            url = "$base/api/addons/add",
-            form = mapOf(
-                "token" to session.pin,
-                "urls" to "$url1\n$url2",
-            ),
-        )
-        assertEquals(200, addResp.first)
-        assertTrue(addResp.second.contains("\"addedCount\":2"))
+            val norm1 = SecretMasker.normalizeAddonUrl(url1)
+            val norm2 = SecretMasker.normalizeAddonUrl(url2)
+            val id1 = SecretMasker.addonIdFromUrl(norm1)
+            val id2 = SecretMasker.addonIdFromUrl(norm2)
 
-        // Server stays open and increments live WaitingForPhone counter
-        val waitingState = server.state.value as PairingServerState.WaitingForPhone
-        assertEquals(1, waitingState.changeCount)
+            assertEquals(200, httpPost("$base/api/addons/reorder", mapOf("token" to session.pin, "id" to id2, "direction" to "up")).first)
+            assertEquals(listOf(norm2, norm1), fakeRepo.currentSecrets().addonManifestUrls)
+            assertEquals(200, httpPost("$base/api/addons/toggle", mapOf("token" to session.pin, "id" to id2, "enabled" to "false")).first)
+            assertEquals(false, fakeRepo.enabledMap[id2])
+            assertEquals(200, httpPost("$base/api/addons/remove", mapOf("token" to session.pin, "id" to id1)).first)
+            assertEquals(listOf(norm2), fakeRepo.currentSecrets().addonManifestUrls)
 
-        // GET /api/addons exposes masked host only — never raw secret path segment
-        val (listCode, listJson) = httpGet("$base/api/addons?token=${session.pin}")
-        assertEquals(200, listCode)
-        assertTrue(listJson.contains("https://one.example.invalid"))
-        assertTrue(listJson.contains("https://two.example.invalid"))
-        assertFalse("Raw secret path leaked: $listJson", listJson.contains(secretSegment))
-
-        val norm1 = SecretMasker.normalizeAddonUrl(url1)
-        val norm2 = SecretMasker.normalizeAddonUrl(url2)
-        val id1 = SecretMasker.addonIdFromUrl(norm1)
-        val id2 = SecretMasker.addonIdFromUrl(norm2)
-
-        // Reorder #2 up -> becomes #1
-        assertEquals(
-            200,
-            httpPost("$base/api/addons/reorder", mapOf("token" to session.pin, "id" to id2, "direction" to "up")),
-        )
-        assertEquals(listOf(norm2, norm1), fakeRepo.currentSecrets().addonManifestUrls)
-
-        // Toggle #2 off -> remove #1 -> finish session
-        assertEquals(
-            200,
-            httpPost("$base/api/addons/toggle", mapOf("token" to session.pin, "id" to id2, "enabled" to "false")),
-        )
-        assertEquals(false, fakeRepo.enabledMap[id2])
-
-        assertEquals(
-            200,
-            httpPost("$base/api/addons/remove", mapOf("token" to session.pin, "id" to id1)),
-        )
-        assertEquals(listOf(norm2), fakeRepo.currentSecrets().addonManifestUrls)
-
-        assertEquals(200, httpPost("$base/api/finish", mapOf("token" to session.pin)))
-        assertTrue(server.state.value is PairingServerState.Received)
+            // Legacy POST /save preserves blank password and closes server
+            val saveRes = httpPost(
+                "$base/save",
+                mapOf(
+                    "token" to session.pin,
+                    "iptvMode" to "XTREAM",
+                    "serverUrl" to "https://portal.example.invalid:8443",
+                    "username" to "updated_user",
+                    "password" to "",
+                    "tmdbApiKey" to "MOCK_TMDB_KEY_9999",
+                ),
+            )
+            assertEquals(200, saveRes.first)
+            val updated = fakeRepo.currentSecrets()
+            assertEquals("https://portal.example.invalid:8443", updated.serverUrl)
+            assertEquals("updated_user", updated.username)
+            assertEquals("existing_saved_password", updated.password)
+            assertEquals("MOCK_TMDB_KEY_9999", updated.tmdbApiKey)
+            assertTrue(server.state.value is PairingServerState.Received)
+        } finally {
+            server.stop()
+        }
     }
 
-    private fun httpGet(url: String): Pair<Int, String> {
+    private data class HttpResponse(val code: Int, val body: String, val setCookie: String)
+
+    private fun httpGet(url: String, cookie: String? = null): Pair<Int, String> {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
+            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
             connectTimeout = 3_000
             readTimeout = 3_000
         }
@@ -186,10 +312,7 @@ class LocalPairingServerTest {
         return code to body
     }
 
-    private fun httpPost(url: String, form: Map<String, String>): Int =
-        httpPostWithBody(url, form).first
-
-    private fun httpPostWithBody(url: String, form: Map<String, String>): Pair<Int, String> {
+    private fun httpPost(url: String, form: Map<String, String>): Pair<Int, String> {
         val encoded = form.entries.joinToString("&") { (k, v) ->
             "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}"
         }
@@ -206,6 +329,29 @@ class LocalPairingServerTest {
         val body = stream?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
         return code to body
+    }
+
+    private fun httpPostJson(url: String, jsonBody: String, cookie: String? = null): Pair<Int, String> {
+        val res = httpPostJsonFull(url, jsonBody, cookie)
+        return res.code to res.body
+    }
+
+    private fun httpPostJsonFull(url: String, jsonBody: String, cookie: String? = null): HttpResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            connectTimeout = 3_000
+            readTimeout = 3_000
+        }
+        conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
+        val code = conn.responseCode
+        val setCookie = conn.getHeaderField("Set-Cookie").orEmpty()
+        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+        val body = stream?.bufferedReader()?.readText().orEmpty()
+        conn.disconnect()
+        return HttpResponse(code, body, setCookie)
     }
 }
 
@@ -237,6 +383,46 @@ private class FakeVaultRepository(
         )
     }
 
+    override suspend fun upsertIptvProfile(
+        profile: IptvProfileSecret,
+        preserveBlankSecrets: Boolean,
+    ): IptvProfileSecret {
+        val current = _secrets.value
+        val nextList = current.iptvProfiles.toMutableList()
+        val idx = nextList.indexOfFirst { it.id == profile.id }
+        if (idx >= 0) nextList[idx] = profile else nextList.add(profile)
+        _secrets.value = current.copy(iptvProfiles = nextList)
+        return profile
+    }
+
+    override suspend fun deleteIptvProfile(profileId: String) {
+        val current = _secrets.value
+        _secrets.value = current.copy(
+            iptvProfiles = current.iptvProfiles.filterNot { it.id == profileId },
+            activeIptvProfileId = if (current.activeIptvProfileId == profileId) null else current.activeIptvProfileId,
+        )
+    }
+
+    override suspend fun setIptvProfileEnabled(profileId: String, enabled: Boolean) {
+        val current = _secrets.value
+        _secrets.value = current.copy(
+            iptvProfiles = current.iptvProfiles.map { if (it.id == profileId) it.copy(enabled = enabled) else it },
+        )
+    }
+
+    override suspend fun setActiveIptvProfile(profileId: String?) {
+        _secrets.value = _secrets.value.copy(activeIptvProfileId = profileId)
+    }
+
+    override suspend fun updateIptvProfileEpgOffset(profileId: String, offsetMinutes: Int) {
+        val current = _secrets.value
+        _secrets.value = current.copy(
+            iptvProfiles = current.iptvProfiles.map {
+                if (it.id == profileId) it.copy(epgTimeOffsetMinutes = offsetMinutes) else it
+            },
+        )
+    }
+
     override suspend fun updateXtreamSource(serverUrl: String, username: String, password: String) = Unit
     override suspend fun updateM3uSource(m3uUrl: String, xmltvUrl: String) = Unit
     override suspend fun clearIptvConfig() = Unit
@@ -244,6 +430,7 @@ private class FakeVaultRepository(
     override suspend fun clearRealDebridToken() = Unit
     override suspend fun updateTmdbApiKey(apiKey: String) = Unit
     override suspend fun clearTmdbApiKey() = Unit
+
     override suspend fun addAddonManifestUrl(rawUrl: String) {
         val norm = SecretMasker.normalizeAddonUrl(rawUrl)
         if (norm.isEmpty()) return

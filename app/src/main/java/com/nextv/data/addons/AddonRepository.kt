@@ -151,12 +151,18 @@ class AddonRepository internal constructor(
             } else {
                 null
             }
+            val catalogsJson = if (manifest.catalogs.isNotEmpty()) {
+                json.encodeToString(manifest.catalogs)
+            } else {
+                null
+            }
             addonDao.updateManifestMetadata(
                 id = addon.id,
                 name = manifest.name,
                 version = manifest.version,
                 description = manifest.description,
                 resourcesJson = resourcesJson,
+                catalogsJson = catalogsJson,
             )
             AddonManifestRefreshItem(
                 addonId = addon.id,
@@ -289,6 +295,12 @@ class AddonRepository internal constructor(
         val raw = resourcesJson?.trim().orEmpty()
         if (raw.isEmpty()) return emptyList()
         return runCatching { json.decodeFromString<List<String>>(raw) }.getOrDefault(emptyList())
+    }
+
+    fun parseCatalogs(catalogsJson: String?): List<StremioCatalogDescriptor> {
+        val raw = catalogsJson?.trim().orEmpty()
+        if (raw.isEmpty()) return emptyList()
+        return runCatching { json.decodeFromString<List<StremioCatalogDescriptor>>(raw) }.getOrDefault(emptyList())
     }
 
     companion object {

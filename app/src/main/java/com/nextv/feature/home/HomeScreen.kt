@@ -551,7 +551,7 @@ private fun HomeHeroSpotlightBlock(
                         textColor = Color.White,
                     )
                     Text(
-                        text = listOfNotNull(liveHero.channel.name, liveHero.timeRangeLabel).joinToString(" • "),
+                        text = listOfNotNull(liveHero.channel.effectiveName, liveHero.timeRangeLabel).joinToString(" • "),
                         style = MaterialTheme.typography.bodyMedium,
                         color = Color.White.copy(alpha = 0.86f),
                         maxLines = 1,
@@ -1061,15 +1061,15 @@ private fun LiveChannelGlassCard(
             ) {
                 NexTVAsyncImage(
                     url = item.channel.logoUrl,
-                    contentDescription = item.channel.name,
+                    contentDescription = item.channel.effectiveName,
                     fallbackIcon = Icons.Rounded.LiveTv,
-                    fallbackLabel = item.channel.name,
+                    fallbackLabel = item.channel.effectiveName,
                     modifier = Modifier
                         .size(30.dp)
                         .clip(RoundedCornerShape(7.dp)),
                 )
                 Text(
-                    text = item.channel.name,
+                    text = item.channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
                     color = Color.White,
                     maxLines = 1,
@@ -1179,14 +1179,14 @@ private fun GlassEpgPreviewPanel(
                 ) {
                     NexTVAsyncImage(
                         url = row.channel.logoUrl,
-                        contentDescription = row.channel.name,
-                        fallbackLabel = row.channel.name,
+                        contentDescription = row.channel.effectiveName,
+                        fallbackLabel = row.channel.effectiveName,
                         modifier = Modifier
                             .size(28.dp)
                             .clip(RoundedCornerShape(6.dp)),
                     )
                     Text(
-                        text = row.channel.name,
+                        text = row.channel.effectiveName,
                         style = MaterialTheme.typography.titleSmall,
                         color = Color.White,
                         maxLines = 1,

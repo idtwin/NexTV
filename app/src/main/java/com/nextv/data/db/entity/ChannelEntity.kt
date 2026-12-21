@@ -44,5 +44,18 @@ data class ChannelEntity(
     val channelNumber: Int? = null,
     val isFavorite: Boolean = false,
     val isHidden: Boolean = false,
+    val customName: String? = null,
+    val customNumber: Int? = null,
+    val customEpgChannelId: String? = null,
     val sortOrder: Int = 0,
-)
+) {
+    val effectiveName: String
+        get() = customName?.trim()?.takeIf { it.isNotEmpty() } ?: name
+
+    val effectiveChannelNumber: Int?
+        get() = customNumber ?: channelNumber
+
+    val effectiveEpgChannelId: String?
+        get() = customEpgChannelId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: epgChannelId?.trim()?.takeIf { it.isNotEmpty() }
+}

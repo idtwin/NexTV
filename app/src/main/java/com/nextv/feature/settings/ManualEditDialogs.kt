@@ -124,15 +124,24 @@ fun SingleInputDialog(
 @Composable
 fun ManualIptvDialog(
     initialMode: IptvMode,
+    initialProfileName: String = "",
     initialServerUrl: String,
     initialUsername: String,
-    onSaveXtream: (serverUrl: String, username: String, password: String) -> Unit,
-    onSaveM3u: (m3uUrl: String, xmltvUrl: String) -> Unit,
+    onSaveProfile: (
+        name: String,
+        mode: IptvMode,
+        serverUrl: String,
+        username: String,
+        password: String,
+        m3uUrl: String,
+        xmltvUrl: String,
+    ) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var mode by remember {
         mutableStateOf(if (initialMode == IptvMode.M3U) IptvMode.M3U else IptvMode.XTREAM)
     }
+    var profileName by remember { mutableStateOf(initialProfileName) }
     var serverUrl by remember { mutableStateOf(initialServerUrl) }
     var username by remember { mutableStateOf(initialUsername) }
     var password by remember { mutableStateOf("") }
@@ -155,11 +164,11 @@ fun ManualIptvDialog(
                 .clip(RoundedCornerShape(16.dp))
                 .background(NexTVSurface)
                 .border(1.5.dp, NexTVBorder, RoundedCornerShape(16.dp))
-                .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+                .padding(22.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             Text(
-                text = "Configure IPTV Source",
+                text = "Add Live TV Profile",
                 style = MaterialTheme.typography.headlineSmall,
                 color = NexTVTextPrimary,
             )
@@ -177,6 +186,14 @@ fun ManualIptvDialog(
                     onClick = { mode = IptvMode.M3U },
                 )
             }
+
+            TvLabeledInput(
+                label = "Profile Name",
+                value = profileName,
+                placeholder = if (mode == IptvMode.XTREAM) "e.g., Main Xtream" else "e.g., Backup M3U",
+                isSecret = false,
+                onValueChange = { profileName = it },
+            )
 
             if (mode == IptvMode.XTREAM) {
                 TvLabeledInput(
@@ -196,7 +213,7 @@ fun ManualIptvDialog(
                 TvLabeledInput(
                     label = "Password",
                     value = password,
-                    placeholder = "Leave blank to keep saved password",
+                    placeholder = "Xtream password",
                     isSecret = true,
                     onValueChange = { password = it },
                 )
@@ -227,11 +244,7 @@ fun ManualIptvDialog(
                     label = "Save",
                     isPrimary = true,
                     onClick = {
-                        if (mode == IptvMode.XTREAM) {
-                            onSaveXtream(serverUrl, username, password)
-                        } else {
-                            onSaveM3u(m3uUrl, xmltvUrl)
-                        }
+                        onSaveProfile(profileName, mode, serverUrl, username, password, m3uUrl, xmltvUrl)
                         onDismiss()
                     },
                 )

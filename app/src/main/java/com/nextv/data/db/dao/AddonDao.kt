@@ -31,7 +31,7 @@ interface AddonDao {
 
     @Query(
         "UPDATE addons SET name = :name, version = :version, description = :description, " +
-            "resourcesJson = :resourcesJson WHERE id = :id",
+            "resourcesJson = :resourcesJson, catalogsJson = :catalogsJson WHERE id = :id",
     )
     suspend fun updateManifestMetadata(
         id: String,
@@ -39,6 +39,7 @@ interface AddonDao {
         version: String,
         description: String?,
         resourcesJson: String?,
+        catalogsJson: String? = null,
     )
 
     @Query("UPDATE addons SET isEnabled = :isEnabled WHERE id = :id")

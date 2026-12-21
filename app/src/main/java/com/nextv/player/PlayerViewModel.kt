@@ -297,7 +297,7 @@ class PlayerViewModel @Inject constructor(
         _uiState.update {
             it.copy(
                 isLive = true,
-                title = activeChannel.name,
+                title = activeChannel.effectiveName,
                 subtitleText = request.currentProgramTitle,
                 logoOrArtworkUrl = activeChannel.logoUrl,
                 streamUrl = currentStreamUrl,
@@ -529,7 +529,7 @@ class PlayerViewModel @Inject constructor(
 
         _uiState.update {
             it.copy(
-                title = channel.name,
+                title = channel.effectiveName,
                 logoOrArtworkUrl = channel.logoUrl,
                 streamUrl = currentStreamUrl,
                 currentLiveChannel = channel,
@@ -1286,8 +1286,8 @@ class PlayerViewModel @Inject constructor(
         displayIndex: Int,
     ) {
         epgLoadJob?.cancel()
-        val displayNumber = channel.channelNumber ?: (displayIndex + 1)
-        val epgId = channel.epgChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        val displayNumber = channel.effectiveChannelNumber ?: (displayIndex + 1)
+        val epgId = channel.effectiveEpgChannelId
         if (epgId == null) {
             _uiState.update {
                 it.copy(

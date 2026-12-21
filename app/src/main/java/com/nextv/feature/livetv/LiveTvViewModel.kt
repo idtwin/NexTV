@@ -2,10 +2,13 @@ package com.nextv.feature.livetv
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.player.PlaybackRequest
@@ -14,6 +17,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -53,6 +59,8 @@ class LiveTvViewModel internal constructor(
     epgProgramDao: EpgProgramDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
+    iptvSourceDao: IptvSourceDao? = null,
+    vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -60,6 +68,8 @@ class LiveTvViewModel internal constructor(
         channelDao: ChannelDao,
         categoryDao: CategoryDao,
         epgProgramDao: EpgProgramDao,
+        iptvSourceDao: IptvSourceDao,
+        vaultRepository: VaultRepository,
         epgQueryHelper: EpgQueryHelper,
     ) : this(
         channelDao = channelDao,
@@ -67,16 +77,35 @@ class LiveTvViewModel internal constructor(
         epgProgramDao = epgProgramDao,
         epgQueryHelper = epgQueryHelper,
         nowProvider = System::currentTimeMillis,
+        iptvSourceDao = iptvSourceDao,
+        vaultRepository = vaultRepository,
     )
 
     private val selectedCategoryId = MutableStateFlow(LiveTvUiState.ALL_CATEGORY_ID)
+
+    private val profileScopeFlow = combine(
+        iptvSourceDao?.getAll() ?: flowOf(emptyList()),
+        vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
+    ) { sources, activeProfileId ->
+        sources to activeProfileId
+    }
 
     val uiState: StateFlow<LiveTvUiState> = combine(
         channelDao.getAll(),
         categoryDao.getAll(),
         epgProgramDao.observeCount(),
         selectedCategoryId,
-    ) { allChannels, dbCategories, _, requestedCategoryId ->
+        profileScopeFlow,
+    ) { rawChannels, rawCategories, _, requestedCategoryId, (sources, activeProfileId) ->
+        val filtered = ActiveIptvFilter.filter(
+            sources = sources,
+            categories = rawCategories,
+            channels = rawChannels,
+            activeProfileId = activeProfileId,
+        )
+        val allChannels = filtered.channels
+        val dbCategories = filtered.categories
+
         val countsByCat = allChannels
             .mapNotNull { it.categoryId }
             .groupingBy { it }
@@ -125,7 +154,7 @@ class LiveTvViewModel internal constructor(
         }
 
         val nowMs = nowProvider()
-        val epgIds = filteredChannels.mapNotNull { it.epgChannelId?.trim()?.takeIf(String::isNotEmpty) }
+        val epgIds = filteredChannels.mapNotNull { it.effectiveEpgChannelId }
         val programsByEpgId = if (epgIds.isEmpty()) {
             emptyMap()
         } else {
@@ -140,7 +169,7 @@ class LiveTvViewModel internal constructor(
         val categoryScopeId = validCategoryId.takeIf { it > 0L }
 
         val rows = filteredChannels.mapIndexed { index, channel ->
-            val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
             val progress = activeProgram?.let {
                 EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
@@ -148,7 +177,7 @@ class LiveTvViewModel internal constructor(
 
             LiveTvChannelRowUi(
                 channel = channel,
-                displayNumber = channel.channelNumber ?: (index + 1),
+                displayNumber = channel.effectiveChannelNumber ?: (index + 1),
                 currentProgramTitle = activeProgram?.title ?: EpgGridBuilder.NO_GUIDE_TITLE,
                 currentProgramTimeRange = activeProgram?.let {
                     EpgQueryHelper.formatClockRange(it.startEpoch, it.endEpoch)
@@ -158,7 +187,7 @@ class LiveTvViewModel internal constructor(
                 playbackRequest = PlaybackRequest.LiveChannel(
                     channelId = channel.id,
                     streamUrl = channel.streamUrl,
-                    channelName = channel.name,
+                    channelName = channel.effectiveName,
                     logoUrl = channel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
                     categoryId = categoryScopeId,

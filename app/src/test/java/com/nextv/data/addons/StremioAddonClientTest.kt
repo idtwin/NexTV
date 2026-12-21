@@ -195,6 +195,20 @@ class StremioAddonClientTest {
         assertEquals("Healthy Mock", storedHealthy.name)
         assertEquals(listOf("stream", "catalog"), repo.parseResources(storedHealthy.resourcesJson))
 
+        // Verify catalogsJson with extra filters round-trips cleanly
+        dao.updateManifestMetadata(
+            id = "a1",
+            name = "Healthy Mock",
+            version = "2.0.0",
+            description = "Test",
+            resourcesJson = """["stream","catalog"]""",
+            catalogsJson = """[{"type":"movie","id":"top","name":"Top Picks","extra":[{"name":"genre","isRequired":false,"options":["Action","Drama"]}]}]""",
+        )
+        val parsedCatalogs = repo.parseCatalogs(dao.getById("a1")?.catalogsJson)
+        assertEquals(1, parsedCatalogs.size)
+        assertEquals("Top Picks", parsedCatalogs.single().name)
+        assertEquals(listOf("Action", "Drama"), parsedCatalogs.single().extra.single().options)
+
         val aggregated = repo.fetchAggregatedStreams(type = "movie", id = "tt9999999")
         assertEquals(1, aggregated.allStreams.size)
         assertEquals("https://stream.example.invalid/movie.mkv", aggregated.allStreams.single().url)

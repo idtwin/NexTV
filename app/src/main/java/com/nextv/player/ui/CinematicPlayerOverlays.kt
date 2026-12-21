@@ -255,9 +255,9 @@ private fun ChannelGlassRow(
         ) {
             NexTVAsyncImage(
                 url = channel.logoUrl,
-                contentDescription = channel.name,
+                contentDescription = channel.effectiveName,
                 fallbackIcon = Icons.Rounded.LiveTv,
-                fallbackLabel = channel.name,
+                fallbackLabel = channel.effectiveName,
                 containerColor = CinematicGlassTokens.GlassFill,
                 modifier = Modifier
                     .size(36.dp)
@@ -269,7 +269,7 @@ private fun ChannelGlassRow(
                 color = CinematicGlassTokens.GlassTextSecondary,
             )
             Text(
-                text = channel.name,
+                text = channel.effectiveName,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,

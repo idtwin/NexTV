@@ -4,8 +4,10 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
@@ -14,6 +16,7 @@ import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.data.db.entity.vodMediaKey
+import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbGenreCatalog
@@ -175,11 +178,15 @@ class HomeViewModel internal constructor(
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
     private val vodFavoriteDao: VodFavoriteDao? = null,
+    categoryDao: CategoryDao? = null,
+    iptvSourceDao: IptvSourceDao? = null,
 ) : ViewModel() {
 
     @Inject
     constructor(
         channelDao: ChannelDao,
+        categoryDao: CategoryDao,
+        iptvSourceDao: IptvSourceDao,
         epgProgramDao: EpgProgramDao,
         watchProgressDao: WatchProgressDao,
         vodFavoriteDao: VodFavoriteDao,
@@ -195,6 +202,8 @@ class HomeViewModel internal constructor(
         epgQueryHelper = epgQueryHelper,
         nowProvider = System::currentTimeMillis,
         vodFavoriteDao = vodFavoriteDao,
+        categoryDao = categoryDao,
+        iptvSourceDao = iptvSourceDao,
     )
 
     private val tmdbCacheState = MutableStateFlow(HomeTmdbCacheState())
@@ -239,13 +248,28 @@ class HomeViewModel internal constructor(
         )
     }
 
+    private val iptvScopeFlow = combine(
+        iptvSourceDao?.getAll() ?: flowOf(emptyList()),
+        categoryDao?.getAll() ?: flowOf(emptyList()),
+    ) { sources, categories ->
+        sources to categories
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
-        channelDao.getAll(),
+        combine(channelDao.getAll(), iptvScopeFlow) { rawChannels, (sources, categories) ->
+            Triple(rawChannels, sources, categories)
+        },
         epgProgramDao.observeCount(),
         watchProgressDao.getRecent(5),
         vaultRepository.secrets,
         localOverlayFlow,
-    ) { channels, _, recentProgress, secrets, overlay ->
+    ) { (rawChannels, sources, categories), _, recentProgress, secrets, overlay ->
+        val channels = ActiveIptvFilter.filter(
+            sources = sources,
+            categories = categories,
+            channels = rawChannels,
+            activeProfileId = secrets.activeIptvProfileId,
+        ).channels
         val tmdbState = overlay.tmdbState
         val nowMs = nowProvider()
         val halfHourAnchor = EpgGridBuilder.floorToHalfHour(nowMs)
@@ -257,7 +281,7 @@ class HomeViewModel internal constructor(
 
         val prioritizedChannels = channels.sortedByDescending { it.isFavorite }
         val previewChannels = prioritizedChannels.take(MAX_CHANNEL_CARDS)
-        val epgIds = previewChannels.mapNotNull { it.epgChannelId?.trim()?.takeIf(String::isNotEmpty) }
+        val epgIds = previewChannels.mapNotNull { it.effectiveEpgChannelId }
         val programsByEpgId = if (epgIds.isEmpty()) {
             emptyMap()
         } else {
@@ -269,7 +293,7 @@ class HomeViewModel internal constructor(
         }
 
         val liveHero = previewChannels.firstOrNull()?.let { heroChannel ->
-            val channelPrograms = heroChannel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val channelPrograms = heroChannel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = findProgramAt(channelPrograms, nowMs)
             HomeLiveHero(
                 channel = heroChannel,
@@ -282,7 +306,7 @@ class HomeViewModel internal constructor(
                 playbackRequest = PlaybackRequest.LiveChannel(
                     channelId = heroChannel.id,
                     streamUrl = heroChannel.streamUrl,
-                    channelName = heroChannel.name,
+                    channelName = heroChannel.effectiveName,
                     logoUrl = heroChannel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
                 ),
@@ -315,7 +339,7 @@ class HomeViewModel internal constructor(
         }
 
         val nowOnAir = previewChannels.map { channel ->
-            val channelPrograms = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val channelPrograms = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = findProgramAt(channelPrograms, nowMs)
             val progress = activeProgram?.let {
                 EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
@@ -333,7 +357,7 @@ class HomeViewModel internal constructor(
                 playbackRequest = PlaybackRequest.LiveChannel(
                     channelId = channel.id,
                     streamUrl = channel.streamUrl,
-                    channelName = channel.name,
+                    channelName = channel.effectiveName,
                     logoUrl = channel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
                 ),
@@ -341,7 +365,7 @@ class HomeViewModel internal constructor(
         }
 
         val epgPreviewRows = prioritizedChannels.take(PREVIEW_CHANNEL_COUNT).map { channel ->
-            val channelPrograms = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val channelPrograms = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val cells = slotStarts.mapIndexed { idx, slotStart ->
                 val slotEnd = slotStart + EpgGridBuilder.HALF_HOUR_MS
                 val overlapping = channelPrograms.firstOrNull { prog ->

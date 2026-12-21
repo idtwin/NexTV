@@ -30,4 +30,5 @@ data class CategoryEntity(
     val name: String,
     val type: String,
     val sortOrder: Int = 0,
+    val isHidden: Boolean = false,
 )

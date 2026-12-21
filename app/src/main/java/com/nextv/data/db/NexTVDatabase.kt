@@ -29,7 +29,7 @@ import com.nextv.data.db.entity.WatchProgressEntity
         AddonEntity::class,
         VodFavoriteEntity::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class NexTVDatabase : RoomDatabase() {
@@ -80,6 +80,19 @@ abstract class NexTVDatabase : RoomDatabase() {
                 )
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_favorites_addedAtEpoch` ON `vod_favorites` (`addedAtEpoch`)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS `index_vod_favorites_tmdbId_mediaType` ON `vod_favorites` (`tmdbId`, `mediaType`)")
+            }
+        }
+
+        val MIGRATION_4_5: Migration = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `iptv_sources` ADD COLUMN `profileId` TEXT")
+                db.execSQL("ALTER TABLE `iptv_sources` ADD COLUMN `epgOffsetMinutes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_iptv_sources_profileId` ON `iptv_sources` (`profileId`)")
+                db.execSQL("ALTER TABLE `categories` ADD COLUMN `isHidden` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `channels` ADD COLUMN `customName` TEXT")
+                db.execSQL("ALTER TABLE `channels` ADD COLUMN `customNumber` INTEGER")
+                db.execSQL("ALTER TABLE `channels` ADD COLUMN `customEpgChannelId` TEXT")
+                db.execSQL("ALTER TABLE `addons` ADD COLUMN `catalogsJson` TEXT")
             }
         }
     }

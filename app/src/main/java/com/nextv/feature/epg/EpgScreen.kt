@@ -419,7 +419,7 @@ fun EpgScreen(
                                                 PlaybackRequest.LiveChannel(
                                                     channelId = row.channel.id,
                                                     streamUrl = row.channel.streamUrl,
-                                                    channelName = row.channel.name,
+                                                    channelName = row.channel.effectiveName,
                                                     logoUrl = row.channel.logoUrl,
                                                     currentProgramTitle = cell.title.takeUnless { cell.isPlaceholder },
                                                 ),
@@ -513,7 +513,7 @@ private fun EpgDetailHeader(
                         )
                     }
                     Text(
-                        text = channel?.name.orEmpty(),
+                        text = channel?.effectiveName.orEmpty(),
                         style = MaterialTheme.typography.labelMedium,
                         color = NexTVAmber,
                         maxLines = 1,
@@ -616,15 +616,15 @@ private fun EpgPinnedChannelCell(
     ) {
         NexTVAsyncImage(
             url = channel.logoUrl,
-            contentDescription = channel.name,
+            contentDescription = channel.effectiveName,
             fallbackIcon = Icons.Rounded.LiveTv,
-            fallbackLabel = channel.name,
+            fallbackLabel = channel.effectiveName,
             modifier = Modifier
                 .size(32.dp)
                 .clip(RoundedCornerShape(6.dp)),
         )
         Text(
-            text = channel.name,
+            text = channel.effectiveName,
             style = MaterialTheme.typography.titleSmall,
             color = if (isFocused) NexTVTextPrimary else NexTVTextSecondary,
             maxLines = 1,

@@ -84,7 +84,7 @@ class FavoritesViewModel internal constructor(
             .filterNot { it.isCompleted }
             .map { it.toContinueCard() }
 
-        val epgIds = favChannels.mapNotNull { it.epgChannelId?.trim()?.takeIf(String::isNotEmpty) }
+        val epgIds = favChannels.mapNotNull { it.effectiveEpgChannelId }
         val programsByEpgId = if (epgIds.isEmpty()) {
             emptyMap()
         } else {
@@ -98,7 +98,7 @@ class FavoritesViewModel internal constructor(
 
         val favOrderIds = favChannels.map { it.id }
         val channelCards = favChannels.map { channel ->
-            val programs = channel.epgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+            val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
             val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
             val progress = activeProgram?.let {
                 EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
@@ -115,7 +115,7 @@ class FavoritesViewModel internal constructor(
                 playbackRequest = PlaybackRequest.LiveChannel(
                     channelId = channel.id,
                     streamUrl = channel.streamUrl,
-                    channelName = channel.name,
+                    channelName = channel.effectiveName,
                     logoUrl = channel.logoUrl,
                     currentProgramTitle = activeProgram?.title,
                     channelIdsOrder = favOrderIds,

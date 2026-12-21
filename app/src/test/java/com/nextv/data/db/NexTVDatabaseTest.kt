@@ -374,6 +374,7 @@ class NexTVDatabaseTest {
                 NexTVDatabase.MIGRATION_1_2,
                 NexTVDatabase.MIGRATION_2_3,
                 NexTVDatabase.MIGRATION_3_4,
+                NexTVDatabase.MIGRATION_4_5,
             )
             .build()
 
@@ -393,6 +394,220 @@ class NexTVDatabaseTest {
             )
             val favorites = migratedDb.vodFavoriteDao().getAll().first()
             assertEquals(listOf("Post Migration Movie"), favorites.map { it.title })
+        } finally {
+            migratedDb.close()
+            if (dbFile.exists()) dbFile.delete()
+        }
+    }
+
+    @Test
+    fun migration4To5_preservesExistingRowsAndSupportsMultiProfileAndChannelEdits() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_4_5.db"
+        val dbFile = context.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+        if (dbFile.exists()) dbFile.delete()
+
+        val sqliteV4 = SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `iptv_sources` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `name` TEXT NOT NULL,
+                `type` TEXT NOT NULL,
+                `serverUrl` TEXT NOT NULL,
+                `epgUrl` TEXT,
+                `credentialKey` TEXT,
+                `isEnabled` INTEGER NOT NULL,
+                `lastSyncedEpoch` INTEGER,
+                `status` TEXT NOT NULL,
+                `createdAtEpoch` INTEGER NOT NULL
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `categories` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `sourceId` INTEGER NOT NULL,
+                `externalId` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `type` TEXT NOT NULL,
+                `sortOrder` INTEGER NOT NULL,
+                FOREIGN KEY(`sourceId`) REFERENCES `iptv_sources`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE UNIQUE INDEX `index_categories_sourceId_externalId_type` ON `categories` (`sourceId`, `externalId`, `type`)")
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `channels` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `sourceId` INTEGER NOT NULL,
+                `categoryId` INTEGER,
+                `externalId` TEXT NOT NULL,
+                `epgChannelId` TEXT,
+                `name` TEXT NOT NULL,
+                `streamUrl` TEXT NOT NULL,
+                `logoUrl` TEXT,
+                `channelNumber` INTEGER,
+                `isFavorite` INTEGER NOT NULL,
+                `isHidden` INTEGER NOT NULL,
+                `sortOrder` INTEGER NOT NULL,
+                FOREIGN KEY(`sourceId`) REFERENCES `iptv_sources`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                FOREIGN KEY(`categoryId`) REFERENCES `categories`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE INDEX `index_channels_sourceId` ON `channels` (`sourceId`)")
+        sqliteV4.execSQL("CREATE INDEX `index_channels_categoryId` ON `channels` (`categoryId`)")
+        sqliteV4.execSQL("CREATE INDEX `index_channels_epgChannelId` ON `channels` (`epgChannelId`)")
+        sqliteV4.execSQL("CREATE INDEX `index_channels_name` ON `channels` (`name`)")
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `epg_programs` (
+                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                `epgChannelId` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `description` TEXT,
+                `category` TEXT,
+                `startEpoch` INTEGER NOT NULL,
+                `endEpoch` INTEGER NOT NULL,
+                `iconUrl` TEXT
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE INDEX `index_epg_programs_epgChannelId_startEpoch_endEpoch` ON `epg_programs` (`epgChannelId`, `startEpoch`, `endEpoch`)")
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `watch_progress` (
+                `mediaKey` TEXT NOT NULL,
+                `mediaType` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `posterUrl` TEXT,
+                `positionMs` INTEGER NOT NULL,
+                `durationMs` INTEGER NOT NULL,
+                `updatedAtEpoch` INTEGER NOT NULL,
+                `isCompleted` INTEGER NOT NULL,
+                PRIMARY KEY(`mediaKey`)
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE INDEX `index_watch_progress_updatedAtEpoch` ON `watch_progress` (`updatedAtEpoch`)")
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `addons` (
+                `id` TEXT NOT NULL,
+                `name` TEXT NOT NULL,
+                `manifestUrl` TEXT NOT NULL,
+                `version` TEXT NOT NULL,
+                `description` TEXT,
+                `resourcesJson` TEXT,
+                `isEnabled` INTEGER NOT NULL,
+                `priority` INTEGER NOT NULL,
+                `installedAtEpoch` INTEGER NOT NULL,
+                PRIMARY KEY(`id`)
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE INDEX `index_addons_isEnabled_priority` ON `addons` (`isEnabled`, `priority`)")
+        sqliteV4.execSQL(
+            """
+            CREATE TABLE `vod_favorites` (
+                `mediaKey` TEXT NOT NULL,
+                `tmdbId` INTEGER NOT NULL,
+                `mediaType` TEXT NOT NULL,
+                `title` TEXT NOT NULL,
+                `posterUrl` TEXT,
+                `backdropUrl` TEXT,
+                `releaseYear` TEXT,
+                `rating` REAL,
+                `addedAtEpoch` INTEGER NOT NULL,
+                PRIMARY KEY(`mediaKey`)
+            )
+            """.trimIndent(),
+        )
+        sqliteV4.execSQL("CREATE INDEX `index_vod_favorites_addedAtEpoch` ON `vod_favorites` (`addedAtEpoch`)")
+        sqliteV4.execSQL("CREATE INDEX `index_vod_favorites_tmdbId_mediaType` ON `vod_favorites` (`tmdbId`, `mediaType`)")
+
+        sqliteV4.execSQL(
+            "INSERT INTO `iptv_sources` (`id`, `name`, `type`, `serverUrl`, `isEnabled`, `status`, `createdAtEpoch`) " +
+                "VALUES (1, 'Legacy IPTV', 'XTREAM', 'https://legacy.example.invalid', 1, 'CONNECTED', 1700000000)",
+        )
+        sqliteV4.execSQL(
+            "INSERT INTO `categories` (`id`, `sourceId`, `externalId`, `name`, `type`, `sortOrder`) " +
+                "VALUES (10, 1, 'cat-1', 'News', 'LIVE', 0)",
+        )
+        sqliteV4.execSQL(
+            "INSERT INTO `channels` (`id`, `sourceId`, `categoryId`, `externalId`, `epgChannelId`, `name`, `streamUrl`, `channelNumber`, `isFavorite`, `isHidden`, `sortOrder`) " +
+                "VALUES (100, 1, 10, 'ch-1', 'orig.news', 'Original News', 'https://legacy.example.invalid/1.ts', 5, 1, 0, 0)",
+        )
+        sqliteV4.execSQL(
+            "INSERT INTO `addons` (`id`, `name`, `manifestUrl`, `version`, `isEnabled`, `priority`, `installedAtEpoch`) " +
+                "VALUES ('addon_1', 'Test Addon', 'https://addon.example.invalid/manifest.json', '1.0.0', 1, 0, 1700000000)",
+        )
+        sqliteV4.version = 4
+        sqliteV4.close()
+
+        val migratedDb = Room
+            .databaseBuilder(context, NexTVDatabase::class.java, dbName)
+            .allowMainThreadQueries()
+            .addMigrations(
+                NexTVDatabase.MIGRATION_1_2,
+                NexTVDatabase.MIGRATION_2_3,
+                NexTVDatabase.MIGRATION_3_4,
+                NexTVDatabase.MIGRATION_4_5,
+            )
+            .build()
+
+        try {
+            val sources = migratedDb.iptvSourceDao().getAllOnce()
+            assertEquals(1, sources.size)
+            assertEquals("Legacy IPTV", sources.first().name)
+            assertEquals(0, sources.first().epgOffsetMinutes)
+
+            val secondId = migratedDb.iptvSourceDao().insert(
+                IptvSourceEntity(
+                    profileId = "profile-backup",
+                    name = "Backup M3U",
+                    type = "M3U",
+                    serverUrl = "vault://m3u",
+                    epgOffsetMinutes = 120,
+                    createdAtEpoch = 1_700_000_100L,
+                ),
+            )
+            assertEquals(120, migratedDb.iptvSourceDao().getById(secondId)?.epgOffsetMinutes)
+            assertEquals("profile-backup", migratedDb.iptvSourceDao().getByProfileId("profile-backup")?.profileId)
+
+            migratedDb.categoryDao().setHidden(10L, true)
+            assertTrue(migratedDb.categoryDao().getBySourceOnce(1L).first().isHidden)
+
+            migratedDb.channelDao().updateEdits(
+                channelId = 100L,
+                customName = "My Custom News",
+                customNumber = 42,
+                customEpgChannelId = "custom.news.hd",
+                isHidden = false,
+            )
+            val updatedCh = migratedDb.channelDao().getById(100L)!!
+            assertEquals("My Custom News", updatedCh.effectiveName)
+            assertEquals(42, updatedCh.effectiveChannelNumber)
+            assertEquals("custom.news.hd", updatedCh.effectiveEpgChannelId)
+            assertTrue(updatedCh.isFavorite)
+            assertEquals(listOf(100L), migratedDb.channelDao().getByEpgChannelId("custom.news.hd").map { it.id })
+
+            migratedDb.addonDao().updateManifestMetadata(
+                id = "addon_1",
+                name = "Test Addon",
+                version = "1.1.0",
+                description = "Updated",
+                resourcesJson = """["catalog"]""",
+                catalogsJson = """[{"type":"movie","id":"top","name":"Top"}]""",
+            )
+            assertEquals(
+                """[{"type":"movie","id":"top","name":"Top"}]""",
+                migratedDb.addonDao().getById("addon_1")?.catalogsJson,
+            )
         } finally {
             migratedDb.close()
             if (dbFile.exists()) dbFile.delete()

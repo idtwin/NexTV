@@ -663,9 +663,9 @@ internal fun CinematicLiveInfoBanner(
             ) {
                 NexTVAsyncImage(
                     url = info.channel.logoUrl,
-                    contentDescription = info.channel.name,
+                    contentDescription = info.channel.effectiveName,
                     fallbackIcon = Icons.Rounded.LiveTv,
-                    fallbackLabel = info.channel.name,
+                    fallbackLabel = info.channel.effectiveName,
                     containerColor = CinematicGlassTokens.GlassFill,
                     modifier = Modifier
                         .size(54.dp)
@@ -687,7 +687,7 @@ internal fun CinematicLiveInfoBanner(
                             fillColor = CinematicGlassTokens.GlassFill,
                         )
                         Text(
-                            text = info.channel.name,
+                            text = info.channel.effectiveName,
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = CinematicGlassTokens.GlassTextPrimary,

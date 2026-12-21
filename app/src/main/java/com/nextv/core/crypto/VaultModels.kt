@@ -1,6 +1,7 @@
 package com.nextv.core.crypto
 
 import kotlinx.serialization.Serializable
+import java.util.UUID
 
 @Serializable
 enum class IptvMode {
@@ -23,6 +24,38 @@ enum class SubtitleScale {
 }
 
 /**
+ * Single named IPTV playlist/portal profile stored inside the encrypted [VaultSecrets] bundle.
+ */
+@Serializable
+data class IptvProfileSecret(
+    val id: String = "",
+    val name: String = "",
+    val mode: IptvMode = IptvMode.XTREAM,
+    val serverUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val m3uUrl: String = "",
+    val xmltvUrl: String = "",
+    val extraXmltvUrls: List<String> = emptyList(),
+    val epgTimeOffsetMinutes: Int = 0,
+    val enabled: Boolean = true,
+) {
+    val isConfigured: Boolean
+        get() = when (mode) {
+            IptvMode.XTREAM -> serverUrl.isNotBlank() && username.isNotBlank()
+            IptvMode.M3U -> m3uUrl.isNotBlank()
+            IptvMode.NONE -> false
+        }
+
+    companion object {
+        const val MIN_EPG_OFFSET_MINUTES = -720
+        const val MAX_EPG_OFFSET_MINUTES = 720
+
+        fun newId(): String = UUID.randomUUID().toString()
+    }
+}
+
+/**
  * Encrypted secret bundle persisted via DataStore + Tink AEAD.
  */
 @Serializable
@@ -36,19 +69,47 @@ data class VaultSecrets(
     val realDebridToken: String = "",
     val tmdbApiKey: String = "",
     val addonManifestUrls: List<String> = emptyList(),
+    val iptvProfiles: List<IptvProfileSecret> = emptyList(),
+    val activeIptvProfileId: String? = null,
 ) {
+    fun effectiveIptvProfiles(): List<IptvProfileSecret> {
+        if (iptvProfiles.isNotEmpty()) return iptvProfiles
+        val legacyXtreamReady = activeIptvMode == IptvMode.XTREAM &&
+            serverUrl.isNotBlank() &&
+            username.isNotBlank()
+        val legacyM3uReady = activeIptvMode == IptvMode.M3U && m3uUrl.isNotBlank()
+        if (!legacyXtreamReady && !legacyM3uReady) return emptyList()
+        return listOf(
+            IptvProfileSecret(
+                id = LEGACY_PROFILE_ID,
+                name = if (activeIptvMode == IptvMode.XTREAM) "Main Xtream" else "Main M3U",
+                mode = activeIptvMode,
+                serverUrl = serverUrl,
+                username = username,
+                password = password,
+                m3uUrl = m3uUrl,
+                xmltvUrl = xmltvUrl,
+                enabled = true,
+            ),
+        )
+    }
+
     val isIptvConfigured: Boolean
-        get() = when (activeIptvMode) {
-            IptvMode.XTREAM -> serverUrl.isNotBlank() && username.isNotBlank()
-            IptvMode.M3U -> m3uUrl.isNotBlank()
-            IptvMode.NONE -> false
-        }
+        get() = effectiveIptvProfiles().any { it.isConfigured }
+
+    val hasEnabledIptvProfile: Boolean
+        get() = effectiveIptvProfiles().any { it.enabled && it.isConfigured }
 
     val hasRealDebridToken: Boolean
         get() = realDebridToken.isNotBlank()
 
     val hasTmdbApiKey: Boolean
         get() = tmdbApiKey.isNotBlank()
+
+    companion object {
+        val LEGACY_PROFILE_ID: String =
+            UUID.nameUUIDFromBytes("nextv-legacy-iptv-profile".toByteArray(Charsets.UTF_8)).toString()
+    }
 }
 
 /**

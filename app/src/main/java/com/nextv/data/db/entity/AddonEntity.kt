@@ -21,6 +21,7 @@ data class AddonEntity(
     val version: String,
     val description: String? = null,
     val resourcesJson: String? = null,
+    val catalogsJson: String? = null,
     val isEnabled: Boolean = true,
     val priority: Int = 0,
     val installedAtEpoch: Long,

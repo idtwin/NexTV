@@ -709,9 +709,9 @@ private fun SearchLiveChannelCard(
         ) {
             NexTVAsyncImage(
                 url = channel.logoUrl,
-                contentDescription = channel.name,
+                contentDescription = channel.effectiveName,
                 fallbackIcon = Icons.Rounded.LiveTv,
-                fallbackLabel = channel.name,
+                fallbackLabel = channel.effectiveName,
                 modifier = Modifier
                     .size(40.dp)
                     .clip(RoundedCornerShape(8.dp)),
@@ -721,7 +721,7 @@ private fun SearchLiveChannelCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
-                    text = channel.name,
+                    text = channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
                     color = NexTVTextPrimary,
                     maxLines = 1,
