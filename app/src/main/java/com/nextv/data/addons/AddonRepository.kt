@@ -8,6 +8,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
@@ -49,6 +51,20 @@ data class AddonQueryError(
     val addonName: String,
     val message: String,
 )
+
+data class StremioCatalogOption(
+    val addonId: String,
+    val addonName: String,
+    val manifestUrl: String,
+    val type: String,
+    val catalogId: String,
+    val catalogName: String,
+    val genres: List<String> = emptyList(),
+    val supportsSearch: Boolean = false,
+) {
+    val key: String get() = "$addonId::$type::$catalogId"
+    val displayLabel: String get() = "$addonName • $catalogName"
+}
 
 data class AggregatedStreamsResult(
     val groups: List<AddonStreamGroup> = emptyList(),
@@ -290,6 +306,116 @@ class AddonRepository internal constructor(
             .filter { it.url.isNotBlank() }
             .distinctBy { it.url.trim() }
     }
+
+    suspend fun getCatalogOptions(mediaType: String): List<StremioCatalogOption> {
+        val enabledAddons = addonDao.getEnabledOnce()
+        return buildCatalogOptions(enabledAddons, mediaType)
+    }
+
+    fun observeCatalogOptions(mediaType: String): Flow<List<StremioCatalogOption>> =
+        addonDao.getEnabled().map { enabledAddons ->
+            buildCatalogOptions(enabledAddons, mediaType)
+        }
+
+    suspend fun fetchCatalogItems(
+        option: StremioCatalogOption,
+        genre: String? = null,
+        search: String? = null,
+    ): List<StremioMetaPreview> = try {
+        withTimeout(perAddonTimeoutMillis) {
+            addonClient.fetchCatalog(
+                manifestOrBaseUrl = option.manifestUrl,
+                type = option.type,
+                catalogId = option.catalogId,
+                searchQuery = search?.trim()?.takeIf { it.isNotEmpty() },
+                genre = genre?.trim()?.takeIf { it.isNotEmpty() && !it.equals("All", ignoreCase = true) },
+            )
+        }
+    } catch (ce: CancellationException) {
+        if (ce is TimeoutCancellationException) {
+            throw IllegalStateException(SafeNetworkError.summarize(ce), ce)
+        }
+        throw ce
+    } catch (t: Throwable) {
+        throw IllegalStateException(SafeNetworkError.summarize(t), t)
+    }
+
+    suspend fun fetchMetaFallback(
+        type: String,
+        id: String,
+        preferredAddonId: String? = null,
+    ): StremioMetaDetail? {
+        val stremioType = normalizeStremioMediaType(type)
+        val enabledAddons = addonDao.getEnabledOnce()
+        if (enabledAddons.isEmpty()) return null
+
+        val orderedAddons = buildList {
+            if (!preferredAddonId.isNullOrBlank()) {
+                enabledAddons.firstOrNull { it.id == preferredAddonId }?.let(::add)
+            }
+            val metaDeclared = enabledAddons.filter { addon ->
+                parseResources(addon.resourcesJson).any { it.equals("meta", ignoreCase = true) }
+            }
+            val candidates = if (metaDeclared.isNotEmpty()) metaDeclared else enabledAddons
+            candidates.forEach { addon ->
+                if (none { it.id == addon.id }) add(addon)
+            }
+        }
+
+        for (addon in orderedAddons) {
+            val detail = try {
+                withTimeout(perAddonTimeoutMillis) {
+                    addonClient.fetchMeta(
+                        manifestOrBaseUrl = addon.manifestUrl,
+                        type = stremioType,
+                        id = id,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                if (ce is TimeoutCancellationException) null else throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (detail != null) return detail
+        }
+        return null
+    }
+
+    private fun buildCatalogOptions(
+        enabledAddons: List<AddonEntity>,
+        mediaType: String,
+    ): List<StremioCatalogOption> {
+        val stremioType = normalizeStremioMediaType(mediaType)
+        return enabledAddons.flatMap { addon ->
+            parseCatalogs(addon.catalogsJson)
+                .filter { catalog ->
+                    catalog.type.equals(stremioType, ignoreCase = true) &&
+                        catalog.extra.none { it.name.equals("search", ignoreCase = true) && it.isRequired }
+                }
+                .map { catalog ->
+                    val genreExtra = catalog.extra.firstOrNull { it.name.equals("genre", ignoreCase = true) }
+                    val supportsSearch = catalog.extra.any { it.name.equals("search", ignoreCase = true) }
+                    val displayName = catalog.name?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: catalog.id.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.uppercase() }
+                    StremioCatalogOption(
+                        addonId = addon.id,
+                        addonName = addon.name,
+                        manifestUrl = addon.manifestUrl,
+                        type = catalog.type,
+                        catalogId = catalog.id,
+                        catalogName = displayName,
+                        genres = genreExtra?.options.orEmpty(),
+                        supportsSearch = supportsSearch,
+                    )
+                }
+        }
+    }
+
+    private fun normalizeStremioMediaType(raw: String): String =
+        when (raw.trim().lowercase()) {
+            "tv", "series", "show" -> "series"
+            else -> "movie"
+        }
 
     fun parseResources(resourcesJson: String?): List<String> {
         val raw = resourcesJson?.trim().orEmpty()

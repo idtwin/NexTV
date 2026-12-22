@@ -1,8 +1,11 @@
 package com.nextv.feature.vod
 
+import com.nextv.data.addons.StremioCatalogOption
+import com.nextv.data.addons.StremioMetaPreview
 import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.data.db.entity.vodMediaKey
+import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.TmdbMediaSummaryDto
 import com.nextv.data.metadata.VodGenreOption
@@ -24,29 +27,57 @@ enum class VodCatalogFilter(
 
 enum class VodSortOption(
     val label: String,
+    val dropdownLabel: String,
     val movieDiscoverSort: String,
     val tvDiscoverSort: String,
 ) {
     TRENDING(
         label = "Trending",
+        dropdownLabel = "Trending Today",
         movieDiscoverSort = "popularity.desc",
         tvDiscoverSort = "popularity.desc",
     ),
     POPULAR(
         label = "Popular",
+        dropdownLabel = "Most Popular",
         movieDiscoverSort = "popularity.desc",
         tvDiscoverSort = "popularity.desc",
     ),
     TOP_RATED(
         label = "Top Rated",
+        dropdownLabel = "Top Rated",
         movieDiscoverSort = "vote_average.desc",
         tvDiscoverSort = "vote_average.desc",
     ),
     NEWEST(
         label = "Newest",
+        dropdownLabel = "Newest Releases",
         movieDiscoverSort = "primary_release_date.desc",
         tvDiscoverSort = "first_air_date.desc",
     ),
+    MOST_VOTED(
+        label = "Most Voted",
+        dropdownLabel = "Most Voted",
+        movieDiscoverSort = "vote_count.desc",
+        tvDiscoverSort = "vote_count.desc",
+    ),
+}
+
+sealed interface VodCatalogSource {
+    val key: String
+    val label: String
+
+    data object TmdbDiscover : VodCatalogSource {
+        override val key: String = "tmdb"
+        override val label: String = "TMDB Discover (Built-in)"
+    }
+
+    data class StremioCatalog(
+        val option: StremioCatalogOption,
+    ) : VodCatalogSource {
+        override val key: String get() = option.key
+        override val label: String get() = option.displayLabel
+    }
 }
 
 enum class HomeMediaFilter(val label: String) {
@@ -60,27 +91,56 @@ data class VodFilterState(
     val mediaFilter: HomeMediaFilter = HomeMediaFilter.ALL,
     val genreLabel: String = "All",
     val minRating: Double? = null,
+    val seasonalCollection: SeasonalCollection = SeasonalCollection.NONE,
+    val selectedGenres: Set<String> = emptySet(),
+    val catalogSource: VodCatalogSource = VodCatalogSource.TmdbDiscover,
 ) {
+    val effectiveGenres: Set<String>
+        get() = when {
+            selectedGenres.isNotEmpty() -> selectedGenres
+                .filterNot { it.equals("All", ignoreCase = true) || it.isBlank() }
+                .toSet()
+            !genreLabel.equals("All", ignoreCase = true) && genreLabel.isNotBlank() -> setOf(genreLabel)
+            else -> emptySet()
+        }
+
     val isDefault: Boolean
         get() = sort == VodSortOption.TRENDING &&
             mediaFilter == HomeMediaFilter.ALL &&
-            genreLabel.equals("All", ignoreCase = true) &&
-            minRating == null
+            effectiveGenres.isEmpty() &&
+            minRating == null &&
+            seasonalCollection == SeasonalCollection.NONE &&
+            catalogSource is VodCatalogSource.TmdbDiscover
 
     fun isDefaultForCatalog(includeMediaFilter: Boolean): Boolean =
         sort == VodSortOption.TRENDING &&
             (!includeMediaFilter || mediaFilter == HomeMediaFilter.ALL) &&
-            genreLabel.equals("All", ignoreCase = true) &&
-            minRating == null
+            effectiveGenres.isEmpty() &&
+            minRating == null &&
+            seasonalCollection == SeasonalCollection.NONE &&
+            catalogSource is VodCatalogSource.TmdbDiscover
 
-    fun selectedGenreOption(): VodGenreOption = TmdbGenreCatalog.findBrowseOption(genreLabel)
+    fun selectedGenreOption(): VodGenreOption {
+        val firstGenre = effectiveGenres.firstOrNull() ?: genreLabel
+        return TmdbGenreCatalog.findBrowseOption(firstGenre)
+    }
+
+    fun selectedGenreIds(isSeries: Boolean): List<Int> =
+        effectiveGenres
+            .mapNotNull { label ->
+                val option = TmdbGenreCatalog.findBrowseOption(label)
+                if (isSeries) option.tvGenreId else option.movieGenreId
+            }
+            .distinct()
 
     fun activeFilterCount(includeMediaFilter: Boolean): Int {
         var count = 0
         if (sort != VodSortOption.TRENDING) count++
         if (includeMediaFilter && mediaFilter != HomeMediaFilter.ALL) count++
-        if (!genreLabel.equals("All", ignoreCase = true)) count++
+        if (effectiveGenres.isNotEmpty()) count++
         if (minRating != null) count++
+        if (seasonalCollection != SeasonalCollection.NONE) count++
+        if (catalogSource is VodCatalogSource.StremioCatalog) count++
         return count
     }
 
@@ -89,15 +149,50 @@ data class VodFilterState(
             if (includeMediaFilter && mediaFilter != HomeMediaFilter.ALL) {
                 add(mediaFilter.label)
             }
+            if (catalogSource is VodCatalogSource.StremioCatalog) {
+                add(catalogSource.label)
+            }
+            if (seasonalCollection != SeasonalCollection.NONE) {
+                add(seasonalCollection.label)
+            }
             add(sort.label)
-            if (!genreLabel.equals("All", ignoreCase = true)) {
-                add(genreLabel)
+            val genres = effectiveGenres
+            if (genres.isNotEmpty()) {
+                add(genres.joinToString(" + "))
             }
             if (minRating != null) {
                 add("★ ${"%.1f".format(java.util.Locale.US, minRating)}+")
             }
         }
         return parts.joinToString(" • ")
+    }
+
+    fun withToggledGenre(genre: String): VodFilterState {
+        val clean = genre.trim()
+        if (clean.isEmpty() || clean.equals("All", ignoreCase = true)) {
+            return copy(genreLabel = "All", selectedGenres = emptySet())
+        }
+        val current = effectiveGenres.toMutableSet()
+        if (current.any { it.equals(clean, ignoreCase = true) }) {
+            current.removeAll { it.equals(clean, ignoreCase = true) }
+        } else {
+            current.add(clean)
+        }
+        return copy(
+            genreLabel = current.firstOrNull() ?: "All",
+            selectedGenres = current,
+        )
+    }
+
+    fun withPrimaryGenre(genre: String): VodFilterState {
+        val clean = genre.trim()
+        if (clean.isEmpty() || clean.equals("All", ignoreCase = true)) {
+            return copy(genreLabel = "All", selectedGenres = emptySet())
+        }
+        return copy(
+            genreLabel = clean,
+            selectedGenres = setOf(clean),
+        )
     }
 }
 
@@ -113,12 +208,44 @@ data class VodPosterItem(
     val overview: String = "",
     val genreNames: List<String> = emptyList(),
     val progressFraction: Float = 0f,
+    val imdbId: String? = null,
+    val stremioId: String? = null,
+    val stremioAddonId: String? = null,
 ) {
     val mediaKey: String
-        get() = vodMediaKey(mediaType, tmdbId)
+        get() = if (tmdbId > 0L) {
+            vodMediaKey(mediaType, tmdbId)
+        } else {
+            "stremio:${normalizeVodMediaType(mediaType)}:${stremioId?.takeIf { it.isNotBlank() } ?: title}"
+        }
 
     val typeBadgeLabel: String
         get() = if (normalizeVodMediaType(mediaType) == "tv") "SERIES" else "MOVIE"
+}
+
+fun StremioMetaPreview.toVodPosterItem(
+    forcedMediaType: String,
+    addonId: String,
+): VodPosterItem {
+    val normalizedType = normalizeVodMediaType(forcedMediaType)
+    val parsedRating = imdbRating?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+    val year = releaseInfo?.trim()?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+        ?: releaseInfo?.trim()?.takeIf { it.isNotEmpty() }
+    val cleanId = id.trim()
+    return VodPosterItem(
+        tmdbId = 0L,
+        mediaType = normalizedType,
+        title = name.ifBlank { "Untitled" },
+        posterUrl = poster?.trim()?.takeIf { it.isNotEmpty() },
+        backdropUrl = background?.trim()?.takeIf { it.isNotEmpty() } ?: poster?.trim()?.takeIf { it.isNotEmpty() },
+        yearLabel = year,
+        ratingLabel = parsedRating?.let(::formatTmdbRating),
+        rawRating = parsedRating,
+        overview = description?.trim().orEmpty(),
+        imdbId = cleanId.takeIf { it.startsWith("tt", ignoreCase = true) },
+        stremioId = cleanId,
+        stremioAddonId = addonId,
+    )
 }
 
 fun extractReleaseYear(rawDate: String?): String? =

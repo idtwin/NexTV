@@ -22,15 +22,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,6 +58,9 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.TvInlineSearchBar
+import com.nextv.ui.theme.CinematicGlassPillButton
+import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
 import com.nextv.ui.theme.NexTVBorder
@@ -76,7 +83,7 @@ fun LiveTvScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    if (uiState.totalChannelCount == 0) {
+    if (uiState.totalUnfilteredChannelCount == 0) {
         LiveTvEmptyState(
             title = "Live TV (IPTV)",
             message = "No IPTV channels are synced yet. Configure Xtream Codes or M3U/XMLTV in Settings and run Sync Now.",
@@ -88,10 +95,30 @@ fun LiveTvScreen(
         return
     }
 
+    var isFilterDrawerOpen by remember { mutableStateOf(false) }
+    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    val searchFocusRequester = remember { FocusRequester() }
+    val filterButtonRequester = remember { FocusRequester() }
+    val clearFiltersRequester = remember { FocusRequester() }
+
+    LaunchedEffect(isFilterDrawerOpen) {
+        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            withFrameNanos { }
+            runCatching { filterButtonRequester.requestFocus() }
+        }
+        wasFilterDrawerOpen = isFilterDrawerOpen
+    }
+
+    val filterCount = uiState.filterState.activeFilterCount()
+    val filterButtonLabel = if (filterCount > 0) "Filter & Sort ($filterCount)" else "Filter & Sort"
+    val activeProfileName = remember(uiState.profileOptions, uiState.filterState.profileId) {
+        uiState.profileOptions.firstOrNull { it.id == uiState.filterState.profileId }?.name
+    }
+
     val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
     val channelListState = rememberLazyListState()
-    val channelRowRequesters = remember(uiState.selectedCategoryId) {
+    val channelRowRequesters = remember(uiState.selectedCategoryId, uiState.filterState, uiState.searchQuery) {
         mutableMapOf<Long, FocusRequester>()
     }
     var lastFocusedChannelId by remember(uiState.selectedCategoryId) {
@@ -113,161 +140,269 @@ fun LiveTvScreen(
         channelRowRequesters.getOrPut(id) { FocusRequester() }
     }
 
-    Column(
+    Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(NexTVBackground),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = "Live TV Channels",
-                style = MaterialTheme.typography.headlineMedium,
-                color = NexTVTextPrimary,
-            )
-            Text(
-                text = "${uiState.channels.size} showing • ${uiState.totalChannelCount} total",
-                style = MaterialTheme.typography.labelMedium,
-                color = NexTVTextSecondary,
-            )
-        }
-
-        Row(
+        Column(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                .fillMaxSize()
+                .focusProperties { canFocus = !isFilterDrawerOpen }
+                .padding(horizontal = 20.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            LazyColumn(
-                modifier = Modifier
-                    .width(204.dp)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(vertical = 2.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                itemsIndexed(
-                    items = uiState.categories,
-                    key = { _, category -> category.id },
-                ) { index, category ->
-                    val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
-                    val isSelected = category.id == uiState.selectedCategoryId
-                    val isLast = index == uiState.categories.lastIndex
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp),
+                ) {
+                    Text(
+                        text = "Live TV Channels",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = NexTVTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val subtitle = buildList {
+                        add("${uiState.channels.size} showing • ${uiState.totalChannelCount} total")
+                        if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
+                            add(activeProfileName)
+                        }
+                        if (uiState.searchQuery.isNotBlank()) {
+                            add("Search: \"${uiState.searchQuery.trim()}\"")
+                        }
+                    }.joinToString(" • ")
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
 
-                    CategoryFilterCard(
-                        category = category,
-                        isSelected = isSelected,
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TvInlineSearchBar(
+                        query = uiState.searchQuery,
+                        onQueryChange = viewModel::updateSearchQuery,
+                        onClear = viewModel::clearSearchQuery,
+                        placeholder = "Channel, #, or show...",
+                        collapsedLabel = "Search",
+                        expandedWidth = 206.dp,
+                        height = 34.dp,
+                        searchFocusRequester = searchFocusRequester,
+                        leftFocusRequester = railFocusRequester,
+                        rightFocusRequester = filterButtonRequester,
+                        downFocusRequester = if (uiState.channels.isEmpty()) {
+                            clearFiltersRequester
+                        } else {
+                            activeCategoryRequester
+                        },
+                    )
+
+                    CinematicGlassPillButton(
+                        label = filterButtonLabel,
+                        leadingIcon = Icons.Rounded.FilterList,
+                        isSelected = filterCount > 0,
+                        onClick = { isFilterDrawerOpen = true },
+                        height = 34.dp,
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .focusRequester(requester)
-                            .then(
-                                if (isSelected) {
-                                    Modifier.focusRequester(contentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .focusRequester(filterButtonRequester)
                             .focusProperties {
-                                left = railFocusRequester
-                                right = if (uiState.channels.isNotEmpty() && targetChannelRequester != null) {
-                                    targetChannelRequester
+                                left = searchFocusRequester
+                                down = if (uiState.channels.isEmpty()) {
+                                    clearFiltersRequester
                                 } else {
-                                    FocusRequester.Cancel
-                                }
-                                if (isLast) {
-                                    down = FocusRequester.Cancel
-                                }
-                            }
-                            .onFocusChanged { focusState ->
-                                if (focusState.isFocused && !isSelected) {
-                                    viewModel.selectCategory(category.id)
+                                    targetChannelRequester ?: activeCategoryRequester
                                 }
                             },
-                        onClick = { viewModel.selectCategory(category.id) },
                     )
                 }
             }
 
-            Box(
+            Row(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexTVSurface)
-                    .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
-                    .padding(14.dp),
+                    .fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (uiState.channels.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.Center,
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Text(
-                            text = if (uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID) {
-                                "No favorite channels yet"
-                            } else {
-                                "No channels in this category"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            color = NexTVTextPrimary,
-                        )
-                        Text(
-                            text = "Select the star icon on any channel row to pin it to Favorites.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = NexTVTextSecondary,
+                LazyColumn(
+                    modifier = Modifier
+                        .width(204.dp)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                ) {
+                    itemsIndexed(
+                        items = uiState.categories,
+                        key = { _, category -> category.id },
+                    ) { index, category ->
+                        val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
+                        val isSelected = category.id == uiState.selectedCategoryId
+                        val isLast = index == uiState.categories.lastIndex
+
+                        CategoryFilterCard(
+                            category = category,
+                            isSelected = isSelected,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .focusRequester(requester)
+                                .then(
+                                    if (isSelected) {
+                                        Modifier.focusRequester(contentFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    if (index == 0) {
+                                        up = searchFocusRequester
+                                    }
+                                    right = when {
+                                        uiState.channels.isNotEmpty() && targetChannelRequester != null ->
+                                            targetChannelRequester
+                                        else -> clearFiltersRequester
+                                    }
+                                    if (isLast) {
+                                        down = FocusRequester.Cancel
+                                    }
+                                }
+                                .onFocusChanged { focusState ->
+                                    if (focusState.isFocused && !isSelected) {
+                                        viewModel.selectCategory(category.id)
+                                    }
+                                },
+                            onClick = { viewModel.selectCategory(category.id) },
                         )
                     }
-                } else {
-                    LazyColumn(
-                        state = channelListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .focusGroup()
-                            .then(
-                                if (targetChannelRequester != null) {
-                                    Modifier.focusRestorer(targetChannelRequester)
-                                } else {
-                                    Modifier
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(NexTVSurface)
+                        .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
+                        .padding(14.dp),
+                ) {
+                    if (uiState.channels.isEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            val hasActiveFilterOrSearch = uiState.searchQuery.isNotBlank() || !uiState.filterState.isDefault
+                            Text(
+                                text = when {
+                                    hasActiveFilterOrSearch -> "No matching channels"
+                                    uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID ->
+                                        "No favorite channels yet"
+                                    else -> "No channels in this category"
                                 },
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.channels,
-                            key = { _, row -> row.channel.id },
-                        ) { _, row ->
-                            val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
-                            ChannelBrowserRow(
-                                row = row,
-                                categoryFocusRequester = activeCategoryRequester,
-                                rowModifier = Modifier
-                                    .focusRequester(rowRequester)
-                                    .onFocusChanged { focusState ->
-                                        if (focusState.isFocused) {
-                                            lastFocusedChannelId = row.channel.id
-                                        }
-                                    },
-                                onPlay = { onLaunchPlayback(row.playbackRequest) },
-                                onToggleFavorite = {
-                                    viewModel.toggleFavorite(
-                                        channelId = row.channel.id,
-                                        isCurrentlyFavorite = row.channel.isFavorite,
-                                    )
-                                },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = NexTVTextPrimary,
                             )
+                            Text(
+                                text = if (hasActiveFilterOrSearch) {
+                                    "Try adjusting your search query, profile, or category filters."
+                                } else {
+                                    "Select the star icon on any channel row to pin it to Favorites."
+                                },
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = NexTVTextSecondary,
+                            )
+                            if (hasActiveFilterOrSearch) {
+                                CinematicPrimaryPillButton(
+                                    label = "Clear Filters",
+                                    icon = Icons.Rounded.RestartAlt,
+                                    onClick = viewModel::resetFilters,
+                                    height = 36.dp,
+                                    modifier = Modifier
+                                        .focusRequester(clearFiltersRequester)
+                                        .focusProperties {
+                                            left = activeCategoryRequester
+                                            up = filterButtonRequester
+                                        },
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            state = channelListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .focusGroup()
+                                .then(
+                                    if (targetChannelRequester != null) {
+                                        Modifier.focusRestorer(targetChannelRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            itemsIndexed(
+                                items = uiState.channels,
+                                key = { _, row -> row.channel.id },
+                            ) { index, row ->
+                                val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
+                                ChannelBrowserRow(
+                                    row = row,
+                                    categoryFocusRequester = activeCategoryRequester,
+                                    rowModifier = Modifier
+                                        .focusRequester(rowRequester)
+                                        .then(
+                                            if (index == 0) {
+                                                Modifier.focusProperties { up = filterButtonRequester }
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
+                                        .onFocusChanged { focusState ->
+                                            if (focusState.isFocused) {
+                                                lastFocusedChannelId = row.channel.id
+                                            }
+                                        },
+                                    onPlay = { onLaunchPlayback(row.playbackRequest) },
+                                    onToggleFavorite = {
+                                        viewModel.toggleFavorite(
+                                            channelId = row.channel.id,
+                                            isCurrentlyFavorite = row.channel.isFavorite,
+                                        )
+                                    },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+
+        LiveTvFilterSortDrawer(
+            isOpen = isFilterDrawerOpen,
+            currentFilter = uiState.filterState,
+            profileOptions = uiState.profileOptions,
+            categoriesForProfile = viewModel::getCategoriesForProfile,
+            countMatchingChannels = viewModel::countMatchingChannels,
+            onApply = viewModel::applyFilter,
+            onClearAll = viewModel::resetFilters,
+            onDismiss = { isFilterDrawerOpen = false },
+        )
     }
 }
 

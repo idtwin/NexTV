@@ -181,3 +181,11 @@ data class TmdbSeasonDetailDto(
     val seasonNumber: Int = 0,
     val episodes: List<TmdbEpisodeDto> = emptyList(),
 )
+
+@Serializable
+data class TmdbFindResponseDto(
+    @SerialName("movie_results")
+    val movieResults: List<TmdbMediaSummaryDto> = emptyList(),
+    @SerialName("tv_results")
+    val tvResults: List<TmdbMediaSummaryDto> = emptyList(),
+)

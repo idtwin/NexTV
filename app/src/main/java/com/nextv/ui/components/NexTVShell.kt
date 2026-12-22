@@ -108,6 +108,21 @@ fun NexTVShell(
             focusContentTrigger++
         }
     }
+    val navigateToStremioVodDetail: (String, String, String?) -> Unit = remember(navController) {
+        { stremioId, mediaType, addonId ->
+            navController.navigate(
+                NexTVRoute.VodDetail(
+                    tmdbId = 0L,
+                    mediaType = normalizeVodMediaType(mediaType),
+                    stremioId = stremioId,
+                    stremioAddonId = addonId,
+                ),
+            ) {
+                launchSingleTop = true
+            }
+            focusContentTrigger++
+        }
+    }
     val navigateBackFromDetail: () -> Unit = remember(navController) {
         {
             if (navController.popBackStack()) {
@@ -174,6 +189,7 @@ fun NexTVShell(
                     focusContentTrigger++
                 },
                 onOpenVodDetail = navigateToVodDetail,
+                onOpenStremioVodDetail = navigateToStremioVodDetail,
                 onNavigateBack = navigateBackFromDetail,
                 onLaunchPlayback = { request ->
                     if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {

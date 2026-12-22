@@ -7,9 +7,17 @@ import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.feature.livetv.LiveTvCategoryItem
+import com.nextv.feature.livetv.LiveTvFilterEngine
+import com.nextv.feature.livetv.LiveTvFilterState
+import com.nextv.feature.livetv.LiveTvProfileOption
+import com.nextv.feature.livetv.LiveTvSortOption
+import com.nextv.feature.livetv.LiveTvUiState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,6 +28,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
@@ -41,13 +50,32 @@ private data class EpgFocusState(
     val futureNotice: EpgFutureNotice? = null,
 )
 
+private data class EpgInteractiveFilter(
+    val categoryId: Long = LiveTvUiState.ALL_CATEGORY_ID,
+    val searchQuery: String = "",
+    val favoritesOnly: Boolean = false,
+    val hasLiveEpgOnly: Boolean = false,
+    val sortOption: LiveTvSortOption = LiveTvSortOption.CHANNEL_NUMBER,
+)
+
+private data class EpgSnapshot(
+    val sources: List<IptvSourceEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val channels: List<ChannelEntity> = emptyList(),
+    val activeTitlesByChannelId: Map<Long, String> = emptyMap(),
+)
+
 data class EpgUiState(
     val timeline: EpgTimelineWindow = EpgGridBuilder.buildTimelineWindow(System.currentTimeMillis()),
     val rows: List<EpgChannelRow> = emptyList(),
+    val totalUnfilteredChannelCount: Int = 0,
     val focusedChannel: ChannelEntity? = null,
     val focusedCell: EpgProgramCell? = null,
     val anchorEpochMs: Long = timeline.nowMs,
     val futureNotice: EpgFutureNotice? = null,
+    val searchQuery: String = "",
+    val filterState: LiveTvFilterState = LiveTvFilterState(),
+    val profileOptions: List<LiveTvProfileOption> = listOf(LiveTvProfileOption.ALL_ENABLED),
 )
 
 @HiltViewModel
@@ -58,7 +86,7 @@ class EpgViewModel internal constructor(
     private val nowProvider: () -> Long,
     categoryDao: CategoryDao? = null,
     iptvSourceDao: IptvSourceDao? = null,
-    vaultRepository: VaultRepository? = null,
+    private val vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -80,48 +108,96 @@ class EpgViewModel internal constructor(
     )
 
     private val focusState = MutableStateFlow(EpgFocusState())
+    private val interactiveFilter = MutableStateFlow(EpgInteractiveFilter())
+    private val profileOverride = MutableStateFlow<String?>(null)
+    private var hasLocalProfileOverride = false
+
+    @Volatile
+    private var latestSnapshot = EpgSnapshot()
 
     private val scopeFilterFlow = combine(
         iptvSourceDao?.getAll() ?: flowOf(emptyList()),
         categoryDao?.getAll() ?: flowOf(emptyList()),
         vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
-    ) { sources, categories, activeProfileId ->
-        Triple(sources, categories, activeProfileId)
+        profileOverride,
+    ) { sources, categories, vaultProfileId, overrideProfileId ->
+        Triple(sources, categories, if (hasLocalProfileOverride) overrideProfileId else vaultProfileId)
     }
 
     val uiState: StateFlow<EpgUiState> = combine(
         channelDao.getAll(),
         epgProgramDao.observeCount(),
         focusState,
+        interactiveFilter,
         scopeFilterFlow,
-    ) { rawChannels, _, currentFocus, (sources, categories, activeProfileId) ->
-        val channels = ActiveIptvFilter.filter(
-            sources = sources,
-            categories = categories,
-            channels = rawChannels,
-            activeProfileId = activeProfileId,
-        ).channels
+    ) { rawChannels, _, currentFocus, filterInputs, (sources, categories, activeProfileId) ->
         val nowMs = nowProvider()
         val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
         val anchorEpochMs = currentFocus.anchorEpochMs ?: nowMs
+
+        val allEnabledCount = ActiveIptvFilter.filter(
+            sources = sources,
+            categories = categories,
+            channels = rawChannels,
+            activeProfileId = null,
+        ).channels.size
+
+        val allEpgIds = rawChannels.mapNotNull { it.effectiveEpgChannelId }.distinct()
+        val programsByEpgId = if (allEpgIds.isEmpty()) {
+            emptyMap()
+        } else {
+            epgQueryHelper.loadProgramsInWindow(
+                epgChannelIds = allEpgIds,
+                windowStartEpoch = timeline.windowStartMs,
+                windowEndEpoch = timeline.windowEndMs,
+            )
+        }
+        val activeTitlesByChannelId = HashMap<Long, String>(rawChannels.size)
+        rawChannels.forEach { channel ->
+            val epgId = channel.effectiveEpgChannelId ?: return@forEach
+            val active = programsByEpgId[epgId]
+                .orEmpty()
+                .firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+            if (active != null) {
+                activeTitlesByChannelId[channel.id] = active.title
+            }
+        }
+
+        latestSnapshot = EpgSnapshot(
+            sources = sources,
+            categories = categories,
+            channels = rawChannels,
+            activeTitlesByChannelId = activeTitlesByChannelId,
+        )
+
+        val filterState = LiveTvFilterState(
+            profileId = activeProfileId,
+            categoryId = filterInputs.categoryId,
+            favoritesOnly = filterInputs.favoritesOnly,
+            hasLiveEpgOnly = filterInputs.hasLiveEpgOnly,
+            sortOption = filterInputs.sortOption,
+        )
+        val filterResult = LiveTvFilterEngine.filterAndSort(
+            sources = sources,
+            categories = categories,
+            channels = rawChannels,
+            activeProgramTitlesByChannelId = activeTitlesByChannelId,
+            filter = filterState,
+            searchQuery = filterInputs.searchQuery,
+        )
+        val channels = filterResult.matchingChannels.map { it.channel }
+        val profileOptions = LiveTvFilterEngine.buildProfileOptions(sources)
 
         if (channels.isEmpty()) {
             return@combine EpgUiState(
                 timeline = timeline,
                 rows = emptyList(),
+                totalUnfilteredChannelCount = allEnabledCount,
                 anchorEpochMs = anchorEpochMs,
                 futureNotice = currentFocus.futureNotice,
-            )
-        }
-
-        val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }
-        val programsByEpgId = if (epgIds.isEmpty()) {
-            emptyMap()
-        } else {
-            epgQueryHelper.loadProgramsInWindow(
-                epgChannelIds = epgIds,
-                windowStartEpoch = timeline.windowStartMs,
-                windowEndEpoch = timeline.windowEndMs,
+                searchQuery = filterInputs.searchQuery,
+                filterState = filterState.copy(categoryId = filterResult.resolvedCategoryId),
+                profileOptions = profileOptions,
             )
         }
 
@@ -149,16 +225,72 @@ class EpgViewModel internal constructor(
         EpgUiState(
             timeline = timeline,
             rows = rows,
+            totalUnfilteredChannelCount = allEnabledCount,
             focusedChannel = activeRow?.channel,
             focusedCell = activeCell,
             anchorEpochMs = anchorEpochMs,
             futureNotice = currentFocus.futureNotice,
+            searchQuery = filterInputs.searchQuery,
+            filterState = filterState.copy(categoryId = filterResult.resolvedCategoryId),
+            profileOptions = profileOptions,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = EpgUiState(),
     )
+
+    fun updateSearchQuery(query: String) {
+        interactiveFilter.value = interactiveFilter.value.copy(searchQuery = query)
+    }
+
+    fun clearSearchQuery() {
+        interactiveFilter.value = interactiveFilter.value.copy(searchQuery = "")
+    }
+
+    fun applyFilter(filter: LiveTvFilterState) {
+        hasLocalProfileOverride = true
+        profileOverride.value = filter.profileId
+        interactiveFilter.value = interactiveFilter.value.copy(
+            categoryId = filter.categoryId,
+            favoritesOnly = filter.favoritesOnly,
+            hasLiveEpgOnly = filter.hasLiveEpgOnly,
+            sortOption = filter.sortOption,
+        )
+        vaultRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.setActiveIptvProfile(filter.profileId)
+                hasLocalProfileOverride = false
+            }
+        }
+    }
+
+    fun resetFilters() {
+        clearSearchQuery()
+        applyFilter(LiveTvFilterState())
+    }
+
+    fun getCategoriesForProfile(profileId: String?): List<LiveTvCategoryItem> {
+        val snap = latestSnapshot
+        return LiveTvFilterEngine.buildCategoriesForProfile(
+            sources = snap.sources,
+            categories = snap.categories,
+            channels = snap.channels,
+            profileId = profileId,
+        )
+    }
+
+    fun countMatchingChannels(draft: LiveTvFilterState): Int {
+        val snap = latestSnapshot
+        return LiveTvFilterEngine.filterAndSort(
+            sources = snap.sources,
+            categories = snap.categories,
+            channels = snap.channels,
+            activeProgramTitlesByChannelId = snap.activeTitlesByChannelId,
+            filter = draft,
+            searchQuery = interactiveFilter.value.searchQuery,
+        ).matchingChannels.size
+    }
 
     fun onCellFocused(
         channel: ChannelEntity,

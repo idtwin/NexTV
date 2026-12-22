@@ -492,7 +492,8 @@ class HomeViewModel internal constructor(
             val genreOption = filter.selectedGenreOption()
             val useDiscover = !filter.genreLabel.equals("All", ignoreCase = true) ||
                 filter.minRating != null ||
-                filter.sort == VodSortOption.NEWEST
+                filter.sort == VodSortOption.NEWEST ||
+                filter.sort == VodSortOption.MOST_VOTED
 
             val (movieDtos, tvDtos) = supervisorScope {
                 val moviesDeferred = if (needMovies) {
@@ -510,7 +511,9 @@ class HomeViewModel internal constructor(
                                 VodSortOption.TRENDING -> tmdbApiClient.getTrendingMovies(apiKey, page = 1).results
                                 VodSortOption.POPULAR -> tmdbApiClient.getPopularMovies(apiKey, page = 1).results
                                 VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = 1).results
-                                VodSortOption.NEWEST -> tmdbApiClient.discoverMovies(
+                                VodSortOption.NEWEST,
+                                VodSortOption.MOST_VOTED,
+                                -> tmdbApiClient.discoverMovies(
                                     apiKeyOrToken = apiKey,
                                     sortBy = filter.sort.movieDiscoverSort,
                                     page = 1,
@@ -537,7 +540,9 @@ class HomeViewModel internal constructor(
                                 VodSortOption.TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = 1).results
                                 VodSortOption.POPULAR -> tmdbApiClient.getPopularTv(apiKey, page = 1).results
                                 VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedTv(apiKey, page = 1).results
-                                VodSortOption.NEWEST -> tmdbApiClient.discoverTv(
+                                VodSortOption.NEWEST,
+                                VodSortOption.MOST_VOTED,
+                                -> tmdbApiClient.discoverTv(
                                     apiKeyOrToken = apiKey,
                                     sortBy = filter.sort.tvDiscoverSort,
                                     page = 1,

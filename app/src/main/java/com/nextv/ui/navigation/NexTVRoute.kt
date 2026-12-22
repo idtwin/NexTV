@@ -45,6 +45,8 @@ sealed interface NexTVRoute {
     data class VodDetail(
         val tmdbId: Long,
         val mediaType: String,
+        val stremioId: String? = null,
+        val stremioAddonId: String? = null,
     ) : NexTVRoute
 }
 

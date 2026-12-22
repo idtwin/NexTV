@@ -25,6 +25,7 @@ fun NexTVNavHost(
     activeRailFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
+    onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
     onNavigateBack: () -> Unit,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     modifier: Modifier = Modifier,
@@ -65,6 +66,7 @@ fun NexTVNavHost(
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
+                onOpenStremioVodDetail = onOpenStremioVodDetail,
             )
         }
         composable<NexTVRoute.VodSeries> {
@@ -73,6 +75,7 @@ fun NexTVNavHost(
                 railFocusRequester = activeRailFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
+                onOpenStremioVodDetail = onOpenStremioVodDetail,
             )
         }
         composable<NexTVRoute.VodDetail> {

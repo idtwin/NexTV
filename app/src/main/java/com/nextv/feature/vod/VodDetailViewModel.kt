@@ -7,6 +7,7 @@ import androidx.navigation.toRoute
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
+import com.nextv.data.addons.StremioMetaDetail
 import com.nextv.data.addons.StremioStream
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.VodFavoriteDao
@@ -133,6 +134,8 @@ class VodDetailViewModel internal constructor(
     private val vaultRepository: VaultRepository,
     private val vodFavoriteDao: VodFavoriteDao,
     private val addonDao: AddonDao,
+    private val stremioId: String? = null,
+    private val stremioAddonId: String? = null,
 ) : ViewModel() {
 
     @Inject
@@ -153,10 +156,16 @@ class VodDetailViewModel internal constructor(
         vaultRepository = vaultRepository,
         vodFavoriteDao = vodFavoriteDao,
         addonDao = addonDao,
+        stremioId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioId,
+        stremioAddonId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioAddonId,
     )
 
     private val mediaType: String = normalizeVodMediaType(rawMediaType)
-    private val mediaKey: String = vodMediaKey(mediaType, tmdbId)
+    private val mediaKey: String = if (tmdbId > 0L) {
+        vodMediaKey(mediaType, tmdbId)
+    } else {
+        "stremio:$mediaType:${stremioId?.trim().orEmpty()}"
+    }
 
     private val _uiState = MutableStateFlow(
         VodDetailUiState(
@@ -196,18 +205,28 @@ class VodDetailViewModel internal constructor(
                 .distinctUntilChanged()
                 .collect { key ->
                     cachedTmdbKey = key
-                    if (key.isEmpty()) {
-                        detailJob?.cancel()
-                        seasonJob?.cancel()
-                        _uiState.update {
-                            it.copy(
-                                isLoadingDetail = false,
-                                needsTmdbSetup = true,
-                                errorMessage = "TMDB API key is required to load title details.",
-                            )
+                    val cleanStremioId = stremioId?.trim()?.takeIf { it.isNotEmpty() }
+                    when {
+                        tmdbId <= 0L && cleanStremioId != null -> {
+                            loadDetailsFromStremio(cleanStremioId)
                         }
-                    } else {
-                        loadDetails(apiKey = key)
+                        key.isEmpty() && cleanStremioId != null -> {
+                            loadDetailsFromStremio(cleanStremioId)
+                        }
+                        key.isEmpty() -> {
+                            detailJob?.cancel()
+                            seasonJob?.cancel()
+                            _uiState.update {
+                                it.copy(
+                                    isLoadingDetail = false,
+                                    needsTmdbSetup = true,
+                                    errorMessage = "TMDB API key is required to load title details.",
+                                )
+                            }
+                        }
+                        else -> {
+                            loadDetails(apiKey = key)
+                        }
                     }
                 }
         }
@@ -215,8 +234,11 @@ class VodDetailViewModel internal constructor(
 
     fun retryLoad() {
         val key = cachedTmdbKey
-        if (key.isNotEmpty()) {
-            loadDetails(key)
+        val cleanStremioId = stremioId?.trim()?.takeIf { it.isNotEmpty() }
+        when {
+            tmdbId <= 0L && cleanStremioId != null -> loadDetailsFromStremio(cleanStremioId)
+            key.isNotEmpty() -> loadDetails(key)
+            cleanStremioId != null -> loadDetailsFromStremio(cleanStremioId)
         }
     }
 
@@ -460,6 +482,123 @@ class VodDetailViewModel internal constructor(
 
     fun consumePlaybackRequest() {
         _uiState.update { it.copy(pendingPlaybackRequest = null) }
+    }
+
+    private fun loadDetailsFromStremio(targetStremioId: String) {
+        detailJob?.cancel()
+        detailJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingDetail = true,
+                    needsTmdbSetup = false,
+                    errorMessage = null,
+                )
+            }
+            try {
+                val addonType = if (mediaType == "tv") "series" else "movie"
+                val meta = addonRepository.fetchMetaFallback(
+                    type = addonType,
+                    id = targetStremioId,
+                    preferredAddonId = stremioAddonId,
+                )
+                if (meta == null) {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingDetail = false,
+                            errorMessage = "Unable to load metadata from configured Stremio add-ons.",
+                        )
+                    }
+                    return@launch
+                }
+                val content = meta.toDetailContent(mediaType = mediaType, fallbackImdbId = targetStremioId)
+                if (mediaType == "tv" && meta.videos.isNotEmpty()) {
+                    seasonCache.clear()
+                    meta.videos
+                        .groupBy { it.season ?: 1 }
+                        .forEach { (seasonNum, videos) ->
+                            seasonCache[seasonNum] = videos
+                                .sortedBy { it.episode ?: 0 }
+                                .mapIndexed { idx, video ->
+                                    VodEpisodeUi(
+                                        id = (seasonNum.toLong() * 1000L) + (video.episode ?: (idx + 1)),
+                                        seasonNumber = seasonNum,
+                                        episodeNumber = video.episode ?: (idx + 1),
+                                        name = video.title.ifBlank { "Episode ${video.episode ?: (idx + 1)}" },
+                                        overview = video.overview?.takeIf { it.isNotBlank() }
+                                            ?: "Select to resolve BYO add-on streams for this episode.",
+                                        airDate = video.released?.takeIf { it.isNotBlank() },
+                                        runtimeMinutes = null,
+                                        stillUrl = video.thumbnail?.takeIf { it.isNotBlank() },
+                                    )
+                                }
+                        }
+                }
+                val firstSeason = content.seasons.firstOrNull()?.seasonNumber ?: 1
+                _uiState.update {
+                    it.copy(
+                        isLoadingDetail = false,
+                        errorMessage = null,
+                        detail = content,
+                        selectedSeasonNumber = firstSeason,
+                        episodes = seasonCache[firstSeason].orEmpty(),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingDetail = false,
+                        errorMessage = SafeNetworkError.summarize(t),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun StremioMetaDetail.toDetailContent(
+        mediaType: String,
+        fallbackImdbId: String,
+    ): VodDetailContent {
+        val parsedRating = imdbRating?.trim()?.toDoubleOrNull()?.takeIf { it > 0.0 }
+        val year = releaseInfo?.trim()?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+            ?: releaseInfo?.trim()?.takeIf { it.isNotEmpty() }
+        val seasonTabs = if (mediaType == "tv") {
+            videos
+                .groupBy { it.season ?: 1 }
+                .entries
+                .sortedBy { it.key }
+                .map { (seasonNum, items) ->
+                    VodSeasonTabUi(
+                        seasonNumber = seasonNum,
+                        label = "Season $seasonNum",
+                        episodeCount = items.size,
+                    )
+                }
+        } else {
+            emptyList()
+        }
+        val cleanImdb = id.trim().takeIf { it.startsWith("tt", ignoreCase = true) } ?: fallbackImdbId
+        val seasonLabel = when {
+            seasonTabs.size == 1 -> "1 Season"
+            seasonTabs.size > 1 -> "${seasonTabs.size} Seasons"
+            else -> null
+        }
+        return VodDetailContent(
+            tmdbId = tmdbId.coerceAtLeast(0L),
+            mediaType = mediaType,
+            title = name.ifBlank { if (mediaType == "tv") "Untitled Series" else "Untitled Movie" },
+            overview = description?.takeIf { it.isNotBlank() } ?: "Loaded from your BYO Stremio add-on catalog.",
+            posterUrl = poster?.takeIf { it.isNotBlank() },
+            backdropUrl = background?.takeIf { it.isNotBlank() } ?: poster?.takeIf { it.isNotBlank() },
+            releaseYear = year,
+            ratingLabel = parsedRating?.let(::formatTmdbRating),
+            rawRating = parsedRating,
+            durationOrSeasonsLabel = seasonLabel,
+            genres = genres.filter { it.isNotBlank() }.take(4),
+            imdbId = cleanImdb,
+            seasons = seasonTabs,
+        )
     }
 
     private fun loadDetails(apiKey: String) {

@@ -1,6 +1,7 @@
 package com.nextv.data.addons
 
 import com.nextv.core.network.SafeNetworkError
+import com.nextv.data.db.entity.AddonEntity
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
@@ -133,13 +134,24 @@ class StremioAddonClient @Inject constructor(
         type: String,
         catalogId: String,
         searchQuery: String? = null,
+        genre: String? = null,
     ): List<StremioMetaPreview> {
         val base = requireBaseUrl(manifestOrBaseUrl)
         val cleanType = type.trim().encodeURLPathPart()
         val cleanCatalogId = catalogId.trim().encodeURLPathPart()
-        val extraSegment = searchQuery?.trim()?.takeIf { it.isNotEmpty() }?.let { query ->
-            "/search=${query.encodeURLPathPart()}"
-        }.orEmpty()
+        val extraParts = buildList {
+            genre?.trim()?.takeIf { it.isNotEmpty() }?.let { g ->
+                add("genre=${g.encodeURLPathPart()}")
+            }
+            searchQuery?.trim()?.takeIf { it.isNotEmpty() }?.let { query ->
+                add("search=${query.encodeURLPathPart()}")
+            }
+        }
+        val extraSegment = if (extraParts.isNotEmpty()) {
+            "/${extraParts.joinToString("&")}"
+        } else {
+            ""
+        }
 
         val root = executeGetJsonObject("$base/catalog/$cleanType/$cleanCatalogId$extraSegment.json")
         val metas = root["metas"] as? JsonArray ?: return emptyList()
@@ -159,6 +171,20 @@ class StremioAddonClient @Inject constructor(
             )
         }
     }
+
+    suspend fun getCatalog(
+        addon: AddonEntity,
+        type: String,
+        catalogId: String,
+        genre: String? = null,
+        search: String? = null,
+    ): List<StremioMetaPreview> = fetchCatalog(
+        manifestOrBaseUrl = addon.manifestUrl,
+        type = type,
+        catalogId = catalogId,
+        searchQuery = search,
+        genre = genre,
+    )
 
     suspend fun fetchMeta(
         manifestOrBaseUrl: String,

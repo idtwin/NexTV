@@ -187,6 +187,125 @@ class TmdbApiClient internal constructor(
         return decodeJson(body)
     }
 
+    suspend fun discoverMovies(
+        apiKeyOrToken: String,
+        query: TmdbDiscoverQuery,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val params = buildDiscoverParams(
+            query = query,
+            releaseDateParam = "primary_release_date.gte",
+        )
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/discover/movie",
+            queryParams = params,
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun discoverTv(
+        apiKeyOrToken: String,
+        query: TmdbDiscoverQuery,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val params = buildDiscoverParams(
+            query = query,
+            releaseDateParam = "first_air_date.gte",
+        )
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/discover/tv",
+            queryParams = params,
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun searchMovies(
+        apiKeyOrToken: String,
+        query: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return TmdbPagedResponse()
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/search/movie",
+            queryParams = mapOf(
+                "query" to cleanQuery,
+                "page" to page.coerceAtLeast(1).toString(),
+                "include_adult" to "false",
+            ),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun searchTv(
+        apiKeyOrToken: String,
+        query: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val cleanQuery = query.trim()
+        if (cleanQuery.isEmpty()) return TmdbPagedResponse()
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/search/tv",
+            queryParams = mapOf(
+                "query" to cleanQuery,
+                "page" to page.coerceAtLeast(1).toString(),
+                "include_adult" to "false",
+            ),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun findByImdbId(
+        apiKeyOrToken: String,
+        imdbId: String,
+    ): TmdbFindResponseDto {
+        val cleanImdb = imdbId.trim()
+        if (cleanImdb.isEmpty()) return TmdbFindResponseDto()
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/find/$cleanImdb",
+            queryParams = mapOf("external_source" to "imdb_id"),
+        )
+        return decodeJson(body)
+    }
+
+    private fun buildDiscoverParams(
+        query: TmdbDiscoverQuery,
+        releaseDateParam: String,
+    ): Map<String, String> = buildMap {
+        put("page", query.page.coerceAtLeast(1).toString())
+        put("include_adult", "false")
+        put("sort_by", query.sortBy)
+        when {
+            query.genreIds.isNotEmpty() -> {
+                put("with_genres", query.genreIds.distinct().joinToString(","))
+            }
+            query.orGenreIds.isNotEmpty() -> {
+                put("with_genres", query.orGenreIds.distinct().joinToString("|"))
+            }
+        }
+        if (query.keywordIds.isNotEmpty()) {
+            put("with_keywords", query.keywordIds.distinct().joinToString(","))
+        }
+        if (query.minRating != null) {
+            put("vote_average.gte", "%.1f".format(java.util.Locale.US, query.minRating))
+        }
+        val voteCountGte = query.minVoteCount
+            ?: if (query.sortBy == "vote_average.desc" || query.minRating != null) {
+                DEFAULT_TOP_RATED_VOTE_COUNT
+            } else {
+                null
+            }
+        if (voteCountGte != null && voteCountGte > 0) {
+            put("vote_count.gte", voteCountGte.toString())
+        }
+        if (!query.releaseDateGte.isNullOrBlank()) {
+            put(releaseDateParam, query.releaseDateGte.trim())
+        }
+    }
+
     suspend fun searchMulti(
         apiKeyOrToken: String,
         query: String,
@@ -317,6 +436,7 @@ class TmdbApiClient internal constructor(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.themoviedb.org/3"
+        const val DEFAULT_TOP_RATED_VOTE_COUNT = 150
     }
 }
 

@@ -7,7 +7,10 @@ import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.db.entity.EpgProgramEntity
+import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.feature.epg.EpgGridBuilder
@@ -42,15 +45,34 @@ data class LiveTvChannelRowUi(
 
 data class LiveTvUiState(
     val totalChannelCount: Int = 0,
+    val totalUnfilteredChannelCount: Int = 0,
     val categories: List<LiveTvCategoryItem> = emptyList(),
     val selectedCategoryId: Long = ALL_CATEGORY_ID,
     val channels: List<LiveTvChannelRowUi> = emptyList(),
+    val searchQuery: String = "",
+    val filterState: LiveTvFilterState = LiveTvFilterState(),
+    val profileOptions: List<LiveTvProfileOption> = listOf(LiveTvProfileOption.ALL_ENABLED),
 ) {
     companion object {
         const val ALL_CATEGORY_ID = -1L
         const val FAVORITES_CATEGORY_ID = -2L
     }
 }
+
+private data class LiveTvSnapshot(
+    val sources: List<IptvSourceEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val channels: List<ChannelEntity> = emptyList(),
+    val activeProgramsByChannelId: Map<Long, EpgProgramEntity> = emptyMap(),
+)
+
+private data class LiveTvInteractiveFilter(
+    val categoryId: Long = LiveTvUiState.ALL_CATEGORY_ID,
+    val searchQuery: String = "",
+    val favoritesOnly: Boolean = false,
+    val hasLiveEpgOnly: Boolean = false,
+    val sortOption: LiveTvSortOption = LiveTvSortOption.CHANNEL_NUMBER,
+)
 
 @HiltViewModel
 class LiveTvViewModel internal constructor(
@@ -60,7 +82,7 @@ class LiveTvViewModel internal constructor(
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
     iptvSourceDao: IptvSourceDao? = null,
-    vaultRepository: VaultRepository? = null,
+    private val vaultRepository: VaultRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -81,103 +103,95 @@ class LiveTvViewModel internal constructor(
         vaultRepository = vaultRepository,
     )
 
-    private val selectedCategoryId = MutableStateFlow(LiveTvUiState.ALL_CATEGORY_ID)
+    private val interactiveFilter = MutableStateFlow(LiveTvInteractiveFilter())
+    private val profileOverride = MutableStateFlow<String?>(null)
+    private var hasLocalProfileOverride = false
+
+    @Volatile
+    private var latestSnapshot = LiveTvSnapshot()
 
     private val profileScopeFlow = combine(
         iptvSourceDao?.getAll() ?: flowOf(emptyList()),
         vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
-    ) { sources, activeProfileId ->
-        sources to activeProfileId
+        profileOverride,
+    ) { sources, vaultProfileId, overrideProfileId ->
+        Triple(sources, if (hasLocalProfileOverride) overrideProfileId else vaultProfileId, vaultProfileId)
     }
 
     val uiState: StateFlow<LiveTvUiState> = combine(
         channelDao.getAll(),
         categoryDao.getAll(),
         epgProgramDao.observeCount(),
-        selectedCategoryId,
+        interactiveFilter,
         profileScopeFlow,
-    ) { rawChannels, rawCategories, _, requestedCategoryId, (sources, activeProfileId) ->
-        val filtered = ActiveIptvFilter.filter(
+    ) { rawChannels, rawCategories, _, filterInputs, (sources, activeProfileId, _) ->
+        val allEnabledCount = ActiveIptvFilter.filter(
             sources = sources,
             categories = rawCategories,
             channels = rawChannels,
-            activeProfileId = activeProfileId,
-        )
-        val allChannels = filtered.channels
-        val dbCategories = filtered.categories
-
-        val countsByCat = allChannels
-            .mapNotNull { it.categoryId }
-            .groupingBy { it }
-            .eachCount()
-
-        val favoritesCount = allChannels.count { it.isFavorite }
-        val categoryItems = buildList {
-            add(
-                LiveTvCategoryItem(
-                    id = LiveTvUiState.ALL_CATEGORY_ID,
-                    name = "All Channels",
-                    channelCount = allChannels.size,
-                ),
-            )
-            add(
-                LiveTvCategoryItem(
-                    id = LiveTvUiState.FAVORITES_CATEGORY_ID,
-                    name = "Favorites",
-                    channelCount = favoritesCount,
-                ),
-            )
-            dbCategories.forEach { cat ->
-                val count = countsByCat[cat.id] ?: 0
-                if (count > 0 || cat.type.equals("LIVE", ignoreCase = true)) {
-                    add(
-                        LiveTvCategoryItem(
-                            id = cat.id,
-                            name = cat.name,
-                            channelCount = count,
-                        ),
-                    )
-                }
-            }
-        }
-
-        val validCategoryId = if (categoryItems.any { it.id == requestedCategoryId }) {
-            requestedCategoryId
-        } else {
-            LiveTvUiState.ALL_CATEGORY_ID
-        }
-
-        val filteredChannels = when (validCategoryId) {
-            LiveTvUiState.ALL_CATEGORY_ID -> allChannels
-            LiveTvUiState.FAVORITES_CATEGORY_ID -> allChannels.filter { it.isFavorite }
-            else -> allChannels.filter { it.categoryId == validCategoryId }
-        }
+            activeProfileId = null,
+        ).channels.size
 
         val nowMs = nowProvider()
-        val epgIds = filteredChannels.mapNotNull { it.effectiveEpgChannelId }
-        val programsByEpgId = if (epgIds.isEmpty()) {
+        val allEpgIds = rawChannels.mapNotNull { it.effectiveEpgChannelId }.distinct()
+        val programsByEpgId = if (allEpgIds.isEmpty()) {
             emptyMap()
         } else {
             epgQueryHelper.loadProgramsInWindow(
-                epgChannelIds = epgIds,
+                epgChannelIds = allEpgIds,
                 windowStartEpoch = nowMs - EPG_LOOKUP_PADDING_MS,
                 windowEndEpoch = nowMs + EPG_LOOKUP_PADDING_MS,
             )
         }
+        val activeProgramsByChannelId = HashMap<Long, EpgProgramEntity>(rawChannels.size)
+        val activeTitlesByChannelId = HashMap<Long, String>(rawChannels.size)
+        rawChannels.forEach { channel ->
+            val epgId = channel.effectiveEpgChannelId ?: return@forEach
+            val programs = programsByEpgId[epgId].orEmpty()
+            val active = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+            if (active != null) {
+                activeProgramsByChannelId[channel.id] = active
+                activeTitlesByChannelId[channel.id] = active.title
+            }
+        }
 
-        val orderedIds = filteredChannels.map { it.id }
-        val categoryScopeId = validCategoryId.takeIf { it > 0L }
+        latestSnapshot = LiveTvSnapshot(
+            sources = sources,
+            categories = rawCategories,
+            channels = rawChannels,
+            activeProgramsByChannelId = activeProgramsByChannelId,
+        )
 
-        val rows = filteredChannels.mapIndexed { index, channel ->
-            val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
-            val activeProgram = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+        val filterState = LiveTvFilterState(
+            profileId = activeProfileId,
+            categoryId = filterInputs.categoryId,
+            favoritesOnly = filterInputs.favoritesOnly,
+            hasLiveEpgOnly = filterInputs.hasLiveEpgOnly,
+            sortOption = filterInputs.sortOption,
+        )
+
+        val result = LiveTvFilterEngine.filterAndSort(
+            sources = sources,
+            categories = rawCategories,
+            channels = rawChannels,
+            activeProgramTitlesByChannelId = activeTitlesByChannelId,
+            filter = filterState,
+            searchQuery = filterInputs.searchQuery,
+        )
+
+        val orderedIds = result.matchingChannels.map { it.channel.id }
+        val categoryScopeId = result.resolvedCategoryId.takeIf { it > 0L }
+
+        val rows = result.matchingChannels.map { item ->
+            val channel = item.channel
+            val activeProgram = activeProgramsByChannelId[channel.id]
             val progress = activeProgram?.let {
                 EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
             } ?: 0f
 
             LiveTvChannelRowUi(
                 channel = channel,
-                displayNumber = channel.effectiveChannelNumber ?: (index + 1),
+                displayNumber = item.displayNumber,
                 currentProgramTitle = activeProgram?.title ?: EpgGridBuilder.NO_GUIDE_TITLE,
                 currentProgramTimeRange = activeProgram?.let {
                     EpgQueryHelper.formatClockRange(it.startEpoch, it.endEpoch)
@@ -197,10 +211,14 @@ class LiveTvViewModel internal constructor(
         }
 
         LiveTvUiState(
-            totalChannelCount = allChannels.size,
-            categories = categoryItems,
-            selectedCategoryId = validCategoryId,
+            totalChannelCount = result.profileChannels.size,
+            totalUnfilteredChannelCount = allEnabledCount,
+            categories = result.categoryItems,
+            selectedCategoryId = result.resolvedCategoryId,
             channels = rows,
+            searchQuery = filterInputs.searchQuery,
+            filterState = filterState.copy(categoryId = result.resolvedCategoryId),
+            profileOptions = LiveTvFilterEngine.buildProfileOptions(sources),
         )
     }.stateIn(
         scope = viewModelScope,
@@ -209,7 +227,60 @@ class LiveTvViewModel internal constructor(
     )
 
     fun selectCategory(categoryId: Long) {
-        selectedCategoryId.value = categoryId
+        interactiveFilter.value = interactiveFilter.value.copy(categoryId = categoryId)
+    }
+
+    fun updateSearchQuery(query: String) {
+        interactiveFilter.value = interactiveFilter.value.copy(searchQuery = query)
+    }
+
+    fun clearSearchQuery() {
+        interactiveFilter.value = interactiveFilter.value.copy(searchQuery = "")
+    }
+
+    fun applyFilter(filter: LiveTvFilterState) {
+        hasLocalProfileOverride = true
+        profileOverride.value = filter.profileId
+        interactiveFilter.value = interactiveFilter.value.copy(
+            categoryId = filter.categoryId,
+            favoritesOnly = filter.favoritesOnly,
+            hasLiveEpgOnly = filter.hasLiveEpgOnly,
+            sortOption = filter.sortOption,
+        )
+        vaultRepository?.let { repo ->
+            viewModelScope.launch {
+                repo.setActiveIptvProfile(filter.profileId)
+                hasLocalProfileOverride = false
+            }
+        }
+    }
+
+    fun resetFilters() {
+        clearSearchQuery()
+        applyFilter(LiveTvFilterState())
+    }
+
+    fun getCategoriesForProfile(profileId: String?): List<LiveTvCategoryItem> {
+        val snap = latestSnapshot
+        return LiveTvFilterEngine.buildCategoriesForProfile(
+            sources = snap.sources,
+            categories = snap.categories,
+            channels = snap.channels,
+            profileId = profileId,
+        )
+    }
+
+    fun countMatchingChannels(draft: LiveTvFilterState): Int {
+        val snap = latestSnapshot
+        val titles = snap.activeProgramsByChannelId.mapValues { it.value.title }
+        return LiveTvFilterEngine.filterAndSort(
+            sources = snap.sources,
+            categories = snap.categories,
+            channels = snap.channels,
+            activeProgramTitlesByChannelId = titles,
+            filter = draft,
+            searchQuery = interactiveFilter.value.searchQuery,
+        ).matchingChannels.size
     }
 
     fun toggleFavorite(channelId: Long, isCurrentlyFavorite: Boolean) {
