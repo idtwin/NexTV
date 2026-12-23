@@ -79,7 +79,7 @@ fun NavigationRail(
     )
     val showLabels = railWidth >= LABEL_REVEAL_THRESHOLD
     val capsuleShape = RoundedCornerShape(26.dp)
-    val capsuleBorder = Color.White.copy(alpha = if (isRailFocused) 0.26f else 0.16f)
+    val capsuleBorder = Color.White.copy(alpha = if (isRailFocused) 0.24f else 0.10f)
     val capsuleFill = if (isRailFocused) {
         CinematicGlass.RailFillExpanded
     } else {
@@ -101,7 +101,7 @@ fun NavigationRail(
             .background(capsuleFill)
             .background(CinematicGlass.RailSheen)
             .border(1.dp, capsuleBorder, capsuleShape)
-            .padding(horizontal = 6.dp, vertical = 14.dp),
+            .padding(vertical = 14.dp),
     ) {
         Column(
             modifier = Modifier
@@ -160,6 +160,7 @@ private fun RailNavButton(
             onClick = onActivate,
             modifier = Modifier
                 .fillMaxSize()
+                .padding(horizontal = 7.dp)
                 .focusRequester(focusRequester)
                 .focusProperties { canFocus = focusEnabled }
                 .onFocusChanged { focusState ->
@@ -239,12 +240,12 @@ private fun RailNavButton(
             }
         }
 
-        // Crisp vertical white indicator bar on the capsule edge for the active destination
+        // Crisp vertical indicator bar anchored outside the focus highlight on the rail's outer left edge
         if (isSelected) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .padding(end = 1.dp)
+                    .align(Alignment.CenterStart)
+                    .padding(start = 1.dp)
                     .width(3.dp)
                     .height(20.dp)
                     .clip(CircleShape)
@@ -254,6 +255,6 @@ private fun RailNavButton(
     }
 }
 
-private val COLLAPSED_RAIL_WIDTH = 52.dp
+private val COLLAPSED_RAIL_WIDTH = 56.dp
 private val EXPANDED_RAIL_WIDTH = 220.dp
 private val LABEL_REVEAL_THRESHOLD = 116.dp

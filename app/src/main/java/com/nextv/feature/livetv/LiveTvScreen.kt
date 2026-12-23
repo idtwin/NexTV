@@ -363,11 +363,7 @@ fun LiveTvScreen(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(NexTVSurface)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
-                        .padding(14.dp),
+                        .fillMaxHeight(),
                 ) {
                     if (uiState.channels.isEmpty()) {
                         Column(
@@ -608,18 +604,18 @@ private fun ChannelBrowserRow(
             onClick = onPlay,
             modifier = rowModifier
                 .weight(1f)
-                .height(70.dp)
+                .height(68.dp)
                 .focusProperties { left = categoryFocusRequester },
             shape = ClickableSurfaceDefaults.shape(shape = rowShape),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVBackground,
+                containerColor = Color(0xFF101216),
                 contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
+                focusedContainerColor = Color(0xFF1B1E24),
+                focusedContentColor = Color.White,
             ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.012f),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = rowShape),
+                border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = rowShape),
                 focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = rowShape),
             ),
         ) {
@@ -683,14 +679,14 @@ private fun ChannelBrowserRow(
                         }
                     }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(3.dp)
-                            .clip(RoundedCornerShape(2.dp))
-                            .background(NexTVBorder),
-                    ) {
-                        if (row.hasGuideData && row.progressFraction > 0f) {
+                    if (row.hasGuideData && row.progressFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x1FFFFFFF)),
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(row.progressFraction.coerceIn(0f, 1f))
@@ -706,17 +702,17 @@ private fun ChannelBrowserRow(
         val favShape = RoundedCornerShape(10.dp)
         Surface(
             onClick = onToggleFavorite,
-            modifier = Modifier.size(width = 52.dp, height = 70.dp),
+            modifier = Modifier.size(width = 52.dp, height = 68.dp),
             shape = ClickableSurfaceDefaults.shape(shape = favShape),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVBackground,
+                containerColor = Color(0xFF101216),
                 contentColor = if (row.channel.isFavorite) NexTVAmber else NexTVTextSecondary,
-                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContainerColor = Color(0xFF1B1E24),
                 focusedContentColor = NexTVAmber,
             ),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = favShape),
+                border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = favShape),
                 focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = favShape),
             ),
         ) {

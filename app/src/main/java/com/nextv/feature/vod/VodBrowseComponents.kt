@@ -1,10 +1,12 @@
 package com.nextv.feature.vod
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -72,6 +74,8 @@ import coil3.compose.AsyncImage
 import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.player.PlaybackRequest
+import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.HairlineFilterItem
 import com.nextv.ui.components.HairlineFilterStrip
 import com.nextv.ui.components.MinimalFilterMenuDialog
@@ -95,6 +99,7 @@ fun VodBrowseScreen(
     onOpenSettings: () -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
+    onLaunchPlayback: (PlaybackRequest) -> Unit = {},
     viewModel: VodBrowseViewModel = hiltViewModel(),
 ) {
     LaunchedEffect(kind) {
@@ -102,6 +107,16 @@ fun VodBrowseScreen(
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(uiState.pendingPlaybackRequest) {
+        val req = uiState.pendingPlaybackRequest ?: return@LaunchedEffect
+        onLaunchPlayback(req)
+        viewModel.consumePendingPlaybackRequest()
+    }
+
+    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+        viewModel.cancelSmartPlay()
+    }
 
     LaunchedEffect(uiState.pendingDetailNav) {
         val nav = uiState.pendingDetailNav ?: return@LaunchedEffect
@@ -275,11 +290,25 @@ fun VodBrowseScreen(
                 .fillMaxSize()
                 .background(CinematicGlass.ObsidianGround.copy(alpha = 0.28f)),
         )
+        // Soft top dark gradient scrim so white header and search bar stay 100% legible over bright backdrops
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(128.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0xE608090C),
+                        0.60f to Color(0x8808090C),
+                        1.0f to Color.Transparent,
+                    ),
+                ),
+        )
 
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = activeFilterMenuId == null }
+                .focusProperties { canFocus = activeFilterMenuId == null && uiState.smartPlayCurtain == null }
                 .padding(start = 84.dp, end = 24.dp, top = 52.dp, bottom = 10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
@@ -394,26 +423,14 @@ fun VodBrowseScreen(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.widthIn(max = 520.dp),
                         )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
-                        ) {
-                            if (metadataParts.isNotEmpty()) {
-                                Text(
-                                    text = metadataParts.joinToString(" • "),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = Color.White.copy(alpha = 0.82f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                            CinematicMicroBadge(text = focused.typeBadgeLabel)
-                            CinematicMicroBadge(
-                                text = if (focused.tmdbId > 0L) "TMDB" else "STREMIO",
+                        if (metadataParts.isNotEmpty()) {
+                            Text(
+                                text = metadataParts.joinToString(" • "),
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp),
+                                color = Color(0xFFB8BDC7),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
-                            if (uiState.hasRealDebridToken) {
-                                CinematicMicroBadge(text = "RD")
-                            }
                         }
                     }
 
@@ -424,7 +441,7 @@ fun VodBrowseScreen(
                         CinematicPrimaryPillButton(
                             label = if (uiState.isResolvingDetail) "Opening..." else "Play",
                             icon = Icons.Rounded.PlayArrow,
-                            onClick = { viewModel.onPosterClicked(focused) },
+                            onClick = { viewModel.onSpotlightPlayClicked(focused) },
                             height = 34.dp,
                             modifier = Modifier
                                 .focusRequester(heroPlayRequester)
@@ -726,6 +743,17 @@ fun VodBrowseScreen(
                     onDismiss = { activeFilterMenuId = null },
                 )
             }
+        }
+
+        uiState.smartPlayCurtain?.let { curtain ->
+            NexTVCinemaCurtain(
+                visible = true,
+                title = curtain.title,
+                subtitle = curtain.subtitle,
+                backdropUrl = curtain.backdropUrl,
+                clearLogoUrl = curtain.clearLogoUrl,
+                stage = curtain.stage,
+            )
         }
     }
 }

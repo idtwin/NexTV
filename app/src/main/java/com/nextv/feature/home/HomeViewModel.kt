@@ -30,7 +30,11 @@ import com.nextv.feature.vod.VodSortOption
 import com.nextv.feature.vod.extractReleaseYear
 import com.nextv.feature.vod.formatTmdbRating
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.SmartPlayCurtainUi
+import com.nextv.player.SmartResolveOutcome
+import com.nextv.player.SmartVodPlaybackResolver
 import com.nextv.player.formatDurationMs
+import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -169,6 +173,9 @@ data class HomeUiState(
     val isTmdbLoading: Boolean = false,
     val tmdbError: String? = null,
     val epgPreview: HomeEpgPreview = HomeEpgPreview(),
+    val smartPlayCurtain: SmartPlayCurtainUi? = null,
+    val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
+    val pendingDetailFallback: Pair<Long, String>? = null,
 )
 
 private data class HomeTmdbCacheState(
@@ -200,9 +207,10 @@ class HomeViewModel internal constructor(
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
     private val vodFavoriteDao: VodFavoriteDao? = null,
-    categoryDao: CategoryDao? = null,
+    private val categoryDao: CategoryDao? = null,
     iptvSourceDao: IptvSourceDao? = null,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
+    private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
 ) : ViewModel() {
 
     @Inject
@@ -217,6 +225,7 @@ class HomeViewModel internal constructor(
         tmdbApiClient: TmdbApiClient,
         epgQueryHelper: EpgQueryHelper,
         watchTrackingRepository: WatchTrackingRepository,
+        smartVodPlaybackResolver: SmartVodPlaybackResolver,
     ) : this(
         channelDao = channelDao,
         epgProgramDao = epgProgramDao,
@@ -229,12 +238,17 @@ class HomeViewModel internal constructor(
         categoryDao = categoryDao,
         iptvSourceDao = iptvSourceDao,
         watchTrackingRepository = watchTrackingRepository,
+        smartVodPlaybackResolver = smartVodPlaybackResolver,
     )
 
     private val tmdbCacheState = MutableStateFlow(HomeTmdbCacheState())
     private val selectedSpotlightKey = MutableStateFlow<String?>(null)
     private val activeFilterState = MutableStateFlow(VodFilterState())
+    private val smartPlayCurtainFlow = MutableStateFlow<SmartPlayCurtainUi?>(null)
+    private val pendingPlaybackFlow = MutableStateFlow<PlaybackRequest.VodStream?>(null)
+    private val pendingDetailFallbackFlow = MutableStateFlow<Pair<Long, String>?>(null)
     private var fetchJob: Job? = null
+    private var smartPlayJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -319,15 +333,28 @@ class HomeViewModel internal constructor(
         sources to categories
     }
 
+    private val smartPlayOverlayFlow = combine(
+        smartPlayCurtainFlow,
+        pendingPlaybackFlow,
+        pendingDetailFallbackFlow,
+    ) { curtain, pendingReq, fallback ->
+        Triple(curtain, pendingReq, fallback)
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
-        combine(channelDao.getAll(), iptvScopeFlow) { rawChannels, (sources, categories) ->
-            Triple(rawChannels, sources, categories)
-        },
+        combine(
+            combine(channelDao.getAll(), iptvScopeFlow) { rawChannels, (sources, categories) ->
+                Triple(rawChannels, sources, categories)
+            },
+            smartPlayOverlayFlow,
+        ) { iptvData, smartOverlay -> iptvData to smartOverlay },
         epgProgramDao.observeCount(),
         watchProgressDao.getRecent(5),
         vaultRepository.secrets,
         localOverlayFlow,
-    ) { (rawChannels, sources, categories), _, recentProgress, secrets, overlay ->
+    ) { (iptvData, smartOverlay), _, recentProgress, secrets, overlay ->
+        val (rawChannels, sources, categories) = iptvData
+        val (smartCurtain, pendingReq, detailFallback) = smartOverlay
         val channels = ActiveIptvFilter.filter(
             sources = sources,
             categories = categories,
@@ -480,6 +507,9 @@ class HomeViewModel internal constructor(
                 slotLabels = slotStarts.map { EpgQueryHelper.formatClock(it) },
                 rows = epgPreviewRows,
             ),
+            smartPlayCurtain = smartCurtain,
+            pendingPlaybackRequest = pendingReq,
+            pendingDetailFallback = detailFallback,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -491,6 +521,55 @@ class HomeViewModel internal constructor(
         if (selectedSpotlightKey.value != itemKey) {
             selectedSpotlightKey.value = itemKey
         }
+    }
+
+    fun smartPlaySpotlight(item: HomeOnDemandItem) {
+        val resolver = smartVodPlaybackResolver
+        if (resolver == null) {
+            pendingDetailFallbackFlow.value = item.tmdbId to item.mediaType
+            return
+        }
+        smartPlayJob?.cancel()
+        smartPlayJob = viewModelScope.launch {
+            if (!resolver.isSmartPlayEnabled()) {
+                pendingDetailFallbackFlow.value = item.tmdbId to item.mediaType
+                return@launch
+            }
+            smartPlayCurtainFlow.value = SmartPlayCurtainUi(
+                title = item.title,
+                backdropUrl = item.backdropUrl ?: item.posterUrl,
+                stage = CurtainLoadStage.FINDING_BEST_SOURCE,
+            )
+            val outcome = resolver.resolveForSpotlight(
+                tmdbId = item.tmdbId,
+                mediaType = item.mediaType,
+                title = item.title,
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl,
+                onStage = { stage ->
+                    smartPlayCurtainFlow.value = smartPlayCurtainFlow.value?.copy(stage = stage)
+                },
+            )
+            smartPlayCurtainFlow.value = null
+            when (outcome) {
+                is SmartResolveOutcome.Ready -> pendingPlaybackFlow.value = outcome.request
+                is SmartResolveOutcome.FallbackNeeded -> pendingDetailFallbackFlow.value = item.tmdbId to item.mediaType
+            }
+        }
+    }
+
+    fun cancelSmartPlay() {
+        smartPlayJob?.cancel()
+        smartPlayJob = null
+        smartPlayCurtainFlow.value = null
+    }
+
+    fun consumePendingPlaybackRequest() {
+        pendingPlaybackFlow.value = null
+    }
+
+    fun consumePendingDetailFallback() {
+        pendingDetailFallbackFlow.value = null
     }
 
     fun applyFilter(filter: VodFilterState) {

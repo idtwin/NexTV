@@ -17,6 +17,8 @@ import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
+import com.nextv.data.addons.SmartStreamEntry
+import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioStream
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.WatchProgressDao
@@ -1606,15 +1608,28 @@ class PlayerViewModel @Inject constructor(
                 streamsDeferred.await() to subtitlesDeferred.await()
             }
 
-            options = aggregated.groups.flatMap { group ->
-                group.streams.mapIndexedNotNull { idx, stream ->
-                    stream.toNextEpisodeOption(
-                        id = "${group.addonId}:$idx",
-                        addonName = group.addonName,
-                        season = hint.seasonNumber,
-                        episode = hint.episodeNumber,
-                    )
-                }
+            val currentPrefs = runCatching { vaultRepository.playbackPrefs.first() }.getOrDefault(com.nextv.core.crypto.PlaybackPrefs())
+            val rankedEntries = SmartStreamSelector.rank(
+                entries = aggregated.groups.flatMapIndexed { groupIdx, group ->
+                    group.streams.mapIndexed { idx, stream ->
+                        SmartStreamEntry(
+                            id = "${group.addonId}:$idx",
+                            addonId = group.addonId,
+                            addonName = group.addonName,
+                            addonSortOrder = groupIdx,
+                            stream = stream,
+                        )
+                    }
+                },
+                prefs = currentPrefs,
+            )
+            options = rankedEntries.mapNotNull { ranked ->
+                ranked.entry.stream.toNextEpisodeOption(
+                    id = ranked.entry.id,
+                    addonName = ranked.entry.addonName,
+                    season = hint.seasonNumber,
+                    episode = hint.episodeNumber,
+                )
             }
             mappedSubtitles = mapStremioSubtitles(externalSubs)
 

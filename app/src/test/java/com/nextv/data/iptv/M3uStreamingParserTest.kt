@@ -48,9 +48,39 @@ class M3uStreamingParserTest {
 
         assertEquals("Arena Sports", all[1].name)
         assertEquals("Sports Network", all[1].groupTitle)
+        assertEquals(2, all[1].channelNumber)
+        assertEquals(3, all[2].channelNumber)
 
         assertEquals("Science Channel", all[3].name)
+        assertEquals(4, all[3].channelNumber)
         assertEquals("bare_feed.ts", all[4].name)
+        assertEquals(5, all[4].channelNumber)
+    }
+
+    @Test
+    fun parse_assignsSequentialChannelNumbersWhenTvgChnoMissingOrZero() = runTest {
+        val playlist = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="ch1",First Channel
+            https://streams.example.invalid/live/1.m3u8
+            #EXTINF:-1 tvg-id="ch2" tvg-chno="0",Zero Chno Channel
+            https://streams.example.invalid/live/2.m3u8
+            #EXTINF:-1 tvg-id="ch3" tvg-chno="42",Explicit Channel
+            https://streams.example.invalid/live/3.m3u8
+            #EXTINF:-1 tvg-id="ch4" channel-number="-5",Negative Chno Channel
+            https://streams.example.invalid/live/4.m3u8
+        """.trimIndent()
+
+        val parsed = mutableListOf<ParsedM3uChannel>()
+        val total = parser.parse(
+            inputStream = ByteArrayInputStream(playlist.toByteArray(Charsets.UTF_8)),
+            batchSize = 10,
+        ) { batch ->
+            parsed.addAll(batch)
+        }
+
+        assertEquals(4, total)
+        assertEquals(listOf(1, 2, 42, 4), parsed.map { it.channelNumber })
     }
 
     @Test

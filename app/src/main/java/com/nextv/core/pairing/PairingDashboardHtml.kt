@@ -46,23 +46,23 @@ internal object PairingDashboardHtml {
                 * { box-sizing: border-box; }
                 body {
                   margin: 0; padding: 18px; min-height: 100vh;
-                  background: radial-gradient(circle at top right, #162235 0%, #090D14 62%);
-                  color: #F8FAFC;
+                  background: #08090C;
+                  color: #F2F4F7;
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 }
                 .wrap { max-width: 1120px; margin: 0 auto 36px; }
                 .topbar {
                   display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
                   padding: 16px 20px; margin-bottom: 16px;
-                  background: rgba(15, 22, 34, 0.88);
-                  border: 1px solid rgba(255, 255, 255, 0.14);
+                  background: rgba(18, 20, 24, 0.90);
+                  border: 1px solid rgba(255, 255, 255, 0.12);
                   border-radius: 16px;
                   backdrop-filter: blur(16px);
                 }
                 .brand { display: flex; align-items: center; gap: 10px; }
                 .dot { width: 10px; height: 10px; border-radius: 50%; background: #22C55E; box-shadow: 0 0 10px #22C55E; }
                 .topbar h1 { font-size: 20px; margin: 0; }
-                .topbar .sub { font-size: 12px; color: #94A3B8; margin-top: 2px; }
+                .topbar .sub { font-size: 12px; color: #B4B9C3; margin-top: 2px; }
                 .topbar-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
                 .pin-pill {
                   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -73,15 +73,15 @@ internal object PairingDashboardHtml {
                 .tabs {
                   display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px;
                   padding: 6px; border-radius: 14px;
-                  background: rgba(15, 22, 34, 0.72); border: 1px solid rgba(255, 255, 255, 0.1);
+                  background: rgba(16, 18, 22, 0.85); border: 1px solid rgba(255, 255, 255, 0.10);
                 }
                 .tab-btn {
                   flex: 1 1 140px; padding: 10px 14px; border-radius: 10px;
-                  border: 1px solid transparent; background: transparent; color: #94A3B8;
+                  border: 1px solid transparent; background: transparent; color: #B4B9C3;
                   font-size: 13px; font-weight: 600; cursor: pointer; transition: all 0.15s ease;
                 }
-                .tab-btn:hover { color: #F8FAFC; background: rgba(255, 255, 255, 0.06); }
-                .tab-btn.active { background: #F8FAFC; color: #090D14; }
+                .tab-btn:hover { color: #F2F4F7; background: rgba(255, 255, 255, 0.06); }
+                .tab-btn.active { background: #FFFFFF; color: #08090C; }
                 .tab-panel { display: none; }
                 .tab-panel.active { display: block; }
                 .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -90,8 +90,8 @@ internal object PairingDashboardHtml {
                   .grid-2, .editor-grid { grid-template-columns: 1fr; }
                 }
                 .card {
-                  background: rgba(15, 22, 34, 0.86);
-                  border: 1px solid rgba(255, 255, 255, 0.14);
+                  background: rgba(18, 20, 24, 0.90);
+                  border: 1px solid rgba(255, 255, 255, 0.12);
                   border-radius: 16px; padding: 18px;
                   margin-bottom: 14px;
                 }
@@ -102,8 +102,8 @@ internal object PairingDashboardHtml {
                 label { display: block; font-size: 12px; color: #CBD5E1; margin: 10px 0 5px; font-weight: 600; }
                 input[type="text"], input[type="url"], input[type="password"], input[type="number"], input[type="email"], input[type="search"], select, textarea {
                   width: 100%; padding: 10px 12px; border-radius: 10px;
-                  border: 1px solid rgba(255, 255, 255, 0.18);
-                  background: rgba(7, 11, 17, 0.85); color: #F8FAFC;
+                  border: 1px solid rgba(255, 255, 255, 0.14);
+                  background: #08090C; color: #F2F4F7;
                   font-size: 14px; outline: none;
                 }
                 input:focus, select:focus, textarea:focus { border-color: #F59E0B; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18); }
@@ -118,9 +118,9 @@ internal object PairingDashboardHtml {
                 }
                 .btn:hover { background: rgba(255, 255, 255, 0.18); }
                 .btn:disabled { opacity: 0.55; cursor: not-allowed; }
-                .btn-primary { background: #F8FAFC; color: #090D14; border-color: #F8FAFC; }
-                .btn-primary:hover { background: #E2E8F0; }
-                .btn-accent { background: #F59E0B; color: #090D14; border-color: #F59E0B; }
+                .btn-primary { background: #FFFFFF; color: #08090C; border-color: #FFFFFF; }
+                .btn-primary:hover { background: #E4E7EC; }
+                .btn-accent { background: #F59E0B; color: #08090C; border-color: #F59E0B; }
                 .btn-accent:hover { background: #FBBF24; }
                 .btn-danger { border-color: rgba(239, 68, 68, 0.5); color: #FCA5A5; background: rgba(239, 68, 68, 0.12); }
                 .btn-sm { padding: 5px 10px; font-size: 12px; }
@@ -137,7 +137,7 @@ internal object PairingDashboardHtml {
                 .status-banner.ok { display: block; background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.45); color: #86EFAC; }
                 .status-banner.err { display: block; background: rgba(239, 68, 68, 0.14); border: 1px solid rgba(239, 68, 68, 0.45); color: #FCA5A5; }
                 .item-card {
-                  background: rgba(7, 11, 17, 0.72); border: 1px solid rgba(255, 255, 255, 0.12);
+                  background: #0E1014; border: 1px solid rgba(255, 255, 255, 0.10);
                   border-radius: 12px; padding: 13px; margin-top: 10px;
                 }
                 .item-card.active-border { border-color: rgba(34, 197, 94, 0.6); }
@@ -155,16 +155,16 @@ internal object PairingDashboardHtml {
                 .cat-item {
                   display: flex; align-items: center; justify-content: space-between; gap: 8px;
                   padding: 8px 10px; border-radius: 10px;
-                  background: rgba(7, 11, 17, 0.65); border: 1px solid rgba(255, 255, 255, 0.1);
+                  background: #0E1014; border: 1px solid rgba(255, 255, 255, 0.10);
                   cursor: pointer;
                 }
-                .cat-item.selected { border-color: #F59E0B; background: rgba(245, 158, 11, 0.12); }
+                .cat-item.selected { border-color: #FFFFFF; background: rgba(255, 255, 255, 0.10); }
                 .cat-item.hidden-item { opacity: 0.55; }
-                .cat-name { font-size: 13px; color: #F8FAFC; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+                .cat-name { font-size: 13px; color: #F2F4F7; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
                 .table-wrap { overflow-x: auto; max-height: 520px; overflow-y: auto; }
                 table { width: 100%; border-collapse: collapse; font-size: 13px; }
                 th, td { text-align: left; padding: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); vertical-align: middle; }
-                th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #94A3B8; position: sticky; top: 0; background: #0D1420; }
+                th { font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: #B4B9C3; position: sticky; top: 0; background: #101216; }
                 td input[type="text"], td input[type="number"] { padding: 6px 8px; font-size: 12px; }
                 .hidden-row { opacity: 0.5; }
               </style>
@@ -436,6 +436,32 @@ internal object PairingDashboardHtml {
                       <button type="button" class="btn btn-chip" data-next="AUTO_COUNTDOWN" onclick="savePlayback({autoPlayNextMode:'AUTO_COUNTDOWN'})">Auto Countdown</button>
                       <button type="button" class="btn btn-chip" data-next="POPUP_ONLY" onclick="savePlayback({autoPlayNextMode:'POPUP_ONLY'})">Popup Only</button>
                       <button type="button" class="btn btn-chip" data-next="OFF" onclick="savePlayback({autoPlayNextMode:'OFF'})">Off</button>
+                    </div>
+
+                    <label style="margin-top:16px">Smart 1-Click Play</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-smart="true" onclick="savePlayback({smartPlayEnabled:true})">On</button>
+                      <button type="button" class="btn btn-chip" data-smart="false" onclick="savePlayback({smartPlayEnabled:false})">Off</button>
+                    </div>
+
+                    <label style="margin-top:16px">Preferred Stream Quality</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-qual="UHD_4K_HDR" onclick="savePlayback({preferredQuality:'UHD_4K_HDR'})">4K / HDR</button>
+                      <button type="button" class="btn btn-chip" data-qual="FHD_1080P" onclick="savePlayback({preferredQuality:'FHD_1080P'})">1080p</button>
+                    </div>
+
+                    <label style="margin-top:16px">Max File Size Cap</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-cap="15" onclick="savePlayback({maxFileSizeGb:15})">15 GB</button>
+                      <button type="button" class="btn btn-chip" data-cap="25" onclick="savePlayback({maxFileSizeGb:25})">25 GB</button>
+                      <button type="button" class="btn btn-chip" data-cap="50" onclick="savePlayback({maxFileSizeGb:50})">50 GB</button>
+                      <button type="button" class="btn btn-chip" data-cap="0" onclick="savePlayback({maxFileSizeGb:0})">Unlimited</button>
+                    </div>
+
+                    <label style="margin-top:16px">Exclude CAM / TS Rips</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-cam="true" onclick="savePlayback({excludeCamRips:true})">On</button>
+                      <button type="button" class="btn btn-chip" data-cam="false" onclick="savePlayback({excludeCamRips:false})">Off</button>
                     </div>
                     <div id="playbackBanner" class="status-banner"></div>
                   </div>
@@ -996,6 +1022,10 @@ internal object PairingDashboardHtml {
                   highlightChips('[data-sub]', 'data-sub', d.subtitleScale);
                   highlightChips('[data-skip]', 'data-skip', d.skipIntroMode || 'BUTTON');
                   highlightChips('[data-next]', 'data-next', d.autoPlayNextMode || 'AUTO_COUNTDOWN');
+                  highlightChips('[data-smart]', 'data-smart', String(d.smartPlayEnabled !== false));
+                  highlightChips('[data-qual]', 'data-qual', d.preferredQuality || 'UHD_4K_HDR');
+                  highlightChips('[data-cap]', 'data-cap', String(d.maxFileSizeGb != null ? d.maxFileSizeGb : 25));
+                  highlightChips('[data-cam]', 'data-cam', String(d.excludeCamRips !== false));
                 }
 
                 function loadPlayback() {

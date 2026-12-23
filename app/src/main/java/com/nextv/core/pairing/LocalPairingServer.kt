@@ -7,6 +7,7 @@ import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
+import com.nextv.core.crypto.SmartQualityPref
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.addons.AddonRepository
@@ -1130,6 +1131,10 @@ class LocalPairingServer internal constructor(
                         put("subtitleScale", prefs.subtitleScale.name)
                         put("skipIntroMode", prefs.skipIntroMode.name)
                         put("autoPlayNextMode", prefs.autoPlayNextMode.name)
+                        put("smartPlayEnabled", prefs.smartPlayEnabled)
+                        put("preferredQuality", prefs.preferredQuality.name)
+                        put("maxFileSizeGb", prefs.maxFileSizeGb)
+                        put("excludeCamRips", prefs.excludeCamRips)
                     },
                 )
                 false
@@ -1162,12 +1167,24 @@ class LocalPairingServer internal constructor(
                         "OFF" -> AutoPlayNextMode.OFF
                         else -> current.autoPlayNextMode
                     }
+                    val nextSmartPlay = req.boolean("smartPlayEnabled") ?: current.smartPlayEnabled
+                    val nextQuality = when (req.string("preferredQuality")?.uppercase()) {
+                        "UHD_4K_HDR" -> SmartQualityPref.UHD_4K_HDR
+                        "FHD_1080P" -> SmartQualityPref.FHD_1080P
+                        else -> current.preferredQuality
+                    }
+                    val nextMaxSizeGb = req.int("maxFileSizeGb")?.takeIf { it >= 0 } ?: current.maxFileSizeGb
+                    val nextExcludeCam = req.boolean("excludeCamRips") ?: current.excludeCamRips
                     latest = current.copy(
                         liveStreamFormat = nextFormat,
                         autoReconnectLive = nextReconnect,
                         subtitleScale = nextScale,
                         skipIntroMode = nextSkipIntro,
                         autoPlayNextMode = nextAutoPlay,
+                        smartPlayEnabled = nextSmartPlay,
+                        preferredQuality = nextQuality,
+                        maxFileSizeGb = nextMaxSizeGb,
+                        excludeCamRips = nextExcludeCam,
                     )
                     latest
                 }
@@ -1183,6 +1200,10 @@ class LocalPairingServer internal constructor(
                         put("subtitleScale", latest.subtitleScale.name)
                         put("skipIntroMode", latest.skipIntroMode.name)
                         put("autoPlayNextMode", latest.autoPlayNextMode.name)
+                        put("smartPlayEnabled", latest.smartPlayEnabled)
+                        put("preferredQuality", latest.preferredQuality.name)
+                        put("maxFileSizeGb", latest.maxFileSizeGb)
+                        put("excludeCamRips", latest.excludeCamRips)
                     },
                 )
                 false

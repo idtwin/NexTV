@@ -37,6 +37,12 @@ enum class AutoPlayNextMode {
     OFF,
 }
 
+@Serializable
+enum class SmartQualityPref {
+    UHD_4K_HDR,
+    FHD_1080P,
+}
+
 /**
  * Single named IPTV playlist/portal profile stored inside the encrypted [VaultSecrets] bundle.
  */
@@ -136,6 +142,10 @@ data class PlaybackPrefs(
     val subtitleScale: SubtitleScale = SubtitleScale.MEDIUM,
     val skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON,
     val autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN,
+    val smartPlayEnabled: Boolean = true,
+    val preferredQuality: SmartQualityPref = SmartQualityPref.UHD_4K_HDR,
+    val maxFileSizeGb: Int = 25,
+    val excludeCamRips: Boolean = true,
 )
 
 /**

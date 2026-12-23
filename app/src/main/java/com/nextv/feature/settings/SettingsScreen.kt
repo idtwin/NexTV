@@ -60,6 +60,7 @@ import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
+import com.nextv.core.crypto.SmartQualityPref
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.pairing.PairingFocusSection
@@ -175,10 +176,7 @@ fun SettingsScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(NexTVSurface)
-                    .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp))
-                    .padding(18.dp),
+                    .padding(horizontal = 4.dp),
             ) {
                 val activeCategoryFocusRequester = categoryFocusRequesters.getValue(selectedCategory)
                 when (selectedCategory) {
@@ -253,6 +251,10 @@ fun SettingsScreen(
                         onSubtitleScaleSelected = viewModel::setSubtitleScale,
                         onSkipIntroModeSelected = viewModel::setSkipIntroMode,
                         onAutoPlayNextModeSelected = viewModel::setAutoPlayNextMode,
+                        onSmartPlayEnabledChanged = viewModel::setSmartPlayEnabled,
+                        onPreferredQualitySelected = viewModel::setPreferredQuality,
+                        onMaxFileSizeGbSelected = viewModel::setMaxFileSizeGb,
+                        onExcludeCamRipsChanged = viewModel::setExcludeCamRips,
                     )
                 }
             }
@@ -450,18 +452,18 @@ private fun CategoryTabButton(
             .onFocusChanged { if (it.isFocused) onSelect() },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isSelected) NexTVSurface else Color.Transparent,
-            contentColor = if (isSelected) NexTVTextPrimary else NexTVTextSecondary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            containerColor = if (isSelected) Color(0xFF15181E) else Color.Transparent,
+            contentColor = if (isSelected) Color.White else NexTVTextSecondary,
+            focusedContainerColor = Color(0xFF1F232B),
+            focusedContentColor = Color.White,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(1.dp, if (isSelected) NexTVBorder else Color.Transparent),
+                border = BorderStroke(1.dp, if (isSelected) Color(0x26FFFFFF) else Color.Transparent),
                 shape = shape,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
         ),
     ) {
         Row(
@@ -1287,6 +1289,10 @@ private fun PlaybackSettingsPane(
     onSubtitleScaleSelected: (SubtitleScale) -> Unit,
     onSkipIntroModeSelected: (SkipIntroMode) -> Unit,
     onAutoPlayNextModeSelected: (AutoPlayNextMode) -> Unit,
+    onSmartPlayEnabledChanged: (Boolean) -> Unit,
+    onPreferredQualitySelected: (SmartQualityPref) -> Unit,
+    onMaxFileSizeGbSelected: (Int) -> Unit,
+    onExcludeCamRipsChanged: (Boolean) -> Unit,
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
@@ -1423,6 +1429,104 @@ private fun PlaybackSettingsPane(
                 }
             }
         }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Smart 1-Click Play",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "On",
+                        selected = prefs.smartPlayEnabled,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onSmartPlayEnabledChanged(true) },
+                    )
+                    ChoiceChip(
+                        label = "Off",
+                        selected = !prefs.smartPlayEnabled,
+                        onClick = { onSmartPlayEnabledChanged(false) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Preferred Stream Quality",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "4K / HDR",
+                        selected = prefs.preferredQuality == SmartQualityPref.UHD_4K_HDR,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onPreferredQualitySelected(SmartQualityPref.UHD_4K_HDR) },
+                    )
+                    ChoiceChip(
+                        label = "1080p",
+                        selected = prefs.preferredQuality == SmartQualityPref.FHD_1080P,
+                        onClick = { onPreferredQualitySelected(SmartQualityPref.FHD_1080P) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Max File Size Cap",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "15 GB",
+                        selected = prefs.maxFileSizeGb == 15,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onMaxFileSizeGbSelected(15) },
+                    )
+                    ChoiceChip(
+                        label = "25 GB",
+                        selected = prefs.maxFileSizeGb == 25,
+                        onClick = { onMaxFileSizeGbSelected(25) },
+                    )
+                    ChoiceChip(
+                        label = "50 GB",
+                        selected = prefs.maxFileSizeGb == 50,
+                        onClick = { onMaxFileSizeGbSelected(50) },
+                    )
+                    ChoiceChip(
+                        label = "Unlimited",
+                        selected = prefs.maxFileSizeGb == 0,
+                        onClick = { onMaxFileSizeGbSelected(0) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Exclude CAM / TS Rips",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "On",
+                        selected = prefs.excludeCamRips,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onExcludeCamRipsChanged(true) },
+                    )
+                    ChoiceChip(
+                        label = "Off",
+                        selected = !prefs.excludeCamRips,
+                        onClick = { onExcludeCamRipsChanged(false) },
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -1471,20 +1575,20 @@ private fun SettingsButton(
         modifier = modifier.height(38.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVBackground,
-            contentColor = accentColor,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-            disabledContainerColor = NexTVBackground.copy(alpha = 0.5f),
+            containerColor = Color(0x14FFFFFF),
+            contentColor = Color(0xFFF2F4F7),
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color(0xFF08090C),
+            disabledContainerColor = Color(0x0AFFFFFF),
             disabledContentColor = NexTVTextMuted,
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(1.dp, if (enabled) NexTVBorder else NexTVBorder.copy(alpha = 0.4f)),
+                border = BorderStroke(1.dp, if (enabled) Color(0x26FFFFFF) else Color(0x12FFFFFF)),
                 shape = shape,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
         ),
     ) {
         Box(
@@ -1514,18 +1618,18 @@ private fun ChoiceChip(
         modifier = modifier.height(38.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (selected) NexTVAmber.copy(alpha = 0.18f) else NexTVBackground,
-            contentColor = if (selected) NexTVAmber else NexTVTextSecondary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            containerColor = if (selected) Color(0x29FFFFFF) else Color(0x14FFFFFF),
+            contentColor = if (selected) Color.White else NexTVTextSecondary,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Color(0xFF08090C),
         ),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(1.dp, if (selected) NexTVAmber else NexTVBorder),
+                border = BorderStroke(1.dp, if (selected) Color(0x66FFFFFF) else Color(0x1FFFFFFF)),
                 shape = shape,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
         ),
     ) {
         Box(

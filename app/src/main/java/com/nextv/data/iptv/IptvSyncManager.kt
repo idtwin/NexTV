@@ -372,7 +372,7 @@ class IptvSyncManager internal constructor(
                 name = stream.name,
                 streamUrl = streamUrl,
                 logoUrl = stream.streamIcon,
-                channelNumber = stream.num,
+                channelNumber = stream.num?.takeIf { it > 0 } ?: (index + 1),
                 isFavorite = preserved?.isFavorite ?: false,
                 isHidden = preserved?.isHidden ?: false,
                 customName = preserved?.customName,
@@ -436,7 +436,9 @@ class IptvSyncManager internal constructor(
             categoryDao.deleteBySource(sourceId)
 
             val categoryIdByKey = HashMap<String, Long>()
+            val usedChannelNumbers = HashSet<Int>()
             var nextChannelOrder = 0
+            var nextFallbackNumber = 1
 
             m3uParser.parse(stream, batchSize = CHANNEL_BATCH_SIZE) { parsedBatch ->
                 val entities = ArrayList<ChannelEntity>(parsedBatch.size)
@@ -468,6 +470,15 @@ class IptvSyncManager internal constructor(
                         ?: stableM3uKey(parsed.streamUrl)
                     val preserved = channelSnapshot.find(externalId, parsed.streamUrl)
                     val order = nextChannelOrder++
+                    val candidateNumber = parsed.channelNumber?.takeIf { it > 0 }
+                    val resolvedChannelNumber = if (candidateNumber != null && usedChannelNumbers.add(candidateNumber)) {
+                        candidateNumber
+                    } else {
+                        while (!usedChannelNumbers.add(nextFallbackNumber)) {
+                            nextFallbackNumber++
+                        }
+                        nextFallbackNumber++
+                    }
 
                     entities.add(
                         ChannelEntity(
@@ -478,7 +489,7 @@ class IptvSyncManager internal constructor(
                             name = parsed.name,
                             streamUrl = parsed.streamUrl,
                             logoUrl = parsed.logoUrl,
-                            channelNumber = parsed.channelNumber,
+                            channelNumber = resolvedChannelNumber,
                             isFavorite = preserved?.isFavorite ?: false,
                             isHidden = preserved?.isHidden ?: false,
                             customName = preserved?.customName,

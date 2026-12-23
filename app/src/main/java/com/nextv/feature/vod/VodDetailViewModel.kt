@@ -7,11 +7,15 @@ import androidx.navigation.toRoute
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
+import com.nextv.data.addons.SmartStreamEntry
+import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioMetaDetail
 import com.nextv.data.addons.StremioStream
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.VodFavoriteDao
+import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.VodFavoriteEntity
+import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.debrid.DebridCandidate
@@ -26,7 +30,10 @@ import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.SmartPlayCurtainUi
 import com.nextv.player.SubtitleTrackOption
+import com.nextv.player.formatDurationMs
+import com.nextv.player.ui.CurtainLoadStage
 import com.nextv.ui.navigation.NexTVRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -36,6 +43,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -121,15 +129,60 @@ data class VodDetailUiState(
     val isInWatchlist: Boolean = false,
     val isWatched: Boolean = false,
     val watchedEpisodeKeys: Set<String> = emptySet(),
+    val movieResumePositionMs: Long = 0L,
+    val inProgressEpisodeSeason: Int? = null,
+    val inProgressEpisodeNumber: Int? = null,
+    val inProgressEpisodePositionMs: Long = 0L,
     val selectedSeasonNumber: Int = 1,
     val isLoadingEpisodes: Boolean = false,
     val episodesError: String? = null,
     val episodes: List<VodEpisodeUi> = emptyList(),
     val enabledAddonCount: Int = 0,
     val hasRealDebridToken: Boolean = false,
+    val smartPlayEnabled: Boolean = true,
+    val smartPlayCurtain: SmartPlayCurtainUi? = null,
     val streamPicker: StreamPickerState = StreamPickerState(),
     val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
-)
+) {
+    /**
+     * Resolves the target episode for the TV series hero Play CTA:
+     * 1. In-progress episode in the currently loaded season
+     * 2. First unwatched episode in the currently loaded season
+     * 3. First episode of the currently loaded season
+     */
+    val primaryEpisodeTarget: VodEpisodeUi?
+        get() {
+            if (mediaType != "tv" || episodes.isEmpty()) return null
+            val inProgEp = if (inProgressEpisodeSeason == selectedSeasonNumber) {
+                episodes.firstOrNull { it.episodeNumber == inProgressEpisodeNumber }
+            } else {
+                null
+            }
+            if (inProgEp != null) return inProgEp
+            val seriesId = detail?.tmdbId ?: tmdbId
+            return episodes.firstOrNull { ep ->
+                WatchTrackingKeys.episodeKey(seriesId, ep.seasonNumber, ep.episodeNumber) !in watchedEpisodeKeys
+            } ?: episodes.firstOrNull()
+        }
+
+    val primaryCtaLabel: String
+        get() = if (mediaType == "tv") {
+            val target = primaryEpisodeTarget
+            if (target != null) {
+                "Play S${target.seasonNumber} E${target.episodeNumber}"
+            } else if (inProgressEpisodeSeason != null && inProgressEpisodeNumber != null) {
+                "Play S$inProgressEpisodeSeason E$inProgressEpisodeNumber"
+            } else {
+                "Play"
+            }
+        } else {
+            if (movieResumePositionMs > 0L) {
+                "Resume ${formatDurationMs(movieResumePositionMs)}"
+            } else {
+                "Play"
+            }
+        }
+}
 
 @HiltViewModel
 class VodDetailViewModel internal constructor(
@@ -144,6 +197,7 @@ class VodDetailViewModel internal constructor(
     private val stremioId: String? = null,
     private val stremioAddonId: String? = null,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
+    private val watchProgressDao: WatchProgressDao? = null,
 ) : ViewModel() {
 
     @Inject
@@ -156,6 +210,7 @@ class VodDetailViewModel internal constructor(
         vodFavoriteDao: VodFavoriteDao,
         addonDao: AddonDao,
         watchTrackingRepository: WatchTrackingRepository,
+        watchProgressDao: WatchProgressDao,
     ) : this(
         tmdbId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().tmdbId,
         rawMediaType = savedStateHandle.toRoute<NexTVRoute.VodDetail>().mediaType,
@@ -168,6 +223,7 @@ class VodDetailViewModel internal constructor(
         stremioId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioId,
         stremioAddonId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioAddonId,
         watchTrackingRepository = watchTrackingRepository,
+        watchProgressDao = watchProgressDao,
     )
 
     private val mediaType: String = normalizeVodMediaType(rawMediaType)
@@ -191,11 +247,28 @@ class VodDetailViewModel internal constructor(
     private var seasonJob: Job? = null
     private var streamJob: Job? = null
     private var resolveJob: Job? = null
+    private var smartPlayJob: Job? = null
+    private var autoSelectedInitialSeason = false
+    private val episodeProgressMsByCoord = mutableMapOf<Pair<Int, Int>, Long>()
 
     init {
         viewModelScope.launch {
             vodFavoriteDao.observeIsFavorite(mediaKey).collect { saved ->
                 _uiState.update { it.copy(isInWatchlist = saved) }
+            }
+        }
+        viewModelScope.launch {
+            vaultRepository.playbackPrefs.collect { prefs ->
+                _uiState.update { it.copy(smartPlayEnabled = prefs.smartPlayEnabled) }
+            }
+        }
+        watchProgressDao?.let { dao ->
+            if (tmdbId > 0L) {
+                viewModelScope.launch {
+                    dao.getRecent(50).collect { list ->
+                        applyWatchProgressSnapshot(list)
+                    }
+                }
             }
         }
         watchTrackingRepository?.let { repo ->
@@ -338,9 +411,9 @@ class VodDetailViewModel internal constructor(
         val state = _uiState.value
         val detail = state.detail ?: return
         if (detail.mediaType == "tv") {
-            val firstEpisode = state.episodes.firstOrNull()
-            if (firstEpisode != null) {
-                findStreamsForEpisode(firstEpisode)
+            val targetEpisode = state.primaryEpisodeTarget ?: state.episodes.firstOrNull()
+            if (targetEpisode != null) {
+                findStreamsForEpisode(targetEpisode)
             } else {
                 _uiState.update {
                     it.copy(
@@ -365,6 +438,441 @@ class VodDetailViewModel internal constructor(
             playbackTitle = detail.title,
             playbackMediaKey = "movie:${detail.tmdbId}",
         )
+    }
+
+    fun smartPlayPrimary() {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        if (!state.smartPlayEnabled) {
+            findStreamsPrimary()
+            return
+        }
+        if (detail.mediaType == "tv") {
+            val targetEpisode = state.primaryEpisodeTarget ?: state.episodes.firstOrNull()
+            if (targetEpisode != null) {
+                smartPlayEpisode(targetEpisode)
+            } else {
+                findStreamsPrimary()
+            }
+            return
+        }
+        smartPlayInternal(
+            addonType = "movie",
+            imdbId = detail.imdbId,
+            season = null,
+            episode = null,
+            queryTitle = detail.title,
+            playbackTitle = detail.title,
+            playbackSubtitle = null,
+            playbackMediaKey = "movie:${detail.tmdbId}",
+            resumePositionMs = state.movieResumePositionMs,
+            backdropUrl = detail.backdropUrl,
+            nextEpisodeHint = null,
+        )
+    }
+
+    fun smartPlayEpisode(episode: VodEpisodeUi) {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        if (!state.smartPlayEnabled) {
+            findStreamsForEpisode(episode)
+            return
+        }
+        val episodeTag = "S%02dE%02d".format(episode.seasonNumber, episode.episodeNumber)
+        val displayTitle = "${detail.title} • $episodeTag"
+        val episodePlaybackTitle = if (episode.name.isNotBlank()) {
+            "$displayTitle • ${episode.name}"
+        } else {
+            displayTitle
+        }
+        val seasonEpisodes = seasonCache[episode.seasonNumber] ?: state.episodes
+        val followingEpisodes = seasonEpisodes
+            .filter { it.seasonNumber == episode.seasonNumber && it.episodeNumber > episode.episodeNumber }
+            .sortedBy { it.episodeNumber }
+        val nextEpisodeHint = buildNextEpisodeHint(
+            detail = detail,
+            followingEpisodes = followingEpisodes,
+        )
+        val resumeMs = episodeProgressMsByCoord[episode.seasonNumber to episode.episodeNumber] ?: 0L
+        smartPlayInternal(
+            addonType = "series",
+            imdbId = detail.imdbId,
+            season = episode.seasonNumber,
+            episode = episode.episodeNumber,
+            queryTitle = displayTitle,
+            playbackTitle = episodePlaybackTitle,
+            playbackSubtitle = "S${episode.seasonNumber} E${episode.episodeNumber} • ${episode.name}",
+            playbackMediaKey = "tv:${detail.tmdbId}:s${episode.seasonNumber}:e${episode.episodeNumber}",
+            resumePositionMs = resumeMs,
+            backdropUrl = episode.stillUrl ?: detail.backdropUrl,
+            nextEpisodeHint = nextEpisodeHint,
+        )
+    }
+
+    fun cancelSmartPlay() {
+        smartPlayJob?.cancel()
+        smartPlayJob = null
+        _uiState.update { it.copy(smartPlayCurtain = null) }
+    }
+
+    private fun smartPlayInternal(
+        addonType: String,
+        imdbId: String?,
+        season: Int?,
+        episode: Int?,
+        queryTitle: String,
+        playbackTitle: String,
+        playbackSubtitle: String?,
+        playbackMediaKey: String,
+        resumePositionMs: Long,
+        backdropUrl: String?,
+        nextEpisodeHint: NextEpisodeHint?,
+    ) {
+        val detail = _uiState.value.detail ?: return
+        smartPlayJob?.cancel()
+        streamJob?.cancel()
+        resolveJob?.cancel()
+
+        smartPlayJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    streamPicker = StreamPickerState(),
+                    smartPlayCurtain = SmartPlayCurtainUi(
+                        title = detail.title,
+                        subtitle = playbackSubtitle,
+                        backdropUrl = backdropUrl ?: detail.backdropUrl,
+                        clearLogoUrl = detail.clearLogoUrl,
+                        stage = CurtainLoadStage.FINDING_BEST_SOURCE,
+                    ),
+                )
+            }
+
+            val enabledAddons = addonDao.getEnabledOnce()
+            if (enabledAddons.isEmpty()) {
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = null,
+                        streamPicker = StreamPickerState(
+                            isOpen = true,
+                            queryTitle = queryTitle,
+                            playbackTitle = playbackTitle,
+                            playbackMediaKey = playbackMediaKey,
+                            playbackSeasonNumber = season,
+                            playbackEpisodeNumber = episode,
+                            needsAddonsSetup = true,
+                            errorMessage = "No enabled BYO Stremio add-ons configured. Add or enable a manifest in Settings.",
+                            nextEpisodeHint = nextEpisodeHint,
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            val cleanImdb = imdbId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanImdb == null) {
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = null,
+                        streamPicker = StreamPickerState(
+                            isOpen = true,
+                            queryTitle = queryTitle,
+                            playbackTitle = playbackTitle,
+                            playbackMediaKey = playbackMediaKey,
+                            playbackSeasonNumber = season,
+                            playbackEpisodeNumber = episode,
+                            errorMessage = "IMDb ID missing in TMDB metadata for this title, so add-on streams cannot be queried.",
+                            nextEpisodeHint = nextEpisodeHint,
+                        ),
+                    )
+                }
+                return@launch
+            }
+
+            val stremioId = if (addonType == "series" && season != null && episode != null) {
+                "$cleanImdb:$season:$episode"
+            } else {
+                cleanImdb
+            }
+            val addonOrderById = enabledAddons.withIndex().associate { (idx, addon) -> addon.id to idx }
+            val prefs = vaultRepository.playbackPrefs.first()
+            var rankedOptions: List<VodStreamOption> = emptyList()
+            var mappedSubtitles: List<SubtitleTrackOption> = emptyList()
+            var warnings: List<String> = emptyList()
+
+            try {
+                val (aggregated, externalSubs) = supervisorScope {
+                    val streamsDeferred = async { addonRepository.fetchAggregatedStreams(addonType, stremioId) }
+                    val subtitlesDeferred = async {
+                        runCatching { addonRepository.fetchAggregatedSubtitles(addonType, stremioId) }
+                            .getOrDefault(emptyList())
+                    }
+                    streamsDeferred.await() to subtitlesDeferred.await()
+                }
+                warnings = aggregated.errors.map { err -> "${err.addonName}: ${err.message}" }
+                mappedSubtitles = externalSubs.mapIndexed { idx, sub ->
+                    val rawLang = sub.lang.trim()
+                    val displayLang = rawLang.takeIf { it.isNotEmpty() }?.let { code ->
+                        runCatching {
+                            Locale.forLanguageTag(code).displayLanguage.takeIf {
+                                it.isNotBlank() && !it.equals(code, ignoreCase = true)
+                            } ?: code.uppercase()
+                        }.getOrElse { code.uppercase() }
+                    } ?: "External Subtitle #${idx + 1}"
+                    SubtitleTrackOption(
+                        url = sub.url.trim(),
+                        language = rawLang.ifBlank { "und" },
+                        label = displayLang,
+                    )
+                }
+
+                val entries = aggregated.groups.flatMap { group ->
+                    val sortOrder = addonOrderById[group.addonId] ?: 50
+                    group.streams.mapIndexed { idx, stream ->
+                        SmartStreamEntry(
+                            id = "${group.addonId}:$idx",
+                            addonId = group.addonId,
+                            addonName = group.addonName,
+                            addonSortOrder = sortOrder,
+                            stream = stream,
+                        )
+                    }
+                }
+                val ranked = SmartStreamSelector.rank(entries, prefs)
+                rankedOptions = ranked.mapNotNull { item ->
+                    item.entry.stream.toStreamOption(
+                        id = item.entry.id,
+                        addonName = item.entry.addonName,
+                        season = season,
+                        episode = episode,
+                    )
+                }
+
+                if (rankedOptions.isEmpty()) {
+                    _uiState.update {
+                        it.copy(
+                            smartPlayCurtain = null,
+                            streamPicker = StreamPickerState(
+                                isOpen = true,
+                                queryTitle = queryTitle,
+                                playbackTitle = playbackTitle,
+                                playbackMediaKey = playbackMediaKey,
+                                playbackSeasonNumber = season,
+                                playbackEpisodeNumber = episode,
+                                externalSubtitles = mappedSubtitles,
+                                nonFatalWarnings = warnings,
+                                errorMessage = "No playable streams returned by ${enabledAddons.size} enabled add-on(s).",
+                                nextEpisodeHint = nextEpisodeHint,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                val allCandidates = rankedOptions.map { it.candidate }
+                val firstOption = rankedOptions.first()
+                if (firstOption.sourceKind == StreamSourceKind.DIRECT_HTTPS &&
+                    !firstOption.candidate.directUrl.isNullOrBlank()
+                ) {
+                    _uiState.update {
+                        it.copy(
+                            smartPlayCurtain = it.smartPlayCurtain?.copy(stage = CurtainLoadStage.PREPARING_VIDEO),
+                        )
+                    }
+                    _uiState.update {
+                        it.copy(
+                            smartPlayCurtain = null,
+                            pendingPlaybackRequest = PlaybackRequest.VodStream(
+                                mediaKey = playbackMediaKey,
+                                title = playbackTitle,
+                                streamUrl = firstOption.candidate.directUrl.orEmpty(),
+                                posterUrl = detail.posterUrl,
+                                backdropUrl = backdropUrl ?: detail.backdropUrl,
+                                clearLogoUrl = detail.clearLogoUrl,
+                                tmdbId = detail.tmdbId.takeIf { id -> id > 0L },
+                                imdbId = detail.imdbId,
+                                seasonNumber = season,
+                                episodeNumber = episode,
+                                resumePositionMs = resumePositionMs,
+                                mediaType = detail.mediaType,
+                                fallbackCandidates = allCandidates.drop(1),
+                                externalSubtitles = mappedSubtitles,
+                                nextEpisodeHint = nextEpisodeHint,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                val rdToken = vaultRepository.currentSecrets().realDebridToken.trim()
+                if (rdToken.isEmpty()) {
+                    val directIdx = rankedOptions.indexOfFirst {
+                        it.sourceKind == StreamSourceKind.DIRECT_HTTPS && !it.candidate.directUrl.isNullOrBlank()
+                    }
+                    if (directIdx >= 0) {
+                        val directOpt = rankedOptions[directIdx]
+                        _uiState.update {
+                            it.copy(
+                                smartPlayCurtain = null,
+                                pendingPlaybackRequest = PlaybackRequest.VodStream(
+                                    mediaKey = playbackMediaKey,
+                                    title = playbackTitle,
+                                    streamUrl = directOpt.candidate.directUrl.orEmpty(),
+                                    posterUrl = detail.posterUrl,
+                                    backdropUrl = backdropUrl ?: detail.backdropUrl,
+                                    clearLogoUrl = detail.clearLogoUrl,
+                                    tmdbId = detail.tmdbId.takeIf { id -> id > 0L },
+                                    imdbId = detail.imdbId,
+                                    seasonNumber = season,
+                                    episodeNumber = episode,
+                                    resumePositionMs = resumePositionMs,
+                                    mediaType = detail.mediaType,
+                                    fallbackCandidates = allCandidates.drop(directIdx + 1),
+                                    externalSubtitles = mappedSubtitles,
+                                    nextEpisodeHint = nextEpisodeHint,
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                    _uiState.update {
+                        it.copy(
+                            smartPlayCurtain = null,
+                            streamPicker = StreamPickerState(
+                                isOpen = true,
+                                queryTitle = queryTitle,
+                                playbackTitle = playbackTitle,
+                                playbackMediaKey = playbackMediaKey,
+                                playbackSeasonNumber = season,
+                                playbackEpisodeNumber = episode,
+                                options = rankedOptions,
+                                externalSubtitles = mappedSubtitles,
+                                nonFatalWarnings = warnings,
+                                needsRealDebridSetup = true,
+                                errorMessage = "Real-Debrid token is required for torrent/magnet streams. Configure it in Settings.",
+                                nextEpisodeHint = nextEpisodeHint,
+                            ),
+                        )
+                    }
+                    return@launch
+                }
+
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = it.smartPlayCurtain?.copy(stage = CurtainLoadStage.CONNECTING_DEBRID),
+                    )
+                }
+                val resolved = realDebridResolver.resolveFirstPlayable(
+                    token = rdToken,
+                    candidates = allCandidates,
+                    instantOnly = true,
+                )
+                val usedIdx = allCandidates.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = null,
+                        pendingPlaybackRequest = PlaybackRequest.VodStream(
+                            mediaKey = playbackMediaKey,
+                            title = playbackTitle,
+                            streamUrl = resolved.playbackUrl,
+                            posterUrl = detail.posterUrl,
+                            backdropUrl = backdropUrl ?: detail.backdropUrl,
+                            clearLogoUrl = detail.clearLogoUrl,
+                            tmdbId = detail.tmdbId.takeIf { id -> id > 0L },
+                            imdbId = detail.imdbId,
+                            seasonNumber = season,
+                            episodeNumber = episode,
+                            resumePositionMs = resumePositionMs,
+                            mediaType = detail.mediaType,
+                            fallbackCandidates = allCandidates.drop(usedIdx + 1),
+                            externalSubtitles = mappedSubtitles,
+                            nextEpisodeHint = nextEpisodeHint,
+                        ),
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (auth: RealDebridError.Unauthorized) {
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = null,
+                        streamPicker = StreamPickerState(
+                            isOpen = true,
+                            queryTitle = queryTitle,
+                            playbackTitle = playbackTitle,
+                            playbackMediaKey = playbackMediaKey,
+                            playbackSeasonNumber = season,
+                            playbackEpisodeNumber = episode,
+                            options = rankedOptions,
+                            externalSubtitles = mappedSubtitles,
+                            nonFatalWarnings = warnings,
+                            needsRealDebridSetup = true,
+                            errorMessage = SafeNetworkError.sanitizeMessage(auth.detail),
+                            nextEpisodeHint = nextEpisodeHint,
+                        ),
+                    )
+                }
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        smartPlayCurtain = null,
+                        streamPicker = StreamPickerState(
+                            isOpen = true,
+                            queryTitle = queryTitle,
+                            playbackTitle = playbackTitle,
+                            playbackMediaKey = playbackMediaKey,
+                            playbackSeasonNumber = season,
+                            playbackEpisodeNumber = episode,
+                            options = rankedOptions,
+                            externalSubtitles = mappedSubtitles,
+                            nonFatalWarnings = warnings,
+                            errorMessage = SafeNetworkError.summarize(t),
+                            nextEpisodeHint = nextEpisodeHint,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyWatchProgressSnapshot(list: List<WatchProgressEntity>) {
+        if (mediaType == "movie") {
+            val movieKey = "movie:$tmdbId"
+            val tmdbMovieKey = "tmdb:movie:$tmdbId"
+            val match = list.firstOrNull {
+                !it.isCompleted && (it.mediaKey == movieKey || it.mediaKey == tmdbMovieKey)
+            }
+            val posMs = match?.positionMs?.coerceAtLeast(0L) ?: 0L
+            _uiState.update { it.copy(movieResumePositionMs = posMs) }
+        } else if (mediaType == "tv") {
+            episodeProgressMsByCoord.clear()
+            var latestEntry: Pair<Triple<Int, Int, Int>, Long>? = null
+            for (entity in list) {
+                if (entity.isCompleted || entity.positionMs <= 0L) continue
+                val coords = WatchTrackingKeys.parseEpisodeCoords(entity.mediaKey) ?: continue
+                if (coords.first == tmdbId.toInt()) {
+                    episodeProgressMsByCoord[coords.second to coords.third] = entity.positionMs
+                    if (latestEntry == null) {
+                        latestEntry = coords to entity.positionMs
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    inProgressEpisodeSeason = latestEntry?.first?.second,
+                    inProgressEpisodeNumber = latestEntry?.first?.third,
+                    inProgressEpisodePositionMs = latestEntry?.second ?: 0L,
+                )
+            }
+            val activeDetail = _uiState.value.detail
+            val targetSeason = latestEntry?.first?.second
+            if (!autoSelectedInitialSeason && activeDetail != null && targetSeason != null &&
+                activeDetail.seasons.any { it.seasonNumber == targetSeason } &&
+                _uiState.value.selectedSeasonNumber != targetSeason
+            ) {
+                autoSelectedInitialSeason = true
+                selectSeason(targetSeason)
+            }
+        }
     }
 
     fun findStreamsForEpisode(episode: VodEpisodeUi) {
@@ -679,17 +1187,23 @@ class VodDetailViewModel internal constructor(
                         tvDeferred.await() to logoDeferred.await()
                     }
                     val content = tv.toDetailContent().copy(clearLogoUrl = clearLogo)
-                    val firstSeason = content.seasons.firstOrNull()?.seasonNumber ?: 1
+                    val inProgSeason = _uiState.value.inProgressEpisodeSeason
+                    val initialSeason = if (inProgSeason != null && content.seasons.any { it.seasonNumber == inProgSeason }) {
+                        autoSelectedInitialSeason = true
+                        inProgSeason
+                    } else {
+                        content.seasons.firstOrNull()?.seasonNumber ?: 1
+                    }
                     _uiState.update {
                         it.copy(
                             isLoadingDetail = false,
                             errorMessage = null,
                             detail = content,
-                            selectedSeasonNumber = firstSeason,
+                            selectedSeasonNumber = initialSeason,
                         )
                     }
                     if (content.seasons.isNotEmpty()) {
-                        loadSeasonEpisodes(apiKey = apiKey, seasonNumber = firstSeason)
+                        loadSeasonEpisodes(apiKey = apiKey, seasonNumber = initialSeason)
                     }
                 } else {
                     val (movie, clearLogo) = supervisorScope {

@@ -56,6 +56,7 @@ import coil3.request.crossfade
 import com.nextv.ui.theme.NexTVAmber
 
 enum class CurtainLoadStage(val label: String, val progressFraction: Float) {
+    FINDING_BEST_SOURCE("Finding Best Source", 0.28f),
     FETCHING_STREAM("Fetching Stream", 0.30f),
     CONNECTING_DEBRID("Connecting Real-Debrid", 0.62f),
     PREPARING_VIDEO("Preparing Video", 0.88f),
@@ -69,7 +70,7 @@ enum class CurtainLoadStage(val label: String, val progressFraction: Float) {
  * shimmer, and a razor-thin translucent progress rail.
  */
 @Composable
-internal fun NexTVCinemaCurtain(
+fun NexTVCinemaCurtain(
     visible: Boolean,
     title: String,
     subtitle: String?,
@@ -129,7 +130,7 @@ internal fun NexTVCinemaCurtain(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF06090F)),
+                .background(Color(0xFF08090C)),
         ) {
             if (!backdropUrl.isNullOrBlank()) {
                 val backdropRequest = remember(backdropUrl) {
@@ -161,9 +162,9 @@ internal fun NexTVCinemaCurtain(
                     .background(
                         Brush.radialGradient(
                             colors = listOf(
-                                Color(0xFF06090F).copy(alpha = 0.36f),
-                                Color(0xFF06090F).copy(alpha = 0.78f),
-                                Color(0xFF04060A).copy(alpha = 0.96f),
+                                Color(0xFF08090C).copy(alpha = 0.36f),
+                                Color(0xFF08090C).copy(alpha = 0.78f),
+                                Color(0xFF050608).copy(alpha = 0.96f),
                             ),
                             radius = 1_250f,
                         ),
@@ -174,9 +175,9 @@ internal fun NexTVCinemaCurtain(
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
-                            0.0f to Color(0xCC04060A),
+                            0.0f to Color(0xCC050608),
                             0.45f to Color.Transparent,
-                            1.0f to Color(0xEE04060A),
+                            1.0f to Color(0xEE050608),
                         ),
                     ),
             )

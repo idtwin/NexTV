@@ -1,5 +1,6 @@
 package com.nextv.feature.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -84,6 +85,7 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.nextv.feature.vod.CinematicFilterBrowseDrawer
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.navigation.NexTVRoute
@@ -145,6 +147,22 @@ fun HomeScreen(
         wasFilterDrawerOpen = isFilterDrawerOpen
     }
 
+    LaunchedEffect(uiState.pendingPlaybackRequest) {
+        val req = uiState.pendingPlaybackRequest ?: return@LaunchedEffect
+        onLaunchPlayback(req)
+        viewModel.consumePendingPlaybackRequest()
+    }
+
+    LaunchedEffect(uiState.pendingDetailFallback) {
+        val (tmdbId, mediaType) = uiState.pendingDetailFallback ?: return@LaunchedEffect
+        onOpenVodDetail(tmdbId, mediaType)
+        viewModel.consumePendingDetailFallback()
+    }
+
+    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+        viewModel.cancelSmartPlay()
+    }
+
     val activeBackdropUrl = uiState.spotlightItem?.let { spotlight ->
         spotlight.backdropUrl ?: spotlight.posterUrl
     }
@@ -164,7 +182,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 56.dp)
-                .focusProperties { canFocus = !isFilterDrawerOpen },
+                .focusProperties { canFocus = !isFilterDrawerOpen && uiState.smartPlayCurtain == null },
         ) {
             CompositionLocalProvider(LocalBringIntoViewSpec provides HomeZeroPivotBringIntoViewSpec) {
                 LazyColumn(
@@ -187,6 +205,7 @@ fun HomeScreen(
                             filterButtonRequester = filterButtonRequester,
                             downShelfRequester = firstShelfFocusRequester,
                             onOpenVodDetail = onOpenVodDetail,
+                            onSmartPlaySpotlight = viewModel::smartPlaySpotlight,
                             onLaunchPlayback = onLaunchPlayback,
                             onOpenFilterDrawer = { isFilterDrawerOpen = true },
                             onToggleWatchlist = viewModel::toggleWatchlist,
@@ -341,6 +360,17 @@ fun HomeScreen(
             onReset = viewModel::resetFilter,
             onDismiss = { isFilterDrawerOpen = false },
         )
+
+        uiState.smartPlayCurtain?.let { curtain ->
+            NexTVCinemaCurtain(
+                visible = true,
+                title = curtain.title,
+                subtitle = curtain.subtitle,
+                backdropUrl = curtain.backdropUrl,
+                clearLogoUrl = curtain.clearLogoUrl,
+                stage = curtain.stage,
+            )
+        }
     }
 }
 
@@ -375,7 +405,7 @@ private fun HomeBackdropLayer(
                             .background(
                                 Brush.radialGradient(
                                     colors = listOf(
-                                        Color(0x3D4C6B94),
+                                        Color(0x14FFFFFF),
                                         Color.Transparent,
                                     ),
                                 ),
@@ -414,6 +444,7 @@ private fun HomeHeroSpotlightBlock(
     filterButtonRequester: FocusRequester,
     downShelfRequester: FocusRequester,
     onOpenVodDetail: (Long, String) -> Unit,
+    onSmartPlaySpotlight: (HomeOnDemandItem) -> Unit,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     onOpenFilterDrawer: () -> Unit,
     onToggleWatchlist: (HomeOnDemandItem) -> Unit,
@@ -455,25 +486,14 @@ private fun HomeHeroSpotlightBlock(
                         overflow = TextOverflow.Ellipsis,
                     )
 
-                    Row(
-                        modifier = Modifier.height(22.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        if (metadataParts.isNotEmpty()) {
-                            Text(
-                                text = metadataParts.joinToString(" • "),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White.copy(alpha = 0.86f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        CinematicMicroBadge(text = spotlight.mediaTypeLabel)
-                        CinematicMicroBadge(text = "TMDB")
-                        if (uiState.hasRealDebridToken) {
-                            CinematicMicroBadge(text = "DEBRID RD")
-                        }
+                    if (metadataParts.isNotEmpty()) {
+                        Text(
+                            text = metadataParts.joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color(0xFFB8BDC7),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
 
                     Text(
@@ -484,7 +504,7 @@ private fun HomeHeroSpotlightBlock(
                             fontSize = 13.5.sp,
                             lineHeight = 18.5.sp,
                         ),
-                        color = Color.White.copy(alpha = 0.78f),
+                        color = Color.White.copy(alpha = 0.82f),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -497,7 +517,7 @@ private fun HomeHeroSpotlightBlock(
                     CinematicPrimaryPillButton(
                         label = "Play",
                         icon = Icons.Rounded.PlayArrow,
-                        onClick = { onOpenVodDetail(spotlight.tmdbId, spotlight.mediaType) },
+                        onClick = { onSmartPlaySpotlight(spotlight) },
                         modifier = Modifier
                             .focusRequester(contentFocusRequester)
                             .focusProperties {

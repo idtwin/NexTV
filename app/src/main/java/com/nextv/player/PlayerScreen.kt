@@ -443,7 +443,7 @@ fun PlayerScreen(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (isSidePip) Color(0xFF06090F) else Color.Black),
+                .background(if (isSidePip) Color(0xFF08090C) else Color.Black),
             contentAlignment = Alignment.Center,
         ) {
             val pipVerticalPadding by animateDpAsState(

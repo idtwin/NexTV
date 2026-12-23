@@ -216,4 +216,56 @@ class LiveTvFilterAndSearchTest {
         assertEquals(4, customFilter.activeFilterCount())
         assertTrue(customFilter.activeFilterCount() > 0)
     }
+
+    @Test
+    fun collapsedDuplicateChannelNumbers_assignSequentialDisplayNumbersWhilePreservingCustomNumber() {
+        val duplicateChannels = listOf(
+            ChannelEntity(
+                id = 501L,
+                sourceId = 2L,
+                categoryId = 20L,
+                externalId = "dup-1",
+                name = "One",
+                channelNumber = 1,
+                streamUrl = "https://mock.invalid/live/501.ts",
+            ),
+            ChannelEntity(
+                id = 502L,
+                sourceId = 2L,
+                categoryId = 20L,
+                externalId = "dup-2",
+                name = "Two",
+                channelNumber = 1,
+                customNumber = 99,
+                streamUrl = "https://mock.invalid/live/502.ts",
+            ),
+            ChannelEntity(
+                id = 503L,
+                sourceId = 2L,
+                categoryId = 20L,
+                externalId = "dup-3",
+                name = "Three",
+                channelNumber = 1,
+                streamUrl = "https://mock.invalid/live/503.ts",
+            ),
+        )
+
+        val result = LiveTvFilterEngine.filterAndSort(
+            sources = sources,
+            categories = categories,
+            channels = duplicateChannels,
+            activeProgramTitlesByChannelId = emptyMap(),
+            filter = LiveTvFilterState(profileId = "profile-b"),
+            searchQuery = "",
+        )
+
+        assertEquals(
+            listOf(501L to 1, 503L to 3, 502L to 99),
+            result.matchingChannels.map { it.channel.id to it.displayNumber },
+        )
+        assertEquals(
+            listOf("001", "003", "099"),
+            result.matchingChannels.map { "%03d".format(it.displayNumber) },
+        )
+    }
 }

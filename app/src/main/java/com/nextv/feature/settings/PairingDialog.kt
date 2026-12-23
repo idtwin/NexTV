@@ -75,9 +75,9 @@ fun PairingDialog(
     val received = pairingState as? PairingServerState.Received
     val isReceived = received != null
 
-    val glassCardFill = Color(0xFF0D131D)
-    val glassBorder = Color.White.copy(alpha = 0.20f)
-    val glassWellFill = Color(0xFF070B11)
+    val glassCardFill = Color(0xFF121418)
+    val glassBorder = Color(0x1FFFFFFF)
+    val glassWellFill = Color(0xFF08090C)
 
     Dialog(
         onDismissRequest = onDismiss,

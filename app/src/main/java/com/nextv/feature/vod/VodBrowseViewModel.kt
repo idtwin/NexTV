@@ -16,6 +16,11 @@ import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.WatchTrackingRepository
+import com.nextv.player.PlaybackRequest
+import com.nextv.player.SmartPlayCurtainUi
+import com.nextv.player.SmartResolveOutcome
+import com.nextv.player.SmartVodPlaybackResolver
+import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -61,6 +66,8 @@ data class VodBrowseUiState(
     val watchedKeys: Set<String> = emptySet(),
     val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
     val pendingDetailNav: PendingVodDetailNav? = null,
+    val smartPlayCurtain: SmartPlayCurtainUi? = null,
+    val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
 ) {
     val canBrowse: Boolean
         get() = hasTmdbKey || stremioCatalogs.isNotEmpty()
@@ -92,6 +99,8 @@ private data class VodCatalogRawState(
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
     val pendingDetailNav: PendingVodDetailNav? = null,
+    val smartPlayCurtain: SmartPlayCurtainUi? = null,
+    val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
 )
 
 @HiltViewModel
@@ -105,6 +114,7 @@ class VodBrowseViewModel internal constructor(
     private val nowDateProvider: () -> LocalDate = LocalDate::now,
     private val previewDebounceMs: Long = PREVIEW_DEBOUNCE_MS,
     watchTrackingRepository: WatchTrackingRepository? = null,
+    private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
 ) : ViewModel() {
 
     @Inject
@@ -115,6 +125,7 @@ class VodBrowseViewModel internal constructor(
         watchProgressDao: WatchProgressDao,
         addonRepository: AddonRepository,
         watchTrackingRepository: WatchTrackingRepository,
+        smartVodPlaybackResolver: SmartVodPlaybackResolver,
     ) : this(
         tmdbApiClient = tmdbApiClient,
         vaultRepository = vaultRepository,
@@ -124,6 +135,7 @@ class VodBrowseViewModel internal constructor(
         addonRepository = addonRepository,
         nowDateProvider = LocalDate::now,
         watchTrackingRepository = watchTrackingRepository,
+        smartVodPlaybackResolver = smartVodPlaybackResolver,
     )
 
     private val rawState = MutableStateFlow(VodCatalogRawState())
@@ -136,6 +148,7 @@ class VodBrowseViewModel internal constructor(
     private var searchDebounceJob: Job? = null
     private var previewJob: Job? = null
     private var resolveDetailJob: Job? = null
+    private var smartPlayJob: Job? = null
     private var cachedApiKey: String = ""
 
     private val trackingSignalsFlow = combine(
@@ -187,6 +200,8 @@ class VodBrowseViewModel internal constructor(
             watchedKeys = watchedKeys,
             unwatchedEpisodeCounts = unwatchedCounts,
             pendingDetailNav = raw.pendingDetailNav,
+            smartPlayCurtain = raw.smartPlayCurtain,
+            pendingPlaybackRequest = raw.pendingPlaybackRequest,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -515,6 +530,68 @@ class VodBrowseViewModel internal constructor(
 
     fun consumePendingDetailNav() {
         rawState.update { it.copy(pendingDetailNav = null) }
+    }
+
+    fun consumePendingPlaybackRequest() {
+        rawState.update { it.copy(pendingPlaybackRequest = null) }
+    }
+
+    fun cancelSmartPlay() {
+        smartPlayJob?.cancel()
+        smartPlayJob = null
+        rawState.update { it.copy(smartPlayCurtain = null) }
+    }
+
+    fun onSpotlightPlayClicked(item: VodPosterItem) {
+        rememberFocusedItem(item)
+        val resolver = smartVodPlaybackResolver
+        if (resolver == null) {
+            onPosterClicked(item)
+            return
+        }
+        smartPlayJob?.cancel()
+        smartPlayJob = viewModelScope.launch {
+            if (!resolver.isSmartPlayEnabled()) {
+                onPosterClicked(item)
+                return@launch
+            }
+            rawState.update {
+                it.copy(
+                    smartPlayCurtain = SmartPlayCurtainUi(
+                        title = item.title,
+                        backdropUrl = item.backdropUrl ?: item.posterUrl,
+                        stage = CurtainLoadStage.FINDING_BEST_SOURCE,
+                    ),
+                )
+            }
+            val outcome = resolver.resolveForSpotlight(
+                tmdbId = item.tmdbId,
+                mediaType = item.mediaType,
+                title = item.title,
+                posterUrl = item.posterUrl,
+                backdropUrl = item.backdropUrl,
+                stremioId = item.stremioId,
+                onStage = { stage ->
+                    rawState.update { current ->
+                        current.copy(smartPlayCurtain = current.smartPlayCurtain?.copy(stage = stage))
+                    }
+                },
+            )
+            when (outcome) {
+                is SmartResolveOutcome.Ready -> {
+                    rawState.update {
+                        it.copy(
+                            smartPlayCurtain = null,
+                            pendingPlaybackRequest = outcome.request,
+                        )
+                    }
+                }
+                is SmartResolveOutcome.FallbackNeeded -> {
+                    rawState.update { it.copy(smartPlayCurtain = null) }
+                    onPosterClicked(item)
+                }
+            }
+        }
     }
 
     fun toggleWatchlist(item: VodPosterItem) {

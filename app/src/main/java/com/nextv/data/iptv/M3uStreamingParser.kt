@@ -80,6 +80,9 @@ class M3uStreamingParser @Inject constructor() {
                             ?: meta?.tvgName?.takeIf { it.isNotBlank() }
                             ?: fallbackNameFromUrl(trimmed)
 
+                        val sequentialNumber = totalCount + 1
+                        val resolvedNumber = meta?.channelNumber?.takeIf { it > 0 } ?: sequentialNumber
+
                         batch.add(
                             ParsedM3uChannel(
                                 name = resolvedName,
@@ -88,7 +91,7 @@ class M3uStreamingParser @Inject constructor() {
                                 tvgName = meta?.tvgName,
                                 logoUrl = meta?.logoUrl,
                                 groupTitle = resolvedGroup,
-                                channelNumber = meta?.channelNumber,
+                                channelNumber = resolvedNumber,
                             ),
                         )
                         totalCount++
@@ -122,7 +125,9 @@ class M3uStreamingParser @Inject constructor() {
         val tvgName = attrs["tvg-name"]
         val logoUrl = attrs["tvg-logo"]
         val groupTitle = attrs["group-title"]
-        val channelNumber = attrs["tvg-chno"]?.toIntOrNull()
+        val channelNumber = (attrs["tvg-chno"] ?: attrs["channel-number"])
+            ?.toIntOrNull()
+            ?.takeIf { it > 0 }
 
         return PendingExtInf(
             name = trailingName.ifBlank { tvgName.orEmpty() },

@@ -18,6 +18,7 @@ import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.debrid.RealDebridApiClient
 import com.nextv.data.debrid.RealDebridResolver
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.WatchTrackingRepository
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
@@ -397,6 +398,236 @@ class VodDetailViewModelTest {
         assertEquals(1, nextHint?.seasonNumber)
         assertEquals(2, nextHint?.episodeNumber)
         assertEquals("Second Watch", nextHint?.episodeTitle)
+    }
+
+    @Test
+    fun seriesDetail_autoSelectsNextUnwatchedEpisodeAndSmartPlayLaunchesWithFallbacks() = runBlocking {
+        database.addonDao().upsert(
+            AddonEntity(
+                id = "addon-smart",
+                name = "Smart Mock Addon",
+                manifestUrl = "https://addon-smart.example.invalid/manifest.json",
+                version = "1.0.0",
+                isEnabled = true,
+                priority = 0,
+                installedAtEpoch = 1_700_000_000L,
+            ),
+        )
+
+        var requestedPath: String? = null
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.host) {
+                    "mock-tmdb.example.invalid" -> when (request.url.encodedPath) {
+                        "/3/tv/303" -> respondJson(
+                            """
+                            {
+                              "id": 303,
+                              "name": "Ranch Chronicle",
+                              "overview": "Family saga.",
+                              "first_air_date": "2018-06-20",
+                              "number_of_seasons": 1,
+                              "vote_average": 8.3,
+                              "external_ids": {"imdb_id": "tt4236770"},
+                              "seasons": [{"id": 30, "name": "Season 1", "season_number": 1, "episode_count": 3}]
+                            }
+                            """.trimIndent(),
+                        )
+                        "/3/tv/303/season/1" -> respondJson(
+                            """
+                            {
+                              "id": 30,
+                              "name": "Season 1",
+                              "season_number": 1,
+                              "episodes": [
+                                {"id": 3001, "name": "Daybreak", "episode_number": 1, "season_number": 1, "runtime": 93},
+                                {"id": 3002, "name": "Kill the Messenger", "episode_number": 2, "season_number": 1, "runtime": 55},
+                                {"id": 3003, "name": "No Good Horses", "episode_number": 3, "season_number": 1, "runtime": 47}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                        else -> respond("Not Found", HttpStatusCode.NotFound)
+                    }
+
+                    "addon-smart.example.invalid" -> {
+                        requestedPath = request.url.encodedPath
+                        respondJson(
+                            """
+                            {
+                              "streams": [
+                                {
+                                  "name": "CAM 720p",
+                                  "description": "Ranch.S01E03.HDCAM.720p.mkv",
+                                  "url": "https://cdn.example.invalid/cam.mp4"
+                                },
+                                {
+                                  "name": "Direct 1080p",
+                                  "description": "Ranch.S01E03.1080p.WEB-DL.DDP.HEVC • 3.2 GB",
+                                  "url": "https://cdn.example.invalid/best_1080p.mp4"
+                                },
+                                {
+                                  "name": "Direct 4K HDR",
+                                  "description": "Ranch.S01E03.2160p.DV.HDR.Atmos.HEVC • 12.4 GB",
+                                  "url": "https://cdn.example.invalid/best_4k.mp4"
+                                }
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonClient = StremioAddonClient(mockHttp, json)
+        val addonRepo = AddonRepository(database.addonDao(), addonClient, json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key"))
+        val watchRepo = WatchTrackingRepository(
+            watchedItemDao = database.watchedItemDao(),
+            seriesEpisodeCacheDao = database.seriesEpisodeCacheDao(),
+            vodFavoriteDao = database.vodFavoriteDao(),
+            watchProgressDao = database.watchProgressDao(),
+            tmdbApiClient = tmdbClient,
+            vaultRepository = vault,
+        )
+
+        // Pre-mark E01 and E02 watched
+        watchRepo.markEpisodeWatched(tmdbId = 303, season = 1, episode = 1)
+        watchRepo.markEpisodeWatched(tmdbId = 303, season = 1, episode = 2)
+
+        val viewModel = VodDetailViewModel(
+            tmdbId = 303L,
+            rawMediaType = "tv",
+            tmdbApiClient = tmdbClient,
+            addonRepository = addonRepo,
+            realDebridResolver = rdResolver,
+            vaultRepository = vault,
+            vodFavoriteDao = database.vodFavoriteDao(),
+            addonDao = database.addonDao(),
+            watchTrackingRepository = watchRepo,
+            watchProgressDao = database.watchProgressDao(),
+        )
+
+        val loaded = withTimeout(5_000L) {
+            viewModel.uiState.first {
+                it.detail != null &&
+                    it.episodes.size == 3 &&
+                    it.watchedEpisodeKeys.size == 2
+            }
+        }
+        assertEquals(3, loaded.primaryEpisodeTarget?.episodeNumber)
+        assertEquals("Play S1 E3", loaded.primaryCtaLabel)
+
+        viewModel.smartPlayPrimary()
+        val resolved = withTimeout(5_000L) {
+            viewModel.uiState.first { it.pendingPlaybackRequest != null }
+        }
+        val playback = resolved.pendingPlaybackRequest
+        assertNotNull(playback)
+        assertEquals("/stream/series/tt4236770:1:3.json", requestedPath)
+        assertEquals("tv:303:s1:e3", playback?.mediaKey)
+        assertEquals("https://cdn.example.invalid/best_4k.mp4", playback?.streamUrl)
+        assertEquals(1, playback?.fallbackCandidates?.size)
+        assertEquals("https://cdn.example.invalid/best_1080p.mp4", playback?.fallbackCandidates?.first()?.directUrl)
+        assertFalse(resolved.streamPicker.isOpen)
+    }
+
+    @Test
+    fun smartPlay_fallsBackToManualPickerWhenZeroStreamsOrMissingRealDebridToken() = runBlocking {
+        database.addonDao().upsert(
+            AddonEntity(
+                id = "addon-fallback",
+                name = "Fallback Mock Addon",
+                manifestUrl = "https://addon-fallback.example.invalid/manifest.json",
+                version = "1.0.0",
+                isEnabled = true,
+                priority = 0,
+                installedAtEpoch = 1_700_000_000L,
+            ),
+        )
+
+        var streamResponse = """{"streams": []}"""
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.host) {
+                    "mock-tmdb.example.invalid" -> respondJson(
+                        """
+                        {
+                          "id": 404,
+                          "title": "Silent Orbit",
+                          "overview": "No streams yet.",
+                          "release_date": "2026-01-10",
+                          "runtime": 100,
+                          "vote_average": 7.1,
+                          "external_ids": {"imdb_id": "tt1122334"}
+                        }
+                        """.trimIndent(),
+                    )
+                    "addon-fallback.example.invalid" -> respondJson(streamResponse)
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonRepo = AddonRepository(database.addonDao(), StremioAddonClient(mockHttp, json), json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key", realDebridToken = ""))
+
+        val viewModel = VodDetailViewModel(
+            tmdbId = 404L,
+            rawMediaType = "movie",
+            tmdbApiClient = tmdbClient,
+            addonRepository = addonRepo,
+            realDebridResolver = rdResolver,
+            vaultRepository = vault,
+            vodFavoriteDao = database.vodFavoriteDao(),
+            addonDao = database.addonDao(),
+        )
+
+        withTimeout(5_000L) {
+            viewModel.uiState.first { it.detail != null && !it.isLoadingDetail }
+        }
+
+        // Case 1: Zero streams -> manual picker opens with concise error
+        viewModel.smartPlayPrimary()
+        val emptyPicker = withTimeout(5_000L) {
+            viewModel.uiState.first { it.streamPicker.isOpen && !it.streamPicker.isLoadingStreams && it.smartPlayCurtain == null }
+        }
+        assertTrue(emptyPicker.streamPicker.options.isEmpty())
+        assertNotNull(emptyPicker.streamPicker.errorMessage)
+
+        // Case 2: Magnet only without RD token -> manual picker opens with needsRealDebridSetup = true
+        streamResponse = """
+            {
+              "streams": [
+                {
+                  "name": "Magnet 4K",
+                  "description": "Silent.Orbit.2026.2160p.HDR.mkv",
+                  "infoHash": "0123456789abcdef0123456789abcdef01234567"
+                }
+              ]
+            }
+        """.trimIndent()
+        viewModel.closeStreamPicker()
+        viewModel.smartPlayPrimary()
+        val rdPicker = withTimeout(5_000L) {
+            viewModel.uiState.first { it.streamPicker.isOpen && it.streamPicker.needsRealDebridSetup }
+        }
+        assertEquals(1, rdPicker.streamPicker.options.size)
+        assertTrue(rdPicker.streamPicker.needsRealDebridSetup)
+        assertNotNull(rdPicker.streamPicker.errorMessage)
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =

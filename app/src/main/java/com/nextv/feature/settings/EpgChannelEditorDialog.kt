@@ -97,7 +97,7 @@ fun EpgChannelEditorDialog(
                 .width(860.dp)
                 .height(470.dp)
                 .clip(RoundedCornerShape(20.dp))
-                .background(Color(0xFA0D131D))
+                .background(Color(0xFA101216))
                 .border(1.25.dp, Color.White.copy(alpha = 0.20f), RoundedCornerShape(20.dp))
                 .padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),

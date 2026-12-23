@@ -447,18 +447,31 @@ fun SearchTorrentsScreen(
                 }
 
                 SearchFilterTab.ALL -> {
-                    // Live TV horizontal strip
-                    item(key = "all_live_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            SearchSectionHeader(
-                                title = "LIVE TV CHANNELS",
-                                accentColor = NexTVLiveRed,
-                                trailingLabel = if (uiState.query.isNotBlank()) "${uiState.channelMatches.size} matches" else null,
+                    if (uiState.query.isBlank()) {
+                        item(key = "all_empty_quiet_hint") {
+                            Text(
+                                text = "Search Live TV channels, movies, or TV series above — or browse your Real-Debrid torrents below.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color(0xFF727782),
+                                modifier = Modifier.padding(vertical = 4.dp),
                             )
-                            when {
-                                uiState.query.isBlank() -> SearchInfoBanner(text = "Type at least 1 character to search synced IPTV channel names locally.")
-                                uiState.channelMatches.isEmpty() -> SearchInfoBanner(text = "No Live TV channels match \"${uiState.query.trim()}\".")
-                                else -> {
+                        }
+                    } else {
+                        // Live TV horizontal strip
+                        item(key = "all_live_section") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                SearchSectionHeader(
+                                    title = "LIVE TV CHANNELS",
+                                    accentColor = NexTVLiveRed,
+                                    trailingLabel = "${uiState.channelMatches.size} matches",
+                                )
+                                if (uiState.channelMatches.isEmpty()) {
+                                    Text(
+                                        text = "No Live TV channels match \"${uiState.query.trim()}\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color(0xFF727782),
+                                    )
+                                } else {
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                         itemsIndexed(
                                             items = uiState.channelMatches,
@@ -483,56 +496,64 @@ fun SearchTorrentsScreen(
                                 }
                             }
                         }
-                    }
 
-                    // 5-column TMDB Movies & Series poster grid
-                    item(key = "all_vod_header") {
-                        SearchSectionHeader(
-                            title = "MOVIES & SERIES (TMDB)",
-                            accentColor = NexTVAmber,
-                            trailingLabel = when {
-                                uiState.isSearchingVod -> "Searching..."
-                                uiState.vodMatches.isNotEmpty() -> "${uiState.vodMatches.size} results"
-                                else -> null
-                            },
-                        )
-                    }
-                    when {
-                        !uiState.hasTmdbKey -> {
-                            item(key = "all_no_tmdb") {
-                                ClickableSetupBanner(
-                                    title = "TMDB Search Unavailable",
-                                    subtitle = "Add your personal TMDB API key in Settings to search movies and series.",
-                                    actionLabel = "Open Settings",
-                                    modifier = Modifier.focusProperties { left = railFocusRequester },
-                                    onClick = onOpenSettings,
-                                )
-                            }
+                        // 5-column TMDB Movies & Series poster grid
+                        item(key = "all_vod_header") {
+                            SearchSectionHeader(
+                                title = "MOVIES & SERIES (TMDB)",
+                                accentColor = NexTVAmber,
+                                trailingLabel = when {
+                                    uiState.isSearchingVod -> "Searching..."
+                                    uiState.vodMatches.isNotEmpty() -> "${uiState.vodMatches.size} results"
+                                    else -> null
+                                },
+                            )
                         }
-                        !isSearchingVod -> {
-                            item(key = "all_vod_hint") {
-                                SearchInfoBanner(text = "Type at least 2 characters to search TMDB movies and TV series.")
+                        when {
+                            !uiState.hasTmdbKey -> {
+                                item(key = "all_no_tmdb") {
+                                    ClickableSetupBanner(
+                                        title = "TMDB Search Unavailable",
+                                        subtitle = "Add your personal TMDB API key in Settings to search movies and series.",
+                                        actionLabel = "Open Settings",
+                                        modifier = Modifier.focusProperties { left = railFocusRequester },
+                                        onClick = onOpenSettings,
+                                    )
+                                }
                             }
-                        }
-                        uiState.vodSearchError != null -> {
-                            item(key = "all_vod_error") {
-                                SearchInfoBanner(text = uiState.vodSearchError.orEmpty(), isError = true)
+                            !isSearchingVod -> {
+                                item(key = "all_vod_hint") {
+                                    Text(
+                                        text = "Type at least 2 characters to search TMDB movies and TV series.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color(0xFF727782),
+                                    )
+                                }
                             }
-                        }
-                        uiState.vodMatches.isEmpty() && !uiState.isSearchingVod -> {
-                            item(key = "all_vod_empty") {
-                                SearchInfoBanner(text = "No TMDB movies or series found for \"${uiState.query.trim()}\".")
+                            uiState.vodSearchError != null -> {
+                                item(key = "all_vod_error") {
+                                    SearchInfoBanner(text = uiState.vodSearchError.orEmpty(), isError = true)
+                                }
                             }
-                        }
-                        else -> {
-                            val rows = uiState.vodMatches.chunked(SEARCH_GRID_COLUMNS)
-                            itemsIndexed(rows, key = { idx, _ -> "all_vod_row_$idx" }) { _, rowItems ->
-                                SearchPosterGridRow(
-                                    rowItems = rowItems,
-                                    uiState = uiState,
-                                    railFocusRequester = railFocusRequester,
-                                    onOpenVodDetail = onOpenVodDetail,
-                                )
+                            uiState.vodMatches.isEmpty() && !uiState.isSearchingVod -> {
+                                item(key = "all_vod_empty") {
+                                    Text(
+                                        text = "No TMDB movies or series found for \"${uiState.query.trim()}\".",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = Color(0xFF727782),
+                                    )
+                                }
+                            }
+                            else -> {
+                                val rows = uiState.vodMatches.chunked(SEARCH_GRID_COLUMNS)
+                                itemsIndexed(rows, key = { idx, _ -> "all_vod_row_$idx" }) { _, rowItems ->
+                                    SearchPosterGridRow(
+                                        rowItems = rowItems,
+                                        uiState = uiState,
+                                        railFocusRequester = railFocusRequester,
+                                        onOpenVodDetail = onOpenVodDetail,
+                                    )
+                                }
                             }
                         }
                     }
@@ -906,8 +927,8 @@ private fun RdTorrentRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(NexTVSurface)
-            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp))
+            .background(Color(0xFF111318))
+            .border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(12.dp))
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -965,19 +986,19 @@ private fun RdTorrentRow(
             Surface(
                 onClick = onPlay,
                 modifier = Modifier
-                    .height(38.dp)
+                    .height(36.dp)
                     .focusProperties { left = railFocusRequester },
                 shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = NexTVAmber.copy(alpha = 0.2f),
-                    contentColor = NexTVAmber,
-                    focusedContainerColor = NexTVAmber,
-                    focusedContentColor = NexTVBackground,
+                    containerColor = Color(0x14FFFFFF),
+                    contentColor = Color(0xFFF2F4F7),
+                    focusedContainerColor = Color.White,
+                    focusedContentColor = Color(0xFF08090C),
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, NexTVAmber), shape = playButtonShape),
-                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = playButtonShape),
+                    border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = playButtonShape),
+                    focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = playButtonShape),
                 ),
             ) {
                 Row(
@@ -1004,19 +1025,19 @@ private fun RdTorrentRow(
         Surface(
             onClick = onRequestDelete,
             modifier = Modifier
-                .size(width = 96.dp, height = 38.dp)
+                .size(width = 96.dp, height = 36.dp)
                 .then(
                     if (!torrent.isPlayable) Modifier.focusProperties { left = railFocusRequester } else Modifier,
                 ),
             shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVBackground,
-                contentColor = NexTVLiveRed,
+                containerColor = Color(0x14FFFFFF),
+                contentColor = Color(0xFFF2F4F7),
                 focusedContainerColor = NexTVLiveRed,
-                focusedContentColor = NexTVTextPrimary,
+                focusedContentColor = Color.White,
             ),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.6f)), shape = playButtonShape),
+                border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = playButtonShape),
                 focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = playButtonShape),
             ),
         ) {
@@ -1116,13 +1137,13 @@ private fun CompactSearchActionButton(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = accentColor,
-            focusedContainerColor = accentColor,
-            focusedContentColor = NexTVBackground,
+            containerColor = Color(0x14FFFFFF),
+            contentColor = Color(0xFFF2F4F7),
+            focusedContainerColor = if (accentColor == NexTVLiveRed) NexTVLiveRed else Color.White,
+            focusedContentColor = if (accentColor == NexTVLiveRed) Color.White else Color(0xFF08090C),
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
+            border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = shape),
             focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
     ) {

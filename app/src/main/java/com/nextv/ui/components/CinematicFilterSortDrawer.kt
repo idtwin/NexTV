@@ -510,7 +510,7 @@ fun <T> GlassDropdownField(
                     .fillMaxWidth()
                     .heightIn(max = 186.dp)
                     .clip(panelShape)
-                    .background(Color(0xFF101724))
+                    .background(Color(0xFF121418))
                     .border(1.dp, CinematicGlass.GlassBorderStrong, panelShape),
                 contentPadding = PaddingValues(vertical = 4.dp, horizontal = 4.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),

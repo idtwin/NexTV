@@ -9,6 +9,7 @@ import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
+import com.nextv.core.crypto.SmartQualityPref
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
@@ -606,6 +607,30 @@ class SettingsViewModel @Inject constructor(
     fun setAutoPlayNextMode(mode: AutoPlayNextMode) {
         viewModelScope.launch {
             vaultRepository.updatePlaybackPrefs { it.copy(autoPlayNextMode = mode) }
+        }
+    }
+
+    fun setSmartPlayEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(smartPlayEnabled = enabled) }
+        }
+    }
+
+    fun setPreferredQuality(pref: SmartQualityPref) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(preferredQuality = pref) }
+        }
+    }
+
+    fun setMaxFileSizeGb(capGb: Int) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(maxFileSizeGb = capGb.coerceAtLeast(0)) }
+        }
+    }
+
+    fun setExcludeCamRips(enabled: Boolean) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(excludeCamRips = enabled) }
         }
     }
 

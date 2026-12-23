@@ -46,8 +46,6 @@ import androidx.tv.material3.Text
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.WatchedCornerBadge
 import coil3.compose.AsyncImage
-import com.nextv.ui.components.NewEpisodesCornerBadge
-import com.nextv.ui.components.WatchedCornerBadge
 import coil3.compose.AsyncImagePainter
 
 /**
@@ -55,21 +53,22 @@ import coil3.compose.AsyncImagePainter
  * hero spotlights, poster cards, and filter drawers.
  */
 object CinematicGlass {
-    val ObsidianGround = Color(0xFF090C12)
-    val RailFillCollapsed = Color(0xB8181D27)
-    val RailFillExpanded = Color(0xEB0E131C)
-    val TopPillFill = Color(0x8A1A202C)
-    val GlassPillFill = Color(0x991A212E)
-    val GlassPillSelected = Color.White.copy(alpha = 0.22f)
-    val GlassPillFocused = Color.White.copy(alpha = 0.28f)
-    val GlassBorder = Color.White.copy(alpha = 0.20f)
-    val GlassBorderStrong = Color.White.copy(alpha = 0.34f)
-    val GlassDrawerFill = Color(0xF50B1018)
-    val GlassSurfaceCard = Color(0xCC121823)
-    val GlassSurfaceCardFocused = Color(0xE61C2536)
+    val ObsidianGround = Color(0xFF08090C)
+    val RailFillCollapsed = Color(0xD90E1014)
+    val RailFillExpanded = Color(0xEB0E1014)
+    val TopPillFill = Color(0xCC121418)
+    val GlassPillFill = Color(0x14FFFFFF)
+    val GlassPillSelected = Color(0x24FFFFFF)
+    val GlassPillFocused = Color(0x26FFFFFF)
+    val GlassBorder = Color(0x1FFFFFFF)
+    val GlassBorderButton = Color(0x26FFFFFF)
+    val GlassBorderStrong = Color(0x38FFFFFF)
+    val GlassDrawerFill = Color(0xF5101216)
+    val GlassSurfaceCard = Color(0xCC121418)
+    val GlassSurfaceCardFocused = Color(0xE61B1E24)
 
     val GlassGlowPrimary = Color.White.copy(alpha = 0.42f)
-    val GlassGlowSecondary = Color.White.copy(alpha = 0.34f)
+    val GlassGlowSecondary = Color.White.copy(alpha = 0.30f)
 
     val PillShape: Shape = CircleShape
     val CardShape: Shape = RoundedCornerShape(14.dp)
@@ -78,29 +77,29 @@ object CinematicGlass {
     val BadgeShape: Shape = RoundedCornerShape(5.dp)
 
     val HeroScrimHorizontal: Brush = Brush.horizontalGradient(
-        0.0f to Color(0xEB090C12),
-        0.36f to Color(0xBA090C12),
-        0.65f to Color(0x47090C12),
+        0.0f to Color(0xF208090C),
+        0.36f to Color(0xCC08090C),
+        0.65f to Color(0x5208090C),
         1.0f to Color.Transparent,
     )
 
     val HeroScrimVertical: Brush = Brush.verticalGradient(
-        0.0f to Color(0x8C090C12),
+        0.0f to Color(0x9908090C),
         0.16f to Color.Transparent,
-        0.56f to Color(0x59090C12),
-        0.78f to Color(0xF0090C12),
-        1.0f to Color(0xFF090C12),
+        0.56f to Color(0x6608090C),
+        0.78f to Color(0xF208090C),
+        1.0f to Color(0xFF08090C),
     )
 
     val AmbientObsidianBackdrop: Brush = Brush.verticalGradient(
-        0.0f to Color(0xFF152033),
-        0.42f to Color(0xFF0D131F),
-        1.0f to Color(0xFF090C12),
+        0.0f to Color(0xFF14161B),
+        0.42f to Color(0xFF0D0F13),
+        1.0f to Color(0xFF08090C),
     )
 
     val RailSheen: Brush = Brush.verticalGradient(
-        0.0f to Color.White.copy(alpha = 0.12f),
-        0.24f to Color.White.copy(alpha = 0.03f),
+        0.0f to Color.White.copy(alpha = 0.08f),
+        0.24f to Color.White.copy(alpha = 0.02f),
         1.0f to Color.Transparent,
     )
 
@@ -195,7 +194,7 @@ fun CinematicGlassPillButton(
     val borderColor = if (isSelected) {
         CinematicGlass.GlassBorderStrong
     } else {
-        CinematicGlass.GlassBorder
+        CinematicGlass.GlassBorderButton
     }
 
     Surface(
@@ -205,7 +204,7 @@ fun CinematicGlassPillButton(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
-            contentColor = Color.White,
+            contentColor = Color(0xFFF2F4F7),
             focusedContainerColor = CinematicGlass.GlassPillFocused,
             focusedContentColor = Color.White,
             pressedContainerColor = CinematicGlass.GlassPillFocused,
@@ -394,32 +393,7 @@ fun CinematicPosterCard(
                 }
             }
 
-            // Top corner frosted micro-badges (hide typeBadge when a status badge is shown so compact 122dp posters never overlap)
-            val hasStatusBadge = newEpisodeCount > 0 || isWatched
-            val showTypeBadge = !typeBadge.isNullOrBlank() && !hasStatusBadge
-            if (showTypeBadge || showDebridBadge) {
-                Row(
-                    modifier = Modifier
-                        .align(if (hasStatusBadge) Alignment.TopStart else Alignment.TopEnd)
-                        .padding(7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (showTypeBadge) {
-                        CinematicMicroBadge(
-                            text = typeBadge,
-                            fillColor = Color(0xB3090C12),
-                            borderColor = Color.White.copy(alpha = 0.24f),
-                        )
-                    }
-                    if (showDebridBadge) {
-                        CinematicMicroBadge(
-                            text = "RD",
-                            fillColor = Color(0xB3090C12),
-                            borderColor = Color.White.copy(alpha = 0.24f),
-                        )
-                    }
-                }
-            }
+            // Top corner status badges only (redundant MOVIE / SERIES / RD badges removed)
             if (newEpisodeCount > 0) {
                 NewEpisodesCornerBadge(
                     count = newEpisodeCount,

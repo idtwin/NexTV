@@ -117,10 +117,14 @@ object LiveTvFilterEngine {
             LiveTvUiState.ALL_CATEGORY_ID
         }
 
+        val rawPositiveNumbers = profileChannels.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
+        val rawNumbersCollapsed = profileChannels.size > 1 && rawPositiveNumbers.isNotEmpty() && rawPositiveNumbers.distinct().size == 1
         val numberedAll = profileChannels.mapIndexed { index, channel ->
+            val explicitCustom = channel.customNumber?.takeIf { it > 0 }
+            val safeRaw = if (rawNumbersCollapsed) null else channel.channelNumber?.takeIf { it > 0 }
             NumberedChannelItem(
                 channel = channel,
-                displayNumber = channel.effectiveChannelNumber ?: (index + 1),
+                displayNumber = explicitCustom ?: safeRaw ?: (index + 1),
             )
         }
 

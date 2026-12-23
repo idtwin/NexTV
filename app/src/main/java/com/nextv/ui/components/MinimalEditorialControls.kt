@@ -8,6 +8,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -402,85 +404,108 @@ fun <T> EditorialUnderlineTabs(
     labelProvider: (T) -> String,
     onSelect: (T) -> Unit,
     tabRequesters: Map<T, FocusRequester>,
-    leftFocusRequester: FocusRequester,
+    leftFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
+    trailingHint: String? = null,
     modifier: Modifier = Modifier,
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(24.dp),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
         ) {
-            tabs.forEachIndexed { index, tab ->
-                val isSelected = tab == selectedTab
-                var isFocused by remember { mutableStateOf(false) }
-                val requester = tabRequesters[tab] ?: remember { FocusRequester() }
-                val textColor by animateColorAsState(
-                    targetValue = when {
-                        isFocused -> Color.White
-                        isSelected -> Color.White
-                        else -> Color.White.copy(alpha = 0.54f)
-                    },
-                    animationSpec = tween(durationMillis = 120),
-                    label = "tabTextColor",
-                )
-                val indicatorColor by animateColorAsState(
-                    targetValue = when {
-                        isSelected -> Color.White
-                        isFocused -> Color.White.copy(alpha = 0.45f)
-                        else -> Color.Transparent
-                    },
-                    animationSpec = tween(durationMillis = 120),
-                    label = "tabIndicatorColor",
-                )
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(24.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                tabs.forEachIndexed { index, tab ->
+                    val isSelected = tab == selectedTab
+                    var isFocused by remember { mutableStateOf(false) }
+                    val requester = tabRequesters[tab] ?: remember { FocusRequester() }
+                    val textColor by animateColorAsState(
+                        targetValue = when {
+                            isFocused -> Color.White
+                            isSelected -> Color.White
+                            else -> Color.White.copy(alpha = 0.54f)
+                        },
+                        animationSpec = tween(durationMillis = 120),
+                        label = "tabTextColor",
+                    )
+                    val indicatorColor by animateColorAsState(
+                        targetValue = when {
+                            isSelected -> Color.White
+                            isFocused -> Color.White.copy(alpha = 0.45f)
+                            else -> Color.Transparent
+                        },
+                        animationSpec = tween(durationMillis = 120),
+                        label = "tabIndicatorColor",
+                    )
 
-                Column(
-                    modifier = Modifier
-                        .focusRequester(requester)
-                        .focusProperties {
-                            if (index == 0) left = leftFocusRequester
-                            if (upFocusRequester != null) up = upFocusRequester
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
-                        .onFocusChanged { isFocused = it.isFocused }
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = { onSelect(tab) },
-                        )
-                        .onPreviewKeyEvent { keyEvent ->
-                            if (keyEvent.type == KeyEventType.KeyDown &&
-                                (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
-                            ) {
-                                onSelect(tab)
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                        .focusable(),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = labelProvider(tab),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 14.sp,
-                            letterSpacing = 0.2.sp,
-                        ),
-                        fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Normal,
-                        color = textColor,
-                        maxLines = 1,
-                        modifier = Modifier.padding(vertical = 7.dp),
-                    )
-                    Box(
+                    Column(
                         modifier = Modifier
-                            .width(42.dp)
-                            .height(2.dp)
-                            .background(indicatorColor),
-                    )
+                            .focusRequester(requester)
+                            .focusProperties {
+                                if (index == 0) {
+                                    left = leftFocusRequester ?: FocusRequester.Cancel
+                                }
+                                if (upFocusRequester != null) up = upFocusRequester
+                                if (downFocusRequester != null) down = downFocusRequester
+                            }
+                            .onFocusChanged { isFocused = it.isFocused }
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = { onSelect(tab) },
+                            )
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                    (keyEvent.key == Key.DirectionCenter || keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter)
+                                ) {
+                                    onSelect(tab)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            .focusable(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = labelProvider(tab),
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontSize = 14.sp,
+                                letterSpacing = 0.2.sp,
+                            ),
+                            fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Normal,
+                            color = textColor,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 7.dp),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .width(48.dp)
+                                .height(2.dp)
+                                .background(indicatorColor),
+                        )
+                    }
                 }
+            }
+            if (!trailingHint.isNullOrBlank()) {
+                Text(
+                    text = trailingHint,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.sp,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = Color(0xFF727782),
+                    maxLines = 1,
+                    modifier = Modifier.padding(start = 16.dp),
+                )
             }
         }
         Box(
@@ -869,7 +894,7 @@ fun WatchedCornerBadge(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(Color(0xC70C1018))
+            .background(Color(0xCC101216))
             .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(5.dp))
             .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,

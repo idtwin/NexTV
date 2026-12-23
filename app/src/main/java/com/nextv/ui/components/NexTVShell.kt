@@ -66,11 +66,10 @@ fun NexTVShell(
         lastTopLevelRoute = matchedTopLevel
     }
     val activeRoute = matchedTopLevel ?: lastTopLevelRoute
-    val isFullBleedRoute = !isDetailRoute && (
+    val isFullBleedRoute = isDetailRoute ||
         activeRoute == NexTVRoute.Home ||
-            activeRoute == NexTVRoute.VodMovies ||
-            activeRoute == NexTVRoute.VodSeries
-        )
+        activeRoute == NexTVRoute.VodMovies ||
+        activeRoute == NexTVRoute.VodSeries
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -251,7 +250,7 @@ fun NexTVShell(
             }
         }
 
-        if (activePlaybackRequest == null) {
+        if (activePlaybackRequest == null && !isDetailRoute) {
             AnimatedVisibility(
                 visible = isRailFocused,
                 enter = fadeIn(animationSpec = tween(180)),
@@ -263,8 +262,8 @@ fun NexTVShell(
                         .fillMaxHeight()
                         .background(
                             Brush.horizontalGradient(
-                                0.0f to Color(0xD9090C12),
-                                0.65f to Color(0x88090C12),
+                                0.0f to Color(0xD908090C),
+                                0.65f to Color(0x8808090C),
                                 1.0f to Color.Transparent,
                             ),
                         ),

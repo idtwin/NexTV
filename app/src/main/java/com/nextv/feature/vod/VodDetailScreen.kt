@@ -4,12 +4,16 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,22 +22,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.BookmarkAdd
-import androidx.compose.material.icons.rounded.BookmarkAdded
-import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,6 +51,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -56,33 +61,43 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import coil3.compose.AsyncImage
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.EditorialUnderlineTabs
 import com.nextv.ui.components.NexTVAsyncImage
-import com.nextv.ui.components.WatchedCornerBadge
+import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVConnectedGreen
-import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
-import com.nextv.ui.theme.NexTVTextMuted
-import com.nextv.ui.theme.NexTVTextPrimary
-import com.nextv.ui.theme.NexTVTextSecondary
+
+private val ObsidianBg = Color(0xFF08090C)
+private val NeutralSurface = Color(0xFF101216)
+private val NeutralSurfaceElevated = Color(0xFF181B21)
+private val NeutralGlassFill = Color(0x14FFFFFF)
+private val NeutralGlassFillFocused = Color(0x2BFFFFFF)
+private val NeutralHairline = Color(0x1FFFFFFF)
+private val NeutralHairlineButton = Color(0x26FFFFFF)
+private val TextCrispWhite = Color(0xFFF2F4F7)
+private val TextMetaGrey = Color(0xFFB8BDC7)
+private val TextMutedGrey = Color(0xFF7D8390)
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -95,11 +110,15 @@ fun VodDetailScreen(
     viewModel: VodDetailViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val backButtonRequester = remember { FocusRequester() }
-    val findStreamsRequester = remember { FocusRequester() }
+    val playButtonRequester = remember { FocusRequester() }
+    val sourcesButtonRequester = remember { FocusRequester() }
     val episodeRequesters = remember { mutableMapOf<Long, FocusRequester>() }
-    var lastPickerTriggerRequester by remember { mutableStateOf(findStreamsRequester) }
+    val seasonTabRequesters = remember { mutableMapOf<Int, FocusRequester>() }
+    var lastPickerTriggerRequester by remember { mutableStateOf(sourcesButtonRequester) }
     var wasPickerOpen by remember { mutableStateOf(false) }
+    var episodeMenuTarget by remember { mutableStateOf<VodEpisodeUi?>(null) }
+    var lastMenuTriggerRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasEpisodeMenuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(uiState.pendingPlaybackRequest) {
         val request = uiState.pendingPlaybackRequest ?: return@LaunchedEffect
@@ -116,16 +135,32 @@ fun VodDetailScreen(
         wasPickerOpen = isOpen
     }
 
-    BackHandler(enabled = !uiState.streamPicker.isOpen) {
+    LaunchedEffect(episodeMenuTarget) {
+        val isOpen = episodeMenuTarget != null
+        if (wasEpisodeMenuOpen && !isOpen && !uiState.streamPicker.isOpen && uiState.smartPlayCurtain == null) {
+            withFrameNanos { }
+            runCatching { (lastMenuTriggerRequester ?: playButtonRequester).requestFocus() }
+        }
+        wasEpisodeMenuOpen = isOpen
+    }
+
+    val isOverlayActive = uiState.streamPicker.isOpen ||
+        episodeMenuTarget != null ||
+        uiState.smartPlayCurtain != null
+
+    BackHandler(enabled = !isOverlayActive) {
         onNavigateBack()
+    }
+    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+        viewModel.cancelSmartPlay()
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
+            .background(ObsidianBg)
             .onPreviewKeyEvent { keyEvent ->
-                if (!uiState.streamPicker.isOpen &&
+                if (!isOverlayActive &&
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.key == Key.Escape
                 ) {
@@ -144,20 +179,19 @@ fun VodDetailScreen(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(16.dp),
                     ) {
                         Text(
-                            text = "Loading title details from TMDB...",
+                            text = "Loading title details...",
                             style = MaterialTheme.typography.titleMedium,
-                            color = NexTVTextSecondary,
+                            color = TextMetaGrey,
                         )
-                        DetailActionButton(
+                        DetailGlassButton(
                             label = "Back",
-                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                            isPrimary = false,
+                            icon = null,
                             modifier = Modifier
                                 .focusRequester(contentFocusRequester)
-                                .focusProperties { left = railFocusRequester },
+                                .focusProperties { left = FocusRequester.Cancel },
                             onClick = onNavigateBack,
                         )
                     }
@@ -169,7 +203,6 @@ fun VodDetailScreen(
                     message = uiState.errorMessage.orEmpty(),
                     needsTmdbSetup = uiState.needsTmdbSetup,
                     contentFocusRequester = contentFocusRequester,
-                    railFocusRequester = railFocusRequester,
                     onAction = if (uiState.needsTmdbSetup) onOpenSettings else viewModel::retryLoad,
                     onNavigateBack = onNavigateBack,
                 )
@@ -177,105 +210,230 @@ fun VodDetailScreen(
 
             uiState.detail != null -> {
                 val detail = uiState.detail!!
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    item(key = "detail_hero") {
-                        VodDetailHeroBanner(
-                            detail = detail,
-                            isInWatchlist = uiState.isInWatchlist,
-                            isWatched = uiState.isWatched,
-                            contentFocusRequester = contentFocusRequester,
-                            backButtonRequester = backButtonRequester,
-                            findStreamsRequester = findStreamsRequester,
-                            railFocusRequester = railFocusRequester,
-                            onNavigateBack = onNavigateBack,
-                            onFindStreams = {
-                                lastPickerTriggerRequester = findStreamsRequester
-                                viewModel.findStreamsPrimary()
-                            },
-                            onToggleWatchlist = viewModel::toggleWatchlist,
-                            onToggleMovieWatched = viewModel::toggleMovieWatched,
+                val selectedSeasonTabRequester = seasonTabRequesters.getOrPut(uiState.selectedSeasonNumber) {
+                    FocusRequester()
+                }
+                val firstEpisodeRequester = uiState.episodes.firstOrNull()?.let { ep ->
+                    episodeRequesters.getOrPut(ep.id) { FocusRequester() }
+                }
+
+                // 1. Edge-to-edge Backdrop Layer (zero boxing, 100% full-bleed)
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!detail.backdropUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = detail.backdropUrl,
+                            contentDescription = detail.title,
+                            contentScale = ContentScale.Crop,
+                            alignment = Alignment.TopEnd,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .fillMaxHeight(0.84f)
+                                .align(Alignment.TopEnd),
                         )
                     }
 
-                    if (detail.mediaType == "movie") {
-                        item(key = "movie_sources_status") {
-                            DetailSourcesSummaryCard(
-                                imdbId = detail.imdbId,
-                                enabledAddonCount = uiState.enabledAddonCount,
-                                hasRealDebridToken = uiState.hasRealDebridToken,
-                                railFocusRequester = railFocusRequester,
-                                onOpenSettings = onOpenSettings,
+                    // Strong horizontal left-to-right obsidian scrim so left hero text is 100% crisp
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.horizontalGradient(
+                                    0.0f to ObsidianBg,
+                                    0.32f to ObsidianBg.copy(alpha = 0.96f),
+                                    0.52f to ObsidianBg.copy(alpha = 0.72f),
+                                    0.72f to ObsidianBg.copy(alpha = 0.18f),
+                                    1.0f to Color.Transparent,
+                                ),
+                            ),
+                    )
+
+                    // Bottom-up fade blending cleanly into solid #08090C behind seasons & episodes
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0.0f to ObsidianBg.copy(alpha = 0.22f),
+                                    0.42f to Color.Transparent,
+                                    0.58f to ObsidianBg.copy(alpha = 0.68f),
+                                    0.74f to ObsidianBg.copy(alpha = 0.96f),
+                                    0.84f to ObsidianBg,
+                                    1.0f to ObsidianBg,
+                                ),
+                            ),
+                    )
+                }
+
+                // 2. Full-bleed Left-Aligned Hero + Zero-Pill Seasons & 16:9 Episode Row
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties { canFocus = !isOverlayActive }
+                        .padding(start = 48.dp, end = 48.dp, top = 36.dp, bottom = 20.dp),
+                    verticalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    // Hero Typography & Primary Action Row
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp, bottom = 16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        DetailTitleOrClearLogo(
+                            title = detail.title,
+                            clearLogoUrl = detail.clearLogoUrl,
+                        )
+
+                        val metadataParts = buildList {
+                            detail.releaseYear?.takeIf { it.isNotBlank() }?.let(::add)
+                            detail.ratingLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                            detail.durationOrSeasonsLabel?.takeIf { it.isNotBlank() }?.let(::add)
+                            detail.genres.take(3).joinToString(", ").takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                        if (metadataParts.isNotEmpty()) {
+                            Text(
+                                text = metadataParts.joinToString("  •  "),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 14.sp,
+                                    letterSpacing = 0.2.sp,
+                                ),
+                                color = TextMetaGrey,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                    } else {
-                        item(key = "seasons_strip") {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "SEASONS & EPISODES",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = NexTVAmber,
-                                )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = detail.seasons,
-                                        key = { _, season -> season.seasonNumber },
-                                    ) { index, season ->
-                                        val selected = season.seasonNumber == uiState.selectedSeasonNumber
-                                        SeasonChip(
-                                            label = if (season.episodeCount > 0) {
-                                                "${season.label} (${season.episodeCount})"
-                                            } else {
-                                                season.label
-                                            },
-                                            isSelected = selected,
-                                            modifier = if (index == 0) {
-                                                Modifier.focusProperties { left = railFocusRequester }
-                                            } else {
-                                                Modifier
-                                            },
-                                            onClick = { viewModel.selectSeason(season.seasonNumber) },
-                                        )
+
+                        Text(
+                            text = detail.overview,
+                            style = MaterialTheme.typography.bodyLarge.copy(
+                                fontSize = 14.5.sp,
+                                lineHeight = 21.sp,
+                            ),
+                            color = TextCrispWhite.copy(alpha = 0.92f),
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 520.dp),
+                        )
+
+                        Spacer(modifier = Modifier.height(6.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            DetailPrimaryPlayButton(
+                                label = uiState.primaryCtaLabel,
+                                modifier = Modifier
+                                    .focusRequester(contentFocusRequester)
+                                    .focusRequester(playButtonRequester)
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        if (detail.mediaType == "tv" && detail.seasons.isNotEmpty()) {
+                                            down = selectedSeasonTabRequester
+                                        }
+                                    },
+                                onClick = {
+                                    lastPickerTriggerRequester = playButtonRequester
+                                    viewModel.smartPlayPrimary()
+                                },
+                            )
+
+                            DetailGlassButton(
+                                label = "Sources",
+                                icon = null,
+                                modifier = Modifier
+                                    .focusRequester(sourcesButtonRequester)
+                                    .focusProperties {
+                                        if (detail.mediaType == "tv" && detail.seasons.isNotEmpty()) {
+                                            down = selectedSeasonTabRequester
+                                        }
+                                    },
+                                onClick = {
+                                    lastPickerTriggerRequester = sourcesButtonRequester
+                                    viewModel.findStreamsPrimary()
+                                },
+                            )
+
+                            DetailGlassButton(
+                                label = if (uiState.isInWatchlist) "Watchlist" else "Watchlist",
+                                icon = if (uiState.isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
+                                isSelected = uiState.isInWatchlist,
+                                modifier = Modifier.focusProperties {
+                                    if (detail.mediaType == "tv" && detail.seasons.isNotEmpty()) {
+                                        down = selectedSeasonTabRequester
                                     }
-                                }
+                                },
+                                onClick = viewModel::toggleWatchlist,
+                            )
+
+                            if (detail.mediaType == "movie" && detail.tmdbId > 0L) {
+                                DetailGlassButton(
+                                    label = if (uiState.isWatched) "Watched" else "Mark Watched",
+                                    icon = if (uiState.isWatched) Icons.Rounded.Check else Icons.Rounded.CheckCircleOutline,
+                                    isSelected = uiState.isWatched,
+                                    onClick = viewModel::toggleMovieWatched,
+                                )
                             }
                         }
+                    }
 
-                        when {
-                            uiState.isLoadingEpisodes -> {
-                                item(key = "episodes_loading") {
+                    // Bottom Section: TV Seasons Underline Tabs + 16:9 Horizontal Episode Cards
+                    if (detail.mediaType == "tv") {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            if (detail.seasons.isNotEmpty()) {
+                                val seasonNumbers = remember(detail.seasons) {
+                                    detail.seasons.map { it.seasonNumber }
+                                }
+                                val seasonLabels = remember(detail.seasons) {
+                                    detail.seasons.associate { it.seasonNumber to "Season ${it.seasonNumber}" }
+                                }
+                                val reqMap = remember(seasonNumbers) {
+                                    seasonNumbers.associateWith { num ->
+                                        seasonTabRequesters.getOrPut(num) { FocusRequester() }
+                                    }
+                                }
+                                EditorialUnderlineTabs(
+                                    tabs = seasonNumbers,
+                                    selectedTab = uiState.selectedSeasonNumber,
+                                    labelProvider = { num -> seasonLabels[num] ?: "Season $num" },
+                                    onSelect = { num -> viewModel.selectSeason(num) },
+                                    tabRequesters = reqMap,
+                                    leftFocusRequester = null,
+                                    upFocusRequester = playButtonRequester,
+                                    downFocusRequester = firstEpisodeRequester,
+                                    trailingHint = if (detail.tmdbId > 0L) {
+                                        "Hold OK or Menu for Sources & Watched"
+                                    } else {
+                                        "Hold OK or Menu for Sources"
+                                    },
+                                )
+                            }
+
+                            when {
+                                uiState.isLoadingEpisodes -> {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(92.dp)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(NexTVSurface)
-                                            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp)),
-                                        contentAlignment = Alignment.Center,
+                                            .height(176.dp),
+                                        contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
                                             text = "Loading Season ${uiState.selectedSeasonNumber} episodes...",
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = NexTVTextSecondary,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = TextMetaGrey,
                                         )
                                     }
                                 }
-                            }
 
-                            uiState.episodesError != null -> {
-                                item(key = "episodes_error") {
+                                uiState.episodesError != null -> {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(NexTVSurface)
-                                            .border(1.dp, NexTVLiveRed.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                            .padding(16.dp),
+                                            .height(120.dp),
+                                        contentAlignment = Alignment.CenterStart,
                                     ) {
                                         Text(
                                             text = uiState.episodesError.orEmpty(),
@@ -284,40 +442,97 @@ fun VodDetailScreen(
                                         )
                                     }
                                 }
-                            }
 
-                            else -> {
-                                itemsIndexed(
-                                    items = uiState.episodes,
-                                    key = { _, ep -> "${ep.seasonNumber}:${ep.episodeNumber}:${ep.id}" },
-                                ) { _, episode ->
-                                    val epRequester = episodeRequesters.getOrPut(episode.id) { FocusRequester() }
-                                    val epKey = WatchTrackingKeys.episodeKey(
-                                        tmdbId = detail.tmdbId,
-                                        season = episode.seasonNumber,
-                                        episode = episode.episodeNumber,
-                                    )
-                                    val isEpisodeWatched = epKey in uiState.watchedEpisodeKeys
-                                    EpisodeRowCard(
-                                        episode = episode,
-                                        isWatched = isEpisodeWatched,
-                                        showWatchedToggle = detail.tmdbId > 0L,
+                                else -> {
+                                    val episodesRowState = rememberLazyListState()
+                                    val primaryTargetId = uiState.primaryEpisodeTarget?.id
+                                    val restoreRequester = primaryTargetId?.let {
+                                        episodeRequesters.getOrPut(it) { FocusRequester() }
+                                    } ?: firstEpisodeRequester
+
+                                    LazyRow(
+                                        state = episodesRowState,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .focusRequester(epRequester)
-                                            .focusProperties { left = railFocusRequester },
-                                        onClick = {
-                                            lastPickerTriggerRequester = epRequester
-                                            viewModel.findStreamsForEpisode(episode)
-                                        },
-                                        onToggleWatched = { viewModel.toggleEpisodeWatched(episode) },
-                                    )
+                                            .focusGroup()
+                                            .then(
+                                                if (restoreRequester != null) {
+                                                    Modifier.focusRestorer(restoreRequester)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        contentPadding = PaddingValues(vertical = 4.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = uiState.episodes,
+                                            key = { _, ep -> "${ep.seasonNumber}:${ep.episodeNumber}:${ep.id}" },
+                                        ) { index, episode ->
+                                            val epRequester = episodeRequesters.getOrPut(episode.id) { FocusRequester() }
+                                            val epKey = WatchTrackingKeys.episodeKey(
+                                                tmdbId = detail.tmdbId,
+                                                season = episode.seasonNumber,
+                                                episode = episode.episodeNumber,
+                                            )
+                                            val isEpisodeWatched = epKey in uiState.watchedEpisodeKeys
+                                            WidescreenEpisodeCard(
+                                                episode = episode,
+                                                isWatched = isEpisodeWatched,
+                                                modifier = Modifier
+                                                    .focusRequester(epRequester)
+                                                    .focusProperties {
+                                                        up = selectedSeasonTabRequester
+                                                        if (index == 0) left = FocusRequester.Cancel
+                                                    },
+                                                onClick = {
+                                                    lastPickerTriggerRequester = epRequester
+                                                    viewModel.smartPlayEpisode(episode)
+                                                },
+                                                onOpenOptions = {
+                                                    lastMenuTriggerRequester = epRequester
+                                                    lastPickerTriggerRequester = epRequester
+                                                    episodeMenuTarget = episode
+                                                },
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
             }
+        }
+
+        // Episode Long-Press / Menu Options Overlay
+        episodeMenuTarget?.let { episode ->
+            val detail = uiState.detail
+            val isEpWatched = detail != null && WatchTrackingKeys.episodeKey(
+                tmdbId = detail.tmdbId,
+                season = episode.seasonNumber,
+                episode = episode.episodeNumber,
+            ) in uiState.watchedEpisodeKeys
+            EpisodeOptionsDialog(
+                episode = episode,
+                isWatched = isEpWatched,
+                showWatchedAction = detail != null && detail.tmdbId > 0L,
+                onPlayBestSource = {
+                    episodeMenuTarget = null
+                    viewModel.smartPlayEpisode(episode)
+                },
+                onChooseSource = {
+                    episodeMenuTarget = null
+                    viewModel.findStreamsForEpisode(episode)
+                },
+                onToggleWatched = {
+                    viewModel.toggleEpisodeWatched(episode)
+                    episodeMenuTarget = null
+                },
+                onDismiss = { episodeMenuTarget = null },
+            )
         }
 
         if (uiState.streamPicker.isOpen) {
@@ -331,264 +546,15 @@ fun VodDetailScreen(
                 onClose = viewModel::closeStreamPicker,
             )
         }
-    }
-}
 
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun VodDetailHeroBanner(
-    detail: VodDetailContent,
-    isInWatchlist: Boolean,
-    isWatched: Boolean,
-    contentFocusRequester: FocusRequester,
-    backButtonRequester: FocusRequester,
-    findStreamsRequester: FocusRequester,
-    railFocusRequester: FocusRequester,
-    onNavigateBack: () -> Unit,
-    onFindStreams: () -> Unit,
-    onToggleWatchlist: () -> Unit,
-    onToggleMovieWatched: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(238.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(NexTVSurface)
-            .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp)),
-    ) {
-        NexTVAsyncImage(
-            url = detail.backdropUrl,
-            contentDescription = detail.title,
-            fallbackIcon = if (detail.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
-            fallbackLabel = detail.title,
-            modifier = Modifier.fillMaxSize(),
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            NexTVBackground.copy(alpha = 0.96f),
-                            NexTVBackground.copy(alpha = 0.86f),
-                            NexTVBackground.copy(alpha = 0.45f),
-                        ),
-                    ),
-                ),
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(18.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = detail.title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = NexTVTextPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val metaParts = listOfNotNull(
-                            detail.releaseYear,
-                            detail.ratingLabel,
-                            detail.durationOrSeasonsLabel,
-                        )
-                        if (metaParts.isNotEmpty()) {
-                            Text(
-                                text = metaParts.joinToString(" • "),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = NexTVAmber,
-                            )
-                        }
-                        if (detail.mediaType == "movie" && isWatched) {
-                            WatchedCornerBadge()
-                        }
-                        if (!detail.imdbId.isNullOrBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(NexTVSurfaceElevated)
-                                    .border(1.dp, NexTVBorder, RoundedCornerShape(4.dp))
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                            ) {
-                                Text(
-                                    text = detail.imdbId,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = NexTVTextSecondary,
-                                )
-                            }
-                        }
-                    }
-
-                    if (detail.genres.isNotEmpty()) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            detail.genres.forEach { genre ->
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(NexTVSurface.copy(alpha = 0.85f))
-                                        .border(1.dp, NexTVBorder, RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 8.dp, vertical = 2.dp),
-                                ) {
-                                    Text(
-                                        text = genre,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = NexTVTextSecondary,
-                                        maxLines = 1,
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = detail.overview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVTextSecondary,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    DetailActionButton(
-                        label = "Back",
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        isPrimary = false,
-                        modifier = Modifier
-                            .focusRequester(backButtonRequester)
-                            .focusProperties {
-                                left = railFocusRequester
-                                right = findStreamsRequester
-                            },
-                        onClick = onNavigateBack,
-                    )
-
-                    DetailActionButton(
-                        label = if (detail.mediaType == "tv") "Find Episode Streams" else "Find Streams",
-                        icon = Icons.Rounded.Search,
-                        isPrimary = true,
-                        modifier = Modifier
-                            .focusRequester(contentFocusRequester)
-                            .focusRequester(findStreamsRequester)
-                            .focusProperties { left = backButtonRequester },
-                        onClick = onFindStreams,
-                    )
-
-                    DetailActionButton(
-                        label = if (isInWatchlist) "In Watchlist" else "Add Watchlist",
-                        icon = if (isInWatchlist) Icons.Rounded.BookmarkAdded else Icons.Rounded.BookmarkAdd,
-                        isPrimary = false,
-                        onClick = onToggleWatchlist,
-                    )
-
-                    if (detail.mediaType == "movie" && detail.tmdbId > 0L) {
-                        DetailActionButton(
-                            label = if (isWatched) "Watched ✓" else "Mark Watched",
-                            icon = if (isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline,
-                            isPrimary = false,
-                            onClick = onToggleMovieWatched,
-                        )
-                    }
-                }
-            }
-
-            Box(
-                modifier = Modifier.size(width = 114.dp, height = 172.dp),
-            ) {
-                NexTVAsyncImage(
-                    url = detail.posterUrl,
-                    contentDescription = detail.title,
-                    fallbackIcon = if (detail.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
-                    fallbackLabel = detail.title,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp)),
-                )
-                if (detail.mediaType == "movie" && isWatched) {
-                    WatchedCornerBadge(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun DetailSourcesSummaryCard(
-    imdbId: String?,
-    enabledAddonCount: Int,
-    hasRealDebridToken: Boolean,
-    railFocusRequester: FocusRequester,
-    onOpenSettings: () -> Unit,
-) {
-    val shape = RoundedCornerShape(12.dp)
-    Surface(
-        onClick = onOpenSettings,
-        modifier = Modifier
-            .fillMaxWidth()
-            .focusProperties { left = railFocusRequester },
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = "BYO Stream Sources",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = NexTVTextPrimary,
-                )
-                val rdSummary = if (hasRealDebridToken) "Real-Debrid Key Saved" else "Real-Debrid Offline"
-                val imdbSummary = if (!imdbId.isNullOrBlank()) "IMDb: $imdbId" else "No IMDb ID"
-                Text(
-                    text = "$enabledAddonCount enabled add-on(s) • $rdSummary • $imdbSummary",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
-                )
-            }
-            Text(
-                text = "Manage in Settings",
-                style = MaterialTheme.typography.labelMedium,
-                color = NexTVAmber,
+        uiState.smartPlayCurtain?.let { curtain ->
+            NexTVCinemaCurtain(
+                visible = true,
+                title = curtain.title,
+                subtitle = curtain.subtitle,
+                backdropUrl = curtain.backdropUrl,
+                clearLogoUrl = curtain.clearLogoUrl,
+                stage = curtain.stage,
             )
         }
     }
@@ -596,39 +562,90 @@ private fun DetailSourcesSummaryCard(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun SeasonChip(
+private fun DetailTitleOrClearLogo(
+    title: String,
+    clearLogoUrl: String?,
+) {
+    var logoFailed by remember(clearLogoUrl) { mutableStateOf(false) }
+    if (!clearLogoUrl.isNullOrBlank() && !logoFailed) {
+        AsyncImage(
+            model = clearLogoUrl,
+            contentDescription = title,
+            contentScale = ContentScale.Fit,
+            alignment = Alignment.CenterStart,
+            onError = { logoFailed = true },
+            modifier = Modifier
+                .heightIn(max = 64.dp)
+                .widthIn(max = 420.dp),
+        )
+    } else {
+        Text(
+            text = title.uppercase(),
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontSize = 42.sp,
+                lineHeight = 46.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.6.sp,
+            ),
+            color = TextCrispWhite,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.widthIn(max = 560.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun DetailPrimaryPlayButton(
     label: String,
-    isSelected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.height(36.dp),
+        modifier = modifier.height(44.dp),
         shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isSelected) NexTVAmber.copy(alpha = 0.2f) else NexTVSurface,
-            contentColor = if (isSelected) NexTVAmber else NexTVTextSecondary,
-            focusedContainerColor = NexTVAmber,
-            focusedContentColor = NexTVBackground,
+            containerColor = Color.White,
+            contentColor = ObsidianBg,
+            focusedContainerColor = Color.White,
+            focusedContentColor = ObsidianBg,
+            pressedContainerColor = Color(0xE6FFFFFF),
+            pressedContentColor = ObsidianBg,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, if (isSelected) NexTVAmber else NexTVBorder),
-                shape = shape,
+            border = Border(border = BorderStroke(1.dp, Color.White), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = shape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(
+                elevationColor = Color.White.copy(alpha = 0.45f),
+                elevation = 18.dp,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
         ),
     ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center,
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 22.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            Icon(
+                imageVector = Icons.Rounded.PlayArrow,
+                contentDescription = null,
+                modifier = Modifier.size(20.dp),
+            )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                maxLines = 1,
             )
         }
     }
@@ -636,144 +653,328 @@ private fun SeasonChip(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun EpisodeRowCard(
-    episode: VodEpisodeUi,
-    isWatched: Boolean = false,
-    showWatchedToggle: Boolean = false,
+private fun DetailGlassButton(
+    label: String,
+    icon: ImageVector?,
+    isSelected: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
-    onToggleWatched: () -> Unit = {},
 ) {
-    val shape = RoundedCornerShape(12.dp)
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    val shape = RoundedCornerShape(10.dp)
+    val baseFill = if (isSelected) Color(0x26FFFFFF) else NeutralGlassFill
+    val baseBorder = if (isSelected) Color(0x45FFFFFF) else NeutralHairlineButton
+
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(44.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = baseFill,
+            contentColor = TextCrispWhite,
+            focusedContainerColor = NeutralGlassFillFocused,
+            focusedContentColor = Color.White,
+            pressedContainerColor = NeutralGlassFillFocused,
+            pressedContentColor = Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, baseBorder), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(
+            focusedGlow = Glow(
+                elevationColor = Color.White.copy(alpha = 0.28f),
+                elevation = 12.dp,
+            ),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (icon != null) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun WidescreenEpisodeCard(
+    episode: VodEpisodeUi,
+    isWatched: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+    onOpenOptions: () -> Unit,
+) {
+    val thumbShape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.width(232.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Surface(
             onClick = onClick,
-            modifier = modifier
-                .weight(1f)
-                .height(78.dp),
-            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            onLongClick = onOpenOptions,
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .onFocusChanged { isFocused = it.isFocused }
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.Menu) {
+                        onOpenOptions()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            shape = ClickableSurfaceDefaults.shape(shape = thumbShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.035f),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVSurface,
-                contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
+                containerColor = NeutralSurface,
+                contentColor = TextCrispWhite,
+                focusedContainerColor = NeutralSurfaceElevated,
+                focusedContentColor = Color.White,
             ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+                border = Border(
+                    border = BorderStroke(1.dp, Color(0x14FFFFFF)),
+                    shape = thumbShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(2.5.dp, Color.White),
+                    shape = thumbShape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(
+                focusedGlow = Glow(
+                    elevationColor = Color.White.copy(alpha = 0.28f),
+                    elevation = 14.dp,
+                ),
             ),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(modifier = Modifier.size(width = 104.dp, height = 58.dp)) {
-                    NexTVAsyncImage(
-                        url = episode.stillUrl,
-                        contentDescription = episode.name,
-                        fallbackIcon = Icons.Rounded.Tv,
-                        fallbackLabel = "E${episode.episodeNumber}",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(RoundedCornerShape(8.dp)),
-                    )
-                    if (isWatched) {
-                        WatchedCornerBadge(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(4.dp),
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "E%02d • ${episode.name}".format(episode.episodeNumber),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = NexTVTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        val meta = listOfNotNull(
-                            episode.runtimeMinutes?.let { "${it}m" },
-                            episode.airDate,
-                        ).joinToString(" • ")
-                        if (meta.isNotEmpty()) {
-                            Text(
-                                text = meta,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = NexTVTextMuted,
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = episode.overview,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                Text(
-                    text = "Find Streams",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = NexTVAmber,
+            Box(modifier = Modifier.fillMaxSize()) {
+                NexTVAsyncImage(
+                    url = episode.stillUrl,
+                    contentDescription = episode.name,
+                    fallbackIcon = Icons.Rounded.Tv,
+                    fallbackLabel = "E%02d".format(episode.episodeNumber),
+                    containerColor = NeutralSurface,
+                    modifier = Modifier.fillMaxSize(),
                 )
+                if (isWatched) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(8.dp)
+                            .size(24.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC121418))
+                            .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(6.dp)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = "Watched",
+                            tint = Color.White,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
             }
         }
 
-        if (showWatchedToggle) {
-            Surface(
-                onClick = onToggleWatched,
-                modifier = Modifier.size(width = 52.dp, height = 78.dp),
-                shape = ClickableSurfaceDefaults.shape(shape = shape),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = if (isWatched) NexTVConnectedGreen.copy(alpha = 0.16f) else NexTVSurface,
-                    contentColor = if (isWatched) NexTVConnectedGreen else NexTVTextSecondary,
-                    focusedContainerColor = NexTVSurfaceElevated,
-                    focusedContentColor = if (isWatched) NexTVConnectedGreen else Color.White,
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "E%02d • ${episode.name}".format(episode.episodeNumber),
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontSize = 13.5.sp,
+                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
                 ),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(
-                        border = BorderStroke(
-                            1.dp,
-                            if (isWatched) NexTVConnectedGreen.copy(alpha = 0.55f) else NexTVBorder,
-                        ),
-                        shape = shape,
-                    ),
-                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+                color = if (isFocused) Color.White else TextCrispWhite,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            val meta = listOfNotNull(
+                episode.runtimeMinutes?.let { "${it}m" },
+                episode.airDate,
+            ).joinToString(" • ")
+            if (meta.isNotEmpty()) {
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = TextMutedGrey,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpisodeOptionsDialog(
+    episode: VodEpisodeUi,
+    isWatched: Boolean,
+    showWatchedAction: Boolean,
+    onPlayBestSource: () -> Unit,
+    onChooseSource: () -> Unit,
+    onToggleWatched: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val firstFocus = remember { FocusRequester() }
+    LaunchedEffect(episode.id) {
+        withFrameNanos { }
+        runCatching { firstFocus.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        BackHandler(enabled = true) { onDismiss() }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                    ) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
                 ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(360.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(NeutralSurface)
+                    .border(1.dp, NeutralHairline, RoundedCornerShape(16.dp))
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {},
+                    )
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                Text(
+                    text = "E%02d • ${episode.name}".format(episode.episodeNumber),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = TextCrispWhite,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "S${episode.seasonNumber} E${episode.episodeNumber}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TextMutedGrey,
+                )
                 Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = if (isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline,
-                        contentDescription = if (isWatched) "Mark episode unwatched" else "Mark episode watched",
-                        modifier = Modifier.size(22.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .height(1.dp)
+                        .background(NeutralHairline),
+                )
+                EpisodeOptionRow(
+                    label = "Play Best Source",
+                    icon = Icons.Rounded.PlayArrow,
+                    modifier = Modifier.focusRequester(firstFocus),
+                    onClick = onPlayBestSource,
+                )
+                EpisodeOptionRow(
+                    label = "Choose Source...",
+                    icon = Icons.Rounded.Tune,
+                    onClick = onChooseSource,
+                )
+                if (showWatchedAction) {
+                    EpisodeOptionRow(
+                        label = if (isWatched) "Mark Unwatched" else "Mark Watched",
+                        icon = if (isWatched) Icons.Rounded.Close else Icons.Rounded.Check,
+                        onClick = onToggleWatched,
                     )
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpisodeOptionRow(
+    label: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = NeutralGlassFill,
+            contentColor = TextCrispWhite,
+            focusedContainerColor = Color.White,
+            focusedContentColor = ObsidianBg,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1,
+            )
         }
     }
 }
@@ -786,9 +987,7 @@ private fun StreamPickerOverlay(
     onOpenSettings: () -> Unit,
     onClose: () -> Unit,
 ) {
-    BackHandler(enabled = true) {
-        onClose()
-    }
+    BackHandler(enabled = true) { onClose() }
 
     val closeFocusRequester = remember { FocusRequester() }
     val firstOptionRequester = remember { FocusRequester() }
@@ -809,18 +1008,18 @@ private fun StreamPickerOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground.copy(alpha = 0.84f))
-            .padding(20.dp),
+            .background(ObsidianBg.copy(alpha = 0.86f))
+            .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
         Column(
             modifier = Modifier
-                .width(630.dp)
-                .heightIn(min = 240.dp, max = 456.dp)
+                .width(660.dp)
+                .heightIn(min = 240.dp, max = 468.dp)
                 .clip(RoundedCornerShape(16.dp))
-                .background(NexTVSurface)
-                .border(1.5.dp, NexTVBorder, RoundedCornerShape(16.dp))
-                .padding(18.dp),
+                .background(NeutralSurface)
+                .border(1.dp, NeutralHairline, RoundedCornerShape(16.dp))
+                .padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Row(
@@ -833,23 +1032,22 @@ private fun StreamPickerOverlay(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "BYO Stremio Stream Picker",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = NexTVTextPrimary,
+                        text = "Sources",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = TextCrispWhite,
                     )
                     Text(
                         text = state.queryTitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVAmber,
+                        color = TextMetaGrey,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                DetailActionButton(
+                DetailGlassButton(
                     label = "Close",
                     icon = Icons.Rounded.Close,
-                    isPrimary = false,
                     modifier = Modifier
                         .focusRequester(closeFocusRequester)
                         .focusProperties { left = FocusRequester.Cancel },
@@ -862,8 +1060,8 @@ private fun StreamPickerOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
-                        .background(NexTVBackground)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp))
+                        .background(ObsidianBg)
+                        .border(1.dp, NeutralHairline, RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
@@ -871,23 +1069,23 @@ private fun StreamPickerOverlay(
                         text = if (state.resolvingOptionId != null) {
                             "Resolving via Real-Debrid (with automatic failover)..."
                         } else {
-                            "Querying enabled BYO Stremio add-ons concurrently..."
+                            "Querying enabled BYO Stremio add-ons..."
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = NexTVAmber,
+                        color = TextCrispWhite,
                     )
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(4.dp)
+                            .height(3.dp)
                             .clip(RoundedCornerShape(2.dp))
-                            .background(NexTVBorder),
+                            .background(Color(0x1FFFFFFF)),
                     ) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth(if (state.resolvingOptionId != null) 0.72f else 0.45f)
                                 .fillMaxHeight()
-                                .background(NexTVAmber),
+                                .background(Color.White),
                         )
                     }
                 }
@@ -899,20 +1097,18 @@ private fun StreamPickerOverlay(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
                         .background(NexTVLiveRed.copy(alpha = 0.14f))
-                        .border(1.dp, NexTVLiveRed.copy(alpha = 0.5f), RoundedCornerShape(10.dp))
+                        .border(1.dp, NexTVLiveRed.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     Text(
                         text = state.errorMessage,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVTextPrimary,
+                        color = TextCrispWhite,
                     )
                     if (state.needsAddonsSetup || state.needsRealDebridSetup) {
-                        DetailActionButton(
+                        DetailPrimaryPlayButton(
                             label = "Open Settings",
-                            icon = Icons.Rounded.Settings,
-                            isPrimary = true,
                             modifier = Modifier
                                 .focusRequester(settingsFocusRequester)
                                 .focusProperties { left = FocusRequester.Cancel },
@@ -939,11 +1135,7 @@ private fun StreamPickerOverlay(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .then(
-                                    if (index == 0) {
-                                        Modifier.focusRequester(firstOptionRequester)
-                                    } else {
-                                        Modifier
-                                    },
+                                    if (index == 0) Modifier.focusRequester(firstOptionRequester) else Modifier,
                                 )
                                 .focusProperties { left = FocusRequester.Cancel },
                             onClick = { onSelectStream(index) },
@@ -956,7 +1148,7 @@ private fun StreamPickerOverlay(
                 Text(
                     text = state.nonFatalWarnings.joinToString(" • "),
                     style = MaterialTheme.typography.labelSmall,
-                    color = NexTVTextMuted,
+                    color = TextMutedGrey,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -974,31 +1166,26 @@ private fun StreamOptionCard(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
-    val sourceBadgeColor = if (option.sourceKind == StreamSourceKind.DIRECT_HTTPS) {
-        NexTVConnectedGreen
-    } else {
-        NexTVAmber
-    }
-
     Surface(
         onClick = onClick,
         modifier = modifier,
         shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVBackground,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            containerColor = ObsidianBg,
+            contentColor = TextCrispWhite,
+            focusedContainerColor = NeutralSurfaceElevated,
+            focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (isResolvingThis) NexTVAmber else NexTVBorder,
+                    color = if (isResolvingThis) Color.White else NeutralHairline,
                 ),
                 shape = shape,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
         ),
     ) {
         Column(
@@ -1017,15 +1204,11 @@ private fun StreamOptionCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StreamPill(
-                        label = option.addonName,
-                        color = NexTVTextPrimary,
-                        bgAlpha = 0.12f,
-                    )
+                    StreamTag(label = option.addonName, textColor = TextCrispWhite)
                     Text(
                         text = option.displayTitle,
                         style = MaterialTheme.typography.titleSmall,
-                        color = NexTVTextPrimary,
+                        color = TextCrispWhite,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1033,10 +1216,9 @@ private fun StreamOptionCard(
 
                 Spacer(modifier = Modifier.width(8.dp))
 
-                StreamPill(
+                StreamTag(
                     label = if (isResolvingThis) "Resolving..." else option.sourceKind.label,
-                    color = sourceBadgeColor,
-                    bgAlpha = 0.18f,
+                    textColor = if (option.sourceKind == StreamSourceKind.DIRECT_HTTPS) Color(0xFF86EFAC) else NexTVAmber,
                 )
             }
 
@@ -1044,7 +1226,7 @@ private fun StreamOptionCard(
                 Text(
                     text = option.displaySubtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = TextMetaGrey,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1056,18 +1238,10 @@ private fun StreamOptionCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     option.badges.forEach { badge ->
-                        StreamPill(
-                            label = badge,
-                            color = NexTVAmber,
-                            bgAlpha = 0.16f,
-                        )
+                        StreamTag(label = badge, textColor = TextCrispWhite)
                     }
                     if (!option.sizeLabel.isNullOrBlank()) {
-                        StreamPill(
-                            label = option.sizeLabel,
-                            color = NexTVTextSecondary,
-                            bgAlpha = 0.12f,
-                        )
+                        StreamTag(label = option.sizeLabel, textColor = TextMetaGrey)
                     }
                 }
             }
@@ -1075,75 +1249,25 @@ private fun StreamOptionCard(
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun StreamPill(
+private fun StreamTag(
     label: String,
-    color: Color,
-    bgAlpha: Float,
+    textColor: Color,
 ) {
     Box(
         modifier = Modifier
             .clip(RoundedCornerShape(5.dp))
-            .background(color.copy(alpha = bgAlpha))
-            .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(5.dp))
+            .background(Color(0x14FFFFFF))
+            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(5.dp))
             .padding(horizontal = 7.dp, vertical = 2.dp),
     ) {
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.Bold,
-            color = color,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
             maxLines = 1,
         )
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun DetailActionButton(
-    label: String,
-    icon: ImageVector,
-    isPrimary: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(38.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isPrimary) NexTVAmber else NexTVSurfaceElevated,
-            contentColor = if (isPrimary) NexTVBackground else NexTVTextPrimary,
-            focusedContainerColor = if (isPrimary) NexTVAmber else NexTVAmber,
-            focusedContentColor = NexTVBackground,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, if (isPrimary) NexTVAmber else NexTVBorder),
-                shape = shape,
-            ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-            )
-        }
     }
 }
 
@@ -1153,7 +1277,6 @@ private fun VodDetailErrorPane(
     message: String,
     needsTmdbSetup: Boolean,
     contentFocusRequester: FocusRequester,
-    railFocusRequester: FocusRequester,
     onAction: () -> Unit,
     onNavigateBack: () -> Unit,
 ) {
@@ -1173,17 +1296,17 @@ private fun VodDetailErrorPane(
                 modifier = Modifier
                     .width(540.dp)
                     .focusRequester(contentFocusRequester)
-                    .focusProperties { left = railFocusRequester },
+                    .focusProperties { left = FocusRequester.Cancel },
                 shape = ClickableSurfaceDefaults.shape(shape = shape),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = NexTVSurface,
-                    contentColor = NexTVTextPrimary,
-                    focusedContainerColor = NexTVSurfaceElevated,
-                    focusedContentColor = NexTVTextPrimary,
+                    containerColor = NeutralSurface,
+                    contentColor = TextCrispWhite,
+                    focusedContainerColor = NeutralSurfaceElevated,
+                    focusedContentColor = Color.White,
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.6f)), shape = shape),
-                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+                    border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.55f)), shape = shape),
+                    focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = shape),
                 ),
             ) {
                 Column(
@@ -1203,27 +1326,26 @@ private fun VodDetailErrorPane(
                         Text(
                             text = if (needsTmdbSetup) "TMDB API Key Required" else "Unable to Load Details",
                             style = MaterialTheme.typography.titleLarge,
-                            color = NexTVTextPrimary,
+                            color = TextCrispWhite,
                         )
                     }
                     Text(
                         text = message,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = NexTVTextSecondary,
+                        color = TextMetaGrey,
                     )
                     Text(
                         text = if (needsTmdbSetup) "Open Settings" else "Retry",
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
-                        color = NexTVAmber,
+                        color = Color.White,
                     )
                 }
             }
-            DetailActionButton(
+            DetailGlassButton(
                 label = "Back",
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                isPrimary = false,
-                modifier = Modifier.focusProperties { left = railFocusRequester },
+                icon = null,
+                modifier = Modifier.focusProperties { left = FocusRequester.Cancel },
                 onClick = onNavigateBack,
             )
         }

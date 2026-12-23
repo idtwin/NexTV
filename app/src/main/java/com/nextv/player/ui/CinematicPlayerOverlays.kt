@@ -178,9 +178,14 @@ internal fun CinematicChannelDrawer(
                             items = displayed,
                             key = { _, ch -> ch.id },
                         ) { index, ch ->
+                            val rawPositive = displayed.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
+                            val rawCollapsed = displayed.size > 1 && rawPositive.isNotEmpty() && rawPositive.distinct().size == 1
+                            val resolvedNum = ch.customNumber?.takeIf { it > 0 }
+                                ?: (if (rawCollapsed) null else ch.channelNumber?.takeIf { it > 0 })
+                                ?: (index + 1)
                             ChannelGlassRow(
                                 channel = ch,
-                                displayNumber = ch.channelNumber ?: (index + 1),
+                                displayNumber = resolvedNum,
                                 isActive = ch.id == activeChannelId,
                                 modifier = if (index == activeIdx) {
                                     Modifier.focusRequester(drawerActiveRequester)

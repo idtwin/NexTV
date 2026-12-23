@@ -921,19 +921,19 @@ private fun EpgDetailHeader(
             }
         }
 
-        val liveFraction = if (cell != null && cell.isLiveNow) {
+        val liveFraction = if (cell != null && !cell.isPlaceholder && cell.isLiveNow) {
             EpgQueryHelper.computeElapsedProgress(cell.startEpoch, cell.endEpoch, nowMs)
         } else {
             0f
         }
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(RoundedCornerShape(2.dp))
-                .background(NexTVBorder),
-        ) {
-            if (liveFraction > 0f) {
+        if (cell != null && !cell.isPlaceholder && cell.isLiveNow && liveFraction > 0f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(3.dp)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0x1FFFFFFF)),
+            ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(liveFraction)
@@ -1120,13 +1120,13 @@ private fun EpgProgramGridCell(
     val density = LocalDensity.current
     val shape = RoundedCornerShape(8.dp)
     val containerColor = when {
-        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.16f)
-        cell.isPlaceholder -> NexTVBackground
-        else -> NexTVSurface
+        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.14f)
+        cell.isPlaceholder -> Color(0xFF0C0E12)
+        else -> Color(0xFF111318)
     }
     val borderColor = when {
-        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.55f)
-        else -> NexTVBorder
+        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.48f)
+        else -> Color(0x14FFFFFF)
     }
 
     Surface(
@@ -1137,8 +1137,8 @@ private fun EpgProgramGridCell(
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
             contentColor = if (cell.isPlaceholder || cell.isPast) NexTVTextMuted else NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            focusedContainerColor = Color(0xFF1D2028),
+            focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(border = BorderStroke(1.dp, borderColor), shape = shape),

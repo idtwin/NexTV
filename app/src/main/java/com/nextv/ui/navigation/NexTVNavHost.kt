@@ -67,6 +67,7 @@ fun NexTVNavHost(
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
                 onOpenStremioVodDetail = onOpenStremioVodDetail,
+                onLaunchPlayback = onLaunchPlayback,
             )
         }
         composable<NexTVRoute.VodSeries> {
@@ -76,6 +77,7 @@ fun NexTVNavHost(
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                 onOpenVodDetail = onOpenVodDetail,
                 onOpenStremioVodDetail = onOpenStremioVodDetail,
+                onLaunchPlayback = onLaunchPlayback,
             )
         }
         composable<NexTVRoute.VodDetail> {

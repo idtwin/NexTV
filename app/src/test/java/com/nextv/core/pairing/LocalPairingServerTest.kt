@@ -225,7 +225,7 @@ class LocalPairingServerTest {
                 200,
                 httpPostJson(
                     "$base/api/playback",
-                    """{"liveStreamFormat":"HLS","autoReconnectLive":false,"subtitleScale":"LARGE","skipIntroMode":"AUTO_SKIP","autoPlayNextMode":"POPUP_ONLY"}""",
+                    """{"liveStreamFormat":"HLS","autoReconnectLive":false,"subtitleScale":"LARGE","skipIntroMode":"AUTO_SKIP","autoPlayNextMode":"POPUP_ONLY","smartPlayEnabled":false,"preferredQuality":"FHD_1080P","maxFileSizeGb":15,"excludeCamRips":false}""",
                     cookie = cookieHeader,
                 ).first,
             )
@@ -235,6 +235,17 @@ class LocalPairingServerTest {
             assertEquals(SubtitleScale.LARGE, updatedPrefs.subtitleScale)
             assertEquals(SkipIntroMode.AUTO_SKIP, updatedPrefs.skipIntroMode)
             assertEquals(AutoPlayNextMode.POPUP_ONLY, updatedPrefs.autoPlayNextMode)
+            assertFalse(updatedPrefs.smartPlayEnabled)
+            assertEquals(com.nextv.core.crypto.SmartQualityPref.FHD_1080P, updatedPrefs.preferredQuality)
+            assertEquals(15, updatedPrefs.maxFileSizeGb)
+            assertFalse(updatedPrefs.excludeCamRips)
+
+            val getPlayback = httpGet("$base/api/playback", cookie = cookieHeader)
+            assertEquals(200, getPlayback.first)
+            assertTrue(getPlayback.second.contains("\"smartPlayEnabled\":false"))
+            assertTrue(getPlayback.second.contains("\"preferredQuality\":\"FHD_1080P\""))
+            assertTrue(getPlayback.second.contains("\"maxFileSizeGb\":15"))
+            assertTrue(getPlayback.second.contains("\"excludeCamRips\":false"))
         } finally {
             server.stop()
         }

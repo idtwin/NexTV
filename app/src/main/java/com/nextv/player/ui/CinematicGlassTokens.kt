@@ -39,17 +39,17 @@ import com.nextv.ui.theme.NexTVAmber
  * Option A: Cinematic Glass visual tokens and frosted TV pill primitives.
  */
 object CinematicGlassTokens {
-    val GlassFill = Color.White.copy(alpha = 0.14f)
-    val GlassFillSelected = Color.White.copy(alpha = 0.24f)
-    val GlassFillFocused = Color.White.copy(alpha = 0.28f)
-    val GlassPrimaryFill = Color.White.copy(alpha = 0.22f)
-    val GlassBorder = Color.White.copy(alpha = 0.20f)
-    val GlassBorderSelected = Color.White.copy(alpha = 0.48f)
+    val GlassFill = Color(0x14FFFFFF)
+    val GlassFillSelected = Color(0x24FFFFFF)
+    val GlassFillFocused = Color(0x28FFFFFF)
+    val GlassPrimaryFill = Color.White
+    val GlassBorder = Color(0x1FFFFFFF)
+    val GlassBorderSelected = Color(0x4DFFFFFF)
     val GlassBorderFocused = Color.White
     val GlassGlowColor = Color.White.copy(alpha = 0.36f)
 
-    val GlassPanelBackdrop = Color(0xFF0A0E17).copy(alpha = 0.84f)
-    val GlassPanelBackdropSoft = Color(0xFF0A0E17).copy(alpha = 0.72f)
+    val GlassPanelBackdrop = Color(0xD90E1014)
+    val GlassPanelBackdropSoft = Color(0xB8101216)
     val GlassPanelHighlight = Brush.verticalGradient(
         0.0f to Color.White.copy(alpha = 0.10f),
         0.22f to Color.White.copy(alpha = 0.03f),
@@ -103,6 +103,7 @@ internal fun GlassPillButton(
         CinematicGlassTokens.GlassBorder
     }
 
+    val resolvedContentColor = if (isPrimary) Color(0xFF08090C) else contentColor
     Surface(
         onClick = onClick,
         modifier = modifier.height(height),
@@ -110,9 +111,9 @@ internal fun GlassPillButton(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.05f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
-            contentColor = contentColor,
-            focusedContainerColor = CinematicGlassTokens.GlassFillFocused,
-            focusedContentColor = Color.White,
+            contentColor = resolvedContentColor,
+            focusedContainerColor = if (isPrimary) Color.White else CinematicGlassTokens.GlassFillFocused,
+            focusedContentColor = if (isPrimary) Color(0xFF08090C) else Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
