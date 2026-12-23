@@ -29,6 +29,7 @@ enum class PlayerKey {
     MEDIA_FAST_FORWARD,
     CHANNEL_UP,
     CHANNEL_DOWN,
+    GUIDE,
     MENU,
     BACK,
     OTHER,
@@ -39,6 +40,7 @@ data class PlayerKeyContext(
     val isLive: Boolean,
     val focusedHudTarget: HudFocusTarget = HudFocusTarget.PLAY_PAUSE,
     val upNextCardVisible: Boolean = false,
+    val skipIntroButtonVisible: Boolean = false,
 )
 
 sealed interface PlayerKeyAction {
@@ -56,8 +58,10 @@ sealed interface PlayerKeyAction {
     data class SetPlaying(val play: Boolean, val wakeHud: Boolean) : PlayerKeyAction
     data class ZapChannel(val delta: Int) : PlayerKeyAction
     data object OpenChannelSwitcher : PlayerKeyAction
+    data object OpenTvGuide : PlayerKeyAction
     data object CloseOverlay : PlayerKeyAction
     data object DismissUpNext : PlayerKeyAction
+    data object DismissSkipIntro : PlayerKeyAction
     data object ExitPlayer : PlayerKeyAction
 }
 
@@ -135,6 +139,37 @@ object PlayerKeyRouter {
             }
         }
 
+        if (!context.isLive && context.skipIntroButtonVisible) {
+            return when (key) {
+                PlayerKey.BACK -> PlayerKeyAction.DismissSkipIntro
+                PlayerKey.DPAD_CENTER,
+                PlayerKey.ENTER,
+                -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+                PlayerKey.DPAD_LEFT,
+                PlayerKey.MEDIA_REWIND,
+                -> PlayerKeyAction.QuickSeek(
+                    deltaMs = -QUICK_SEEK_STEP_MS,
+                    showMiniPreview = true,
+                    resetHudTimer = false,
+                )
+                PlayerKey.DPAD_RIGHT,
+                PlayerKey.MEDIA_FAST_FORWARD,
+                -> PlayerKeyAction.QuickSeek(
+                    deltaMs = QUICK_SEEK_STEP_MS,
+                    showMiniPreview = true,
+                    resetHudTimer = false,
+                )
+                PlayerKey.DPAD_UP -> PlayerKeyAction.WakeHud(HudFocusTarget.TIMELINE_SCRUBBER)
+                PlayerKey.DPAD_DOWN,
+                PlayerKey.MENU,
+                -> PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
+                PlayerKey.MEDIA_PLAY_PAUSE -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
+                PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = true)
+                PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = true)
+                else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
+            }
+        }
+
         if (context.isLive) {
             return when (key) {
                 PlayerKey.BACK -> PlayerKeyAction.ExitPlayer
@@ -142,6 +177,7 @@ object PlayerKeyRouter {
                 PlayerKey.DPAD_DOWN -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_UP -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_DOWN -> PlayerKeyAction.ZapChannel(-1)
+                PlayerKey.GUIDE -> PlayerKeyAction.OpenTvGuide
                 PlayerKey.DPAD_LEFT,
                 PlayerKey.MENU,
                 -> PlayerKeyAction.OpenChannelSwitcher
@@ -222,6 +258,11 @@ object PlayerKeyRouter {
         } else {
             PlayerKeyAction.PassThrough(resetHudTimer = false)
         }
+        PlayerKey.GUIDE -> if (context.isLive) {
+            PlayerKeyAction.OpenTvGuide
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = false)
+        }
         PlayerKey.DPAD_LEFT -> if (!context.isLive && context.focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
             PlayerKeyAction.QuickSeek(
                 deltaMs = -QUICK_SEEK_STEP_MS,
@@ -275,6 +316,7 @@ fun Key.toPlayerKey(): PlayerKey = when (this) {
     Key.MediaFastForward -> PlayerKey.MEDIA_FAST_FORWARD
     Key.ChannelUp -> PlayerKey.CHANNEL_UP
     Key.ChannelDown -> PlayerKey.CHANNEL_DOWN
+    Key.Guide -> PlayerKey.GUIDE
     Key.Menu -> PlayerKey.MENU
     Key.Back, Key.Escape -> PlayerKey.BACK
     else -> PlayerKey.OTHER

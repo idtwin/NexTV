@@ -23,6 +23,20 @@ enum class SubtitleScale {
     LARGE,
 }
 
+@Serializable
+enum class SkipIntroMode {
+    BUTTON,
+    AUTO_SKIP,
+    OFF,
+}
+
+@Serializable
+enum class AutoPlayNextMode {
+    AUTO_COUNTDOWN,
+    POPUP_ONLY,
+    OFF,
+}
+
 /**
  * Single named IPTV playlist/portal profile stored inside the encrypted [VaultSecrets] bundle.
  */
@@ -120,6 +134,8 @@ data class PlaybackPrefs(
     val liveStreamFormat: LiveStreamFormat = LiveStreamFormat.TS,
     val autoReconnectLive: Boolean = true,
     val subtitleScale: SubtitleScale = SubtitleScale.MEDIUM,
+    val skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON,
+    val autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN,
 )
 
 /**

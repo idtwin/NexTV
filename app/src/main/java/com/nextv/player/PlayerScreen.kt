@@ -6,14 +6,23 @@ import android.content.ContextWrapper
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -26,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -45,17 +55,25 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
 import com.nextv.player.ui.CinematicChannelDrawer
 import com.nextv.player.ui.CinematicErrorOverlay
+import com.nextv.player.ui.CinematicGlassTokens
 import com.nextv.player.ui.CinematicLiveInfoBanner
 import com.nextv.player.ui.CinematicNextEpisodePickerSheet
 import com.nextv.player.ui.CinematicPlayerHud
 import com.nextv.player.ui.CinematicQuickSeekFeedback
 import com.nextv.player.ui.CinematicResumeDialog
+import com.nextv.player.ui.CinematicSkipIntroButton
+import com.nextv.player.ui.CinematicSkipToast
 import com.nextv.player.ui.CinematicSubtitlesOverlay
 import com.nextv.player.ui.CinematicTrackSheet
 import com.nextv.player.ui.CinematicUpNextCard
+import com.nextv.player.ui.CompactRebufferIndicator
 import com.nextv.player.ui.GlassStatusPill
+import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.theme.NexTVLiveRed
 import kotlinx.coroutines.delay
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -63,6 +81,7 @@ import kotlinx.coroutines.delay
 fun PlayerScreen(
     request: PlaybackRequest,
     onExit: () -> Unit,
+    onOpenTvGuide: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
@@ -77,6 +96,7 @@ fun PlayerScreen(
     val resumeButtonRequester = remember { FocusRequester() }
     val errorPrimaryRequester = remember { FocusRequester() }
     val upNextPlayNowRequester = remember { FocusRequester() }
+    val skipIntroFocusRequester = remember { FocusRequester() }
     val nextEpisodeOptionRequester = remember { FocusRequester() }
 
     val handledKeyDowns = remember { mutableSetOf<Key>() }
@@ -197,22 +217,28 @@ fun PlayerScreen(
                 runCatching { targetRequester.requestFocus() }
             }
             PlayerUiMode.HUD_HIDDEN -> {
-                if (!uiState.isLive && uiState.showUpNextCard) {
-                    runCatching { upNextPlayNowRequester.requestFocus() }
-                } else {
-                    runCatching { hiddenSurfaceFocusRequester.requestFocus() }
+                when {
+                    !uiState.isLive && uiState.showUpNextCard ->
+                        runCatching { upNextPlayNowRequester.requestFocus() }
+                    !uiState.isLive && uiState.activeSkipSegment != null ->
+                        runCatching { skipIntroFocusRequester.requestFocus() }
+                    else ->
+                        runCatching { hiddenSurfaceFocusRequester.requestFocus() }
                 }
             }
         }
     }
 
-    LaunchedEffect(uiMode, uiState.showUpNextCard) {
+    LaunchedEffect(uiMode, uiState.showUpNextCard, uiState.activeSkipSegment) {
         if (uiMode == PlayerUiMode.HUD_HIDDEN) {
             withFrameNanos { }
-            if (!uiState.isLive && uiState.showUpNextCard) {
-                runCatching { upNextPlayNowRequester.requestFocus() }
-            } else {
-                runCatching { hiddenSurfaceFocusRequester.requestFocus() }
+            when {
+                !uiState.isLive && uiState.showUpNextCard ->
+                    runCatching { upNextPlayNowRequester.requestFocus() }
+                !uiState.isLive && uiState.activeSkipSegment != null ->
+                    runCatching { skipIntroFocusRequester.requestFocus() }
+                else ->
+                    runCatching { hiddenSurfaceFocusRequester.requestFocus() }
             }
         }
     }
@@ -294,6 +320,12 @@ fun PlayerScreen(
                 viewModel.toggleChannelDrawer(true)
                 true
             }
+            PlayerKeyAction.OpenTvGuide -> {
+                if (viewModel.minimizeToEpgPiP()) {
+                    onOpenTvGuide()
+                }
+                true
+            }
             PlayerKeyAction.CloseOverlay -> {
                 when {
                     uiState.nextEpisodePicker.isOpen -> viewModel.closeNextEpisodePicker()
@@ -310,6 +342,10 @@ fun PlayerScreen(
                 viewModel.dismissUpNextCard()
                 true
             }
+            PlayerKeyAction.DismissSkipIntro -> {
+                viewModel.dismissActiveSkipSegment()
+                true
+            }
             PlayerKeyAction.ExitPlayer -> {
                 viewModel.exitPlayback()
                 onExit()
@@ -318,6 +354,11 @@ fun PlayerScreen(
         }
     }
 
+    val showSkipIntroButton = !uiState.isLive &&
+        uiState.activeSkipSegment != null &&
+        !uiState.showUpNextCard &&
+        uiMode == PlayerUiMode.HUD_HIDDEN
+
     BackHandler(enabled = true) {
         val action = PlayerKeyRouter.route(
             context = PlayerKeyContext(
@@ -325,6 +366,7 @@ fun PlayerScreen(
                 isLive = uiState.isLive,
                 focusedHudTarget = focusedHudTarget,
                 upNextCardVisible = uiState.showUpNextCard,
+                skipIntroButtonVisible = showSkipIntroButton,
             ),
             key = PlayerKey.BACK,
         )
@@ -353,6 +395,7 @@ fun PlayerScreen(
                         isLive = uiState.isLive,
                         focusedHudTarget = focusedHudTarget,
                         upNextCardVisible = uiState.showUpNextCard,
+                        skipIntroButtonVisible = showSkipIntroButton,
                     ),
                     key = playerKey,
                 )
@@ -369,26 +412,125 @@ fun PlayerScreen(
                 .size(1.dp)
                 .focusRequester(hiddenSurfaceFocusRequester)
                 .focusProperties {
-                    canFocus = uiMode == PlayerUiMode.HUD_HIDDEN && !uiState.showUpNextCard
+                    canFocus = uiMode == PlayerUiMode.HUD_HIDDEN &&
+                        !uiState.showUpNextCard &&
+                        uiState.activeSkipSegment == null
                 }
                 .focusable(),
         )
 
-        ContentFrame(
-            player = activePlayer,
+        val isSidePip = uiState.isLive && uiState.showChannelDrawer
+        val showCinemaCurtain = !uiState.hasRenderedFirstFrame &&
+            uiState.errorMessage == null &&
+            uiState.pendingResumePositionMs == null &&
+            !uiState.nextEpisodePicker.isOpen
+        val pipStartPadding by animateDpAsState(
+            targetValue = if (isSidePip) 404.dp else 0.dp,
+            animationSpec = tween(durationMillis = 260),
+            label = "pipStartPadding",
+        )
+        val pipEndPadding by animateDpAsState(
+            targetValue = if (isSidePip) 28.dp else 0.dp,
+            animationSpec = tween(durationMillis = 260),
+            label = "pipEndPadding",
+        )
+        val pipCornerRadius by animateDpAsState(
+            targetValue = if (isSidePip) 16.dp else 0.dp,
+            animationSpec = tween(durationMillis = 260),
+            label = "pipCornerRadius",
+        )
+
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = false },
-            contentScale = ContentScale.Fit,
-            keepContentOnReset = false,
-            shutter = {
-                Box(
+                .background(if (isSidePip) Color(0xFF06090F) else Color.Black),
+            contentAlignment = Alignment.Center,
+        ) {
+            val pipVerticalPadding by animateDpAsState(
+                targetValue = if (isSidePip) {
+                    val availableWidth = (maxWidth - 432.dp).coerceAtLeast(240.dp)
+                    val targetHeight = availableWidth * 9f / 16f
+                    ((maxHeight - targetHeight) / 2f).coerceAtLeast(28.dp)
+                } else {
+                    0.dp
+                },
+                animationSpec = tween(durationMillis = 260),
+                label = "pipVerticalPadding",
+            )
+            val pipShape = RoundedCornerShape(pipCornerRadius)
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        start = pipStartPadding,
+                        end = pipEndPadding,
+                        top = pipVerticalPadding,
+                        bottom = pipVerticalPadding,
+                    )
+                    .clip(pipShape)
+                    .then(
+                        if (isSidePip) {
+                            Modifier.border(1.5.dp, CinematicGlassTokens.GlassBorderSelected, pipShape)
+                        } else {
+                            Modifier
+                        },
+                    ),
+            ) {
+                ContentFrame(
+                    player = activePlayer,
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black),
+                        .focusProperties { canFocus = false },
+                    contentScale = ContentScale.Fit,
+                    keepContentOnReset = false,
+                    shutter = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                        )
+                    },
                 )
-            },
-        )
+
+                // Unique NexTV Cinema Curtain scoped strictly inside the video/PiP viewport
+                NexTVCinemaCurtain(
+                    visible = showCinemaCurtain,
+                    title = uiState.title,
+                    subtitle = uiState.subtitleText,
+                    backdropUrl = uiState.backdropUrl ?: uiState.logoOrArtworkUrl,
+                    clearLogoUrl = uiState.clearLogoUrl,
+                    stage = uiState.curtainStage,
+                )
+
+                if (isSidePip) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(14.dp)
+                            .clip(CinematicGlassTokens.PillShape)
+                            .background(CinematicGlassTokens.GlassPanelBackdropSoft)
+                            .border(1.dp, CinematicGlassTokens.GlassBorder, CinematicGlassTokens.PillShape)
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(NexTVLiveRed),
+                        )
+                        Text(
+                            text = "LIVE • ${uiState.title}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
 
         if (uiState.cues.isNotEmpty()) {
             val bottomOffset = when {
@@ -406,24 +548,35 @@ fun PlayerScreen(
             )
         }
 
-        if ((uiState.isBuffering || uiState.isResolvingFailover || uiState.isLoadingNextEpisode) &&
+        // Mid-playback status: compact frosted top-right ring for transient rebuffering,
+        // pill only for reconnect / failover.
+        if (uiState.hasRenderedFirstFrame &&
             uiState.errorMessage == null &&
             uiState.pendingResumePositionMs == null
         ) {
-            val statusLabel = when {
-                uiState.isLoadingNextEpisode -> "Loading next episode..."
-                uiState.isResolvingFailover -> "Switching to next Debrid source..."
-                uiState.reconnectingAttempt != null ->
-                    "Reconnecting (${uiState.reconnectingAttempt}/${uiState.reconnectingMaxAttempts})..."
-                else -> "Buffering..."
+            when {
+                uiState.isResolvingFailover || uiState.reconnectingAttempt != null -> {
+                    val statusLabel = if (uiState.isResolvingFailover) {
+                        "Switching to next Debrid source..."
+                    } else {
+                        "Reconnecting (${uiState.reconnectingAttempt}/${uiState.reconnectingMaxAttempts})..."
+                    }
+                    GlassStatusPill(
+                        label = statusLabel,
+                        isWarning = true,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 26.dp),
+                    )
+                }
+                uiState.isBuffering -> {
+                    CompactRebufferIndicator(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 28.dp, end = 34.dp),
+                    )
+                }
             }
-            GlassStatusPill(
-                label = statusLabel,
-                isWarning = uiState.reconnectingAttempt != null || uiState.isResolvingFailover,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .padding(top = 26.dp),
-            )
         }
 
         val showSeekPill = quickSeekDeltaMs != 0L
@@ -502,6 +655,11 @@ fun PlayerScreen(
                     hudInteractionTick += 1
                 },
                 onOpenChannels = { viewModel.toggleChannelDrawer(true) },
+                onOpenTvGuide = {
+                    if (viewModel.minimizeToEpgPiP()) {
+                        onOpenTvGuide()
+                    }
+                },
                 onOpenAudioSheet = { viewModel.openTrackPicker(TrackPickerTab.AUDIO) },
                 onOpenSubtitleSheet = { viewModel.openTrackPicker(TrackPickerTab.SUBTITLES) },
                 onPlayNextEpisode = { viewModel.playNextEpisode() },
@@ -510,6 +668,36 @@ fun PlayerScreen(
                     onExit()
                 },
             )
+        }
+
+        AnimatedVisibility(
+            visible = showSkipIntroButton,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(end = 40.dp, bottom = 36.dp),
+        ) {
+            uiState.activeSkipSegment?.let { seg ->
+                CinematicSkipIntroButton(
+                    segmentType = seg.type,
+                    focusRequester = skipIntroFocusRequester,
+                    onSkip = viewModel::skipActiveSegment,
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.skipToastMessage != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 30.dp, end = 40.dp),
+        ) {
+            uiState.skipToastMessage?.let { msg ->
+                CinematicSkipToast(message = msg)
+            }
         }
 
         AnimatedVisibility(
@@ -526,6 +714,10 @@ fun PlayerScreen(
                 CinematicUpNextCard(
                     hint = hint,
                     playNowRequester = upNextPlayNowRequester,
+                    countdownSecondsRemaining = uiState.nextEpisodeCountdownSeconds,
+                    countdownProgress = uiState.nextEpisodeCountdownProgress,
+                    preloadState = uiState.nextEpisodePreloadState,
+                    onChooseSource = viewModel::openNextEpisodeManualPicker,
                     onPlayNow = viewModel::playNextEpisode,
                     onDismiss = viewModel::dismissUpNextCard,
                 )

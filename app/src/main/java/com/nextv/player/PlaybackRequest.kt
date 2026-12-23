@@ -20,6 +20,7 @@ data class NextEpisodeHint(
     val streamTitle: String,
     val seriesTitle: String = "",
     val posterUrl: String? = null,
+    val clearLogoUrl: String? = null,
     val remainingEpisodesInSeason: List<NextEpisodeHint> = emptyList(),
 )
 
@@ -43,6 +44,11 @@ sealed interface PlaybackRequest {
         val streamUrl: String,
         val posterUrl: String? = null,
         val backdropUrl: String? = null,
+        val clearLogoUrl: String? = null,
+        val tmdbId: Long? = null,
+        val imdbId: String? = null,
+        val seasonNumber: Int? = null,
+        val episodeNumber: Int? = null,
         val resumePositionMs: Long = 0L,
         val mediaType: String = "movie",
         val fallbackCandidates: List<DebridCandidate> = emptyList(),

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -128,8 +130,22 @@ fun VodBrowseScreen(
     val filterButtonRequester = remember { FocusRequester() }
     val heroPlayRequester = remember { FocusRequester() }
     val gridRequester = remember { FocusRequester() }
+    val gridState = rememberLazyGridState()
     val restorePosterRequester = remember { FocusRequester() }
     val restoreMediaKey = uiState.lastFocusedMediaKey ?: uiState.items.firstOrNull()?.mediaKey
+    val visibleEntryMediaKey by remember(gridState, uiState.items, restoreMediaKey) {
+        derivedStateOf {
+            val visibleKeys = gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+            when {
+                restoreMediaKey != null &&
+                    uiState.items.any { it.mediaKey == restoreMediaKey } &&
+                    (visibleKeys.isEmpty() || restoreMediaKey in visibleKeys) -> restoreMediaKey
+                visibleKeys.isNotEmpty() -> visibleKeys.first()
+                else -> uiState.items.firstOrNull()?.mediaKey
+            }
+        }
+    }
+    val entryOnFilterButton = uiState.items.isEmpty() && uiState.isLoading && uiState.errorMessage == null
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (isFilterDrawerOpen) {
@@ -279,7 +295,7 @@ fun VodBrowseScreen(
                         modifier = Modifier
                             .focusRequester(filterButtonRequester)
                             .then(
-                                if (uiState.items.isEmpty() && uiState.errorMessage == null && !uiState.isLoading) {
+                                if (entryOnFilterButton) {
                                     Modifier.focusRequester(contentFocusRequester)
                                 } else {
                                     Modifier
@@ -309,7 +325,9 @@ fun VodBrowseScreen(
                     }
                 }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(56.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -480,6 +498,7 @@ fun VodBrowseScreen(
 
                 else -> {
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(GRID_COLUMNS),
                         modifier = Modifier
                             .weight(1f)
@@ -495,15 +514,21 @@ fun VodBrowseScreen(
                             key = { _, item -> item.mediaKey },
                         ) { index, item ->
                             val isRestoreTarget = item.mediaKey == restoreMediaKey
+                            val isEntryTarget = item.mediaKey == visibleEntryMediaKey
                             VodGridPosterCard(
                                 item = item,
                                 showDebridBadge = uiState.hasRealDebridToken,
                                 modifier = Modifier
                                     .then(
                                         if (isRestoreTarget) {
+                                            Modifier.focusRequester(restorePosterRequester)
+                                        } else {
                                             Modifier
-                                                .focusRequester(restorePosterRequester)
-                                                .focusRequester(contentFocusRequester)
+                                        },
+                                    )
+                                    .then(
+                                        if (isEntryTarget) {
+                                            Modifier.focusRequester(contentFocusRequester)
                                         } else {
                                             Modifier
                                         },

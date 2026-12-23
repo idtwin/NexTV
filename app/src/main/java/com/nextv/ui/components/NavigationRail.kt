@@ -5,6 +5,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -30,6 +31,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -64,6 +66,7 @@ fun NavigationRail(
     railFocusRequesters: Map<NexTVRoute, FocusRequester>,
     onSelectRoute: (NexTVRoute) -> Unit,
     onMoveFocusToContent: () -> Unit,
+    onActivateRoute: (NexTVRoute) -> Unit = onSelectRoute,
     focusEnabled: Boolean = true,
     onRailFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -101,7 +104,10 @@ fun NavigationRail(
             .padding(horizontal = 6.dp, vertical = 14.dp),
     ) {
         Column(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .focusRestorer(railFocusRequesters.getValue(activeRoute))
+                .focusGroup(),
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -116,7 +122,7 @@ fun NavigationRail(
                     focusRequester = requester,
                     onFocused = { onSelectRoute(item.route) },
                     onActivate = {
-                        onSelectRoute(item.route)
+                        onActivateRoute(item.route)
                         onMoveFocusToContent()
                     },
                     onMoveRight = onMoveFocusToContent,

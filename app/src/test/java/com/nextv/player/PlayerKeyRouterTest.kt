@@ -253,4 +253,42 @@ class PlayerKeyRouterTest {
             PlayerKeyRouter.route(upNextCtx, PlayerKey.DPAD_DOWN),
         )
     }
+
+    @Test
+    fun skipIntroButtonVisible_arrowKeysNeverPauseAndBackDismissesBeforeExiting() {
+        val skipCtx = PlayerKeyContext(
+            mode = PlayerUiMode.HUD_HIDDEN,
+            isLive = false,
+            skipIntroButtonVisible = true,
+        )
+
+        for (arrow in dpadArrows) {
+            val action = PlayerKeyRouter.route(skipCtx, arrow)
+            assertFalse(
+                "Arrow key $arrow with Skip Intro visible must never pause/toggle (got $action)",
+                action is PlayerKeyAction.TogglePlayPause || action is PlayerKeyAction.SetPlaying,
+            )
+        }
+        assertEquals(PlayerKeyAction.DismissSkipIntro, PlayerKeyRouter.route(skipCtx, PlayerKey.BACK))
+        assertEquals(PlayerKeyAction.PassThrough(resetHudTimer = false), PlayerKeyRouter.route(skipCtx, PlayerKey.DPAD_CENTER))
+        assertEquals(
+            PlayerKeyAction.QuickSeek(-PlayerKeyRouter.QUICK_SEEK_STEP_MS, showMiniPreview = true, resetHudTimer = false),
+            PlayerKeyRouter.route(skipCtx, PlayerKey.DPAD_LEFT),
+        )
+    }
+
+    @Test
+    fun liveSideChannelDrawerPipAndGuideKey_routeCleanlyWithoutPausing() {
+        val drawerPipCtx = PlayerKeyContext(mode = PlayerUiMode.OVERLAY_OPEN, isLive = true)
+        for (arrow in dpadArrows) {
+            val action = PlayerKeyRouter.route(drawerPipCtx, arrow)
+            assertEquals(PlayerKeyAction.PassThrough(resetHudTimer = false), action)
+        }
+        assertEquals(PlayerKeyAction.CloseOverlay, PlayerKeyRouter.route(drawerPipCtx, PlayerKey.BACK))
+
+        val hiddenLive = PlayerKeyContext(mode = PlayerUiMode.HUD_HIDDEN, isLive = true)
+        val hudLive = PlayerKeyContext(mode = PlayerUiMode.HUD_VISIBLE, isLive = true)
+        assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hiddenLive, PlayerKey.GUIDE))
+        assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hudLive, PlayerKey.GUIDE))
+    }
 }

@@ -70,6 +70,7 @@ data class VodDetailContent(
     val overview: String,
     val posterUrl: String?,
     val backdropUrl: String?,
+    val clearLogoUrl: String? = null,
     val releaseYear: String?,
     val ratingLabel: String?,
     val rawRating: Double?,
@@ -95,6 +96,8 @@ data class StreamPickerState(
     val queryTitle: String = "",
     val playbackTitle: String = "",
     val playbackMediaKey: String = "",
+    val playbackSeasonNumber: Int? = null,
+    val playbackEpisodeNumber: Int? = null,
     val isLoadingStreams: Boolean = false,
     val resolvingOptionId: String? = null,
     val options: List<VodStreamOption> = emptyList(),
@@ -369,6 +372,11 @@ class VodDetailViewModel internal constructor(
                             streamUrl = directUrl,
                             posterUrl = detail.posterUrl,
                             backdropUrl = detail.backdropUrl,
+                            clearLogoUrl = detail.clearLogoUrl,
+                            tmdbId = detail.tmdbId.takeIf { it > 0L },
+                            imdbId = detail.imdbId,
+                            seasonNumber = currentPicker.playbackSeasonNumber,
+                            episodeNumber = currentPicker.playbackEpisodeNumber,
                             resumePositionMs = 0L,
                             mediaType = detail.mediaType,
                             fallbackCandidates = remaining,
@@ -427,6 +435,11 @@ class VodDetailViewModel internal constructor(
                             streamUrl = resolved.playbackUrl,
                             posterUrl = detail.posterUrl,
                             backdropUrl = detail.backdropUrl,
+                            clearLogoUrl = detail.clearLogoUrl,
+                            tmdbId = detail.tmdbId.takeIf { it > 0L },
+                            imdbId = detail.imdbId,
+                            seasonNumber = currentPicker.playbackSeasonNumber,
+                            episodeNumber = currentPicker.playbackEpisodeNumber,
                             resumePositionMs = 0L,
                             mediaType = detail.mediaType,
                             fallbackCandidates = remainingFallbacks,
@@ -613,8 +626,14 @@ class VodDetailViewModel internal constructor(
             }
             try {
                 if (mediaType == "tv") {
-                    val tv = tmdbApiClient.getTvDetail(apiKey, tmdbId)
-                    val content = tv.toDetailContent()
+                    val (tv, clearLogo) = supervisorScope {
+                        val tvDeferred = async { tmdbApiClient.getTvDetail(apiKey, tmdbId) }
+                        val logoDeferred = async {
+                            runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "tv", tmdbId) }.getOrNull()
+                        }
+                        tvDeferred.await() to logoDeferred.await()
+                    }
+                    val content = tv.toDetailContent().copy(clearLogoUrl = clearLogo)
                     val firstSeason = content.seasons.firstOrNull()?.seasonNumber ?: 1
                     _uiState.update {
                         it.copy(
@@ -628,12 +647,18 @@ class VodDetailViewModel internal constructor(
                         loadSeasonEpisodes(apiKey = apiKey, seasonNumber = firstSeason)
                     }
                 } else {
-                    val movie = tmdbApiClient.getMovieDetail(apiKey, tmdbId)
+                    val (movie, clearLogo) = supervisorScope {
+                        val movieDeferred = async { tmdbApiClient.getMovieDetail(apiKey, tmdbId) }
+                        val logoDeferred = async {
+                            runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "movie", tmdbId) }.getOrNull()
+                        }
+                        movieDeferred.await() to logoDeferred.await()
+                    }
                     _uiState.update {
                         it.copy(
                             isLoadingDetail = false,
                             errorMessage = null,
-                            detail = movie.toDetailContent(),
+                            detail = movie.toDetailContent().copy(clearLogoUrl = clearLogo),
                         )
                     }
                 }
@@ -711,6 +736,8 @@ class VodDetailViewModel internal constructor(
                         queryTitle = queryTitle,
                         playbackTitle = playbackTitle,
                         playbackMediaKey = playbackMediaKey,
+                        playbackSeasonNumber = season,
+                        playbackEpisodeNumber = episode,
                         isLoadingStreams = true,
                         nextEpisodeHint = nextEpisodeHint,
                     ),
@@ -851,6 +878,7 @@ class VodDetailViewModel internal constructor(
                 streamTitle = streamTitle,
                 seriesTitle = detail.title,
                 posterUrl = detail.posterUrl,
+                clearLogoUrl = detail.clearLogoUrl,
                 remainingEpisodesInSeason = tail,
             )
             tail = listOf(hint) + tail

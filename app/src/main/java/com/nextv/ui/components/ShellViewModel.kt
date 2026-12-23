@@ -2,6 +2,7 @@ package com.nextv.ui.components
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
@@ -15,6 +16,8 @@ import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
+import com.nextv.player.LivePiPController
+import com.nextv.player.LivePiPState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -30,6 +33,7 @@ import javax.inject.Inject
  * [IptvSourceDao], [CategoryDao], [IptvSyncManager], [RealDebridAccountManager], and
  * [ConnectivityMonitor].
  */
+@UnstableApi
 @HiltViewModel
 class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
@@ -39,7 +43,18 @@ class ShellViewModel @Inject constructor(
     iptvSyncManager: IptvSyncManager,
     private val realDebridAccountManager: RealDebridAccountManager,
     connectivityMonitor: ConnectivityMonitor,
+    private val livePiPController: LivePiPController,
 ) : ViewModel() {
+
+    val livePiPState: StateFlow<LivePiPState> = livePiPController.state
+
+    fun stopLivePiP() {
+        livePiPController.stopAndRelease()
+    }
+
+    fun onVodPlaybackStarting() {
+        livePiPController.onVodPlaybackStarting()
+    }
 
     init {
         viewModelScope.launch {

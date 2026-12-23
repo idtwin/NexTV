@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
 import androidx.compose.material.icons.rounded.Close
@@ -48,6 +49,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -85,6 +91,7 @@ fun VodDetailScreen(
     viewModel: VodDetailViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val backButtonRequester = remember { FocusRequester() }
     val findStreamsRequester = remember { FocusRequester() }
     val episodeRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     var lastPickerTriggerRequester by remember { mutableStateOf(findStreamsRequester) }
@@ -112,7 +119,18 @@ fun VodDetailScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground),
+            .background(NexTVBackground)
+            .onPreviewKeyEvent { keyEvent ->
+                if (!uiState.streamPicker.isOpen &&
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.key == Key.Escape
+                ) {
+                    onNavigateBack()
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         when {
             uiState.isLoadingDetail -> {
@@ -120,11 +138,25 @@ fun VodDetailScreen(
                     modifier = Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(
-                        text = "Loading title details from TMDB...",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = NexTVTextSecondary,
-                    )
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Text(
+                            text = "Loading title details from TMDB...",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NexTVTextSecondary,
+                        )
+                        DetailActionButton(
+                            label = "Back",
+                            icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                            isPrimary = false,
+                            modifier = Modifier
+                                .focusRequester(contentFocusRequester)
+                                .focusProperties { left = railFocusRequester },
+                            onClick = onNavigateBack,
+                        )
+                    }
                 }
             }
 
@@ -135,6 +167,7 @@ fun VodDetailScreen(
                     contentFocusRequester = contentFocusRequester,
                     railFocusRequester = railFocusRequester,
                     onAction = if (uiState.needsTmdbSetup) onOpenSettings else viewModel::retryLoad,
+                    onNavigateBack = onNavigateBack,
                 )
             }
 
@@ -150,8 +183,10 @@ fun VodDetailScreen(
                             detail = detail,
                             isInWatchlist = uiState.isInWatchlist,
                             contentFocusRequester = contentFocusRequester,
+                            backButtonRequester = backButtonRequester,
                             findStreamsRequester = findStreamsRequester,
                             railFocusRequester = railFocusRequester,
+                            onNavigateBack = onNavigateBack,
                             onFindStreams = {
                                 lastPickerTriggerRequester = findStreamsRequester
                                 viewModel.findStreamsPrimary()
@@ -290,8 +325,10 @@ private fun VodDetailHeroBanner(
     detail: VodDetailContent,
     isInWatchlist: Boolean,
     contentFocusRequester: FocusRequester,
+    backButtonRequester: FocusRequester,
     findStreamsRequester: FocusRequester,
     railFocusRequester: FocusRequester,
+    onNavigateBack: () -> Unit,
     onFindStreams: () -> Unit,
     onToggleWatchlist: () -> Unit,
 ) {
@@ -411,13 +448,26 @@ private fun VodDetailHeroBanner(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     DetailActionButton(
+                        label = "Back",
+                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                        isPrimary = false,
+                        modifier = Modifier
+                            .focusRequester(backButtonRequester)
+                            .focusProperties {
+                                left = railFocusRequester
+                                right = findStreamsRequester
+                            },
+                        onClick = onNavigateBack,
+                    )
+
+                    DetailActionButton(
                         label = if (detail.mediaType == "tv") "Find Episode Streams" else "Find Streams",
                         icon = Icons.Rounded.Search,
                         isPrimary = true,
                         modifier = Modifier
                             .focusRequester(contentFocusRequester)
                             .focusRequester(findStreamsRequester)
-                            .focusProperties { left = railFocusRequester },
+                            .focusProperties { left = backButtonRequester },
                         onClick = onFindStreams,
                     )
 
@@ -1009,6 +1059,7 @@ private fun VodDetailErrorPane(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onAction: () -> Unit,
+    onNavigateBack: () -> Unit,
 ) {
     val shape = RoundedCornerShape(14.dp)
     Box(
@@ -1017,56 +1068,68 @@ private fun VodDetailErrorPane(
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            onClick = onAction,
-            modifier = Modifier
-                .width(540.dp)
-                .focusRequester(contentFocusRequester)
-                .focusProperties { left = railFocusRequester },
-            shape = ClickableSurfaceDefaults.shape(shape = shape),
-            colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVSurface,
-                contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
-            ),
-            border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.6f)), shape = shape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-            ),
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+            Surface(
+                onClick = onAction,
+                modifier = Modifier
+                    .width(540.dp)
+                    .focusRequester(contentFocusRequester)
+                    .focusProperties { left = railFocusRequester },
+                shape = ClickableSurfaceDefaults.shape(shape = shape),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = NexTVSurface,
+                    contentColor = NexTVTextPrimary,
+                    focusedContainerColor = NexTVSurfaceElevated,
+                    focusedContentColor = NexTVTextPrimary,
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(border = BorderStroke(1.dp, NexTVLiveRed.copy(alpha = 0.6f)), shape = shape),
+                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+                ),
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier.padding(22.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = if (needsTmdbSetup) Icons.Rounded.Settings else Icons.Rounded.Refresh,
-                        contentDescription = null,
-                        tint = NexTVLiveRed,
-                        modifier = Modifier.size(22.dp),
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (needsTmdbSetup) Icons.Rounded.Settings else Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = NexTVLiveRed,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            text = if (needsTmdbSetup) "TMDB API Key Required" else "Unable to Load Details",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = NexTVTextPrimary,
+                        )
+                    }
+                    Text(
+                        text = message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NexTVTextSecondary,
                     )
                     Text(
-                        text = if (needsTmdbSetup) "TMDB API Key Required" else "Unable to Load Details",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = NexTVTextPrimary,
+                        text = if (needsTmdbSetup) "Open Settings" else "Retry",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = NexTVAmber,
                     )
                 }
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
-                )
-                Text(
-                    text = if (needsTmdbSetup) "Open Settings" else "Retry",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = NexTVAmber,
-                )
             }
+            DetailActionButton(
+                label = "Back",
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                isPrimary = false,
+                modifier = Modifier.focusProperties { left = railFocusRequester },
+                onClick = onNavigateBack,
+            )
         }
     }
 }

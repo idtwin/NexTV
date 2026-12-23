@@ -361,6 +361,52 @@ class TmdbApiClient internal constructor(
         return decodeJson(body)
     }
 
+    suspend fun getClearLogoUrl(
+        apiKeyOrToken: String,
+        mediaType: String,
+        tmdbId: Long,
+    ): String? {
+        if (tmdbId <= 0L || apiKeyOrToken.isBlank()) return null
+        val normalizedType = if (
+            mediaType.equals("tv", ignoreCase = true) ||
+            mediaType.equals("series", ignoreCase = true)
+        ) {
+            "tv"
+        } else {
+            "movie"
+        }
+        return try {
+            val body = executeGet(
+                credential = apiKeyOrToken,
+                path = "/$normalizedType/$tmdbId/images",
+                queryParams = mapOf("include_image_language" to "en,null"),
+            )
+            val dto = decodeJson<TmdbImagesResponseDto>(body)
+            val bestLogo = dto.logos
+                .asSequence()
+                .filter { asset ->
+                    val path = asset.filePath.trim()
+                    val cleanLang = asset.iso6391?.trim()
+                    path.isNotEmpty() &&
+                        path.lowercase().endsWith(".png") &&
+                        (cleanLang == null ||
+                            cleanLang.equals("en", ignoreCase = true) ||
+                            cleanLang.equals("null", ignoreCase = true))
+                }
+                .maxWithOrNull(
+                    compareBy<TmdbImageAssetDto> { it.voteCount }
+                        .thenBy { it.voteAverage }
+                        .thenBy { it.iso6391.equals("en", ignoreCase = true) }
+                        .thenBy { it.width },
+                )
+            bestLogo?.let { TmdbImageUrls.logoUrl(it.filePath) }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     private suspend fun executeGet(
         credential: String,
         path: String,

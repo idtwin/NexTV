@@ -1,10 +1,12 @@
 package com.nextv.core.pairing
 
+import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.addons.AddonRepository
@@ -1126,6 +1128,8 @@ class LocalPairingServer internal constructor(
                         put("liveStreamFormat", prefs.liveStreamFormat.name)
                         put("autoReconnectLive", prefs.autoReconnectLive)
                         put("subtitleScale", prefs.subtitleScale.name)
+                        put("skipIntroMode", prefs.skipIntroMode.name)
+                        put("autoPlayNextMode", prefs.autoPlayNextMode.name)
                     },
                 )
                 false
@@ -1146,10 +1150,24 @@ class LocalPairingServer internal constructor(
                         "LARGE" -> SubtitleScale.LARGE
                         else -> current.subtitleScale
                     }
+                    val nextSkipIntro = when (req.string("skipIntroMode")?.uppercase()) {
+                        "BUTTON" -> SkipIntroMode.BUTTON
+                        "AUTO_SKIP" -> SkipIntroMode.AUTO_SKIP
+                        "OFF" -> SkipIntroMode.OFF
+                        else -> current.skipIntroMode
+                    }
+                    val nextAutoPlay = when (req.string("autoPlayNextMode")?.uppercase()) {
+                        "AUTO_COUNTDOWN" -> AutoPlayNextMode.AUTO_COUNTDOWN
+                        "POPUP_ONLY" -> AutoPlayNextMode.POPUP_ONLY
+                        "OFF" -> AutoPlayNextMode.OFF
+                        else -> current.autoPlayNextMode
+                    }
                     latest = current.copy(
                         liveStreamFormat = nextFormat,
                         autoReconnectLive = nextReconnect,
                         subtitleScale = nextScale,
+                        skipIntroMode = nextSkipIntro,
+                        autoPlayNextMode = nextAutoPlay,
                     )
                     latest
                 }
@@ -1163,6 +1181,8 @@ class LocalPairingServer internal constructor(
                         put("liveStreamFormat", latest.liveStreamFormat.name)
                         put("autoReconnectLive", latest.autoReconnectLive)
                         put("subtitleScale", latest.subtitleScale.name)
+                        put("skipIntroMode", latest.skipIntroMode.name)
+                        put("autoPlayNextMode", latest.autoPlayNextMode.name)
                     },
                 )
                 false

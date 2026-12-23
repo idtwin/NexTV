@@ -2,6 +2,8 @@ package com.nextv.feature.epg
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
@@ -18,11 +20,15 @@ import com.nextv.feature.livetv.LiveTvFilterState
 import com.nextv.feature.livetv.LiveTvProfileOption
 import com.nextv.feature.livetv.LiveTvSortOption
 import com.nextv.feature.livetv.LiveTvUiState
+import com.nextv.player.LivePiPController
+import com.nextv.player.LivePiPState
+import com.nextv.player.PlaybackRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
@@ -78,6 +84,7 @@ data class EpgUiState(
     val profileOptions: List<LiveTvProfileOption> = listOf(LiveTvProfileOption.ALL_ENABLED),
 )
 
+@UnstableApi
 @HiltViewModel
 class EpgViewModel internal constructor(
     channelDao: ChannelDao,
@@ -87,6 +94,7 @@ class EpgViewModel internal constructor(
     categoryDao: CategoryDao? = null,
     iptvSourceDao: IptvSourceDao? = null,
     private val vaultRepository: VaultRepository? = null,
+    private val livePiPController: LivePiPController? = null,
 ) : ViewModel() {
 
     @Inject
@@ -97,6 +105,7 @@ class EpgViewModel internal constructor(
         vaultRepository: VaultRepository,
         epgProgramDao: EpgProgramDao,
         epgQueryHelper: EpgQueryHelper,
+        livePiPController: LivePiPController,
     ) : this(
         channelDao = channelDao,
         epgProgramDao = epgProgramDao,
@@ -105,7 +114,22 @@ class EpgViewModel internal constructor(
         categoryDao = categoryDao,
         iptvSourceDao = iptvSourceDao,
         vaultRepository = vaultRepository,
+        livePiPController = livePiPController,
     )
+
+    private val emptyPiPState = MutableStateFlow(LivePiPState()).asStateFlow()
+    private val emptyPiPPlayer = MutableStateFlow<ExoPlayer?>(null).asStateFlow()
+
+    val livePiPState: StateFlow<LivePiPState> = livePiPController?.state ?: emptyPiPState
+    val livePiPPlayer: StateFlow<ExoPlayer?> = livePiPController?.activePlayer ?: emptyPiPPlayer
+
+    fun swapPipChannel(request: PlaybackRequest.LiveChannel) {
+        livePiPController?.swapChannelInPiP(request)
+    }
+
+    fun stopPip() {
+        livePiPController?.stopAndRelease()
+    }
 
     private val focusState = MutableStateFlow(EpgFocusState())
     private val interactiveFilter = MutableStateFlow(EpgInteractiveFilter())

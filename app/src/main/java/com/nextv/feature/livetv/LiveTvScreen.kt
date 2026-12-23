@@ -115,6 +115,7 @@ fun LiveTvScreen(
         uiState.profileOptions.firstOrNull { it.id == uiState.filterState.profileId }?.name
     }
 
+    val categoryListState = rememberLazyListState()
     val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
     val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
     val channelListState = rememberLazyListState()
@@ -139,6 +140,21 @@ fun LiveTvScreen(
     val targetChannelRequester = targetChannelId?.let { id ->
         channelRowRequesters.getOrPut(id) { FocusRequester() }
     }
+
+    val hasSearchMatches = uiState.searchQuery.isNotBlank() && uiState.channels.isNotEmpty() && targetChannelId != null
+    val entryCategoryId by remember(categoryListState, uiState.categories, uiState.selectedCategoryId) {
+        derivedStateOf {
+            val visibleKeys = categoryListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+            when {
+                uiState.categories.any { it.id == uiState.selectedCategoryId } &&
+                    (visibleKeys.isEmpty() || uiState.selectedCategoryId in visibleKeys) -> uiState.selectedCategoryId
+                visibleKeys.isNotEmpty() -> visibleKeys.first()
+                else -> uiState.categories.firstOrNull()?.id
+            }
+        }
+    }
+    val entryIsSearchBar = !hasSearchMatches && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
+    val activeSearchRequester = if (entryIsSearchBar) contentFocusRequester else searchFocusRequester
 
     Box(
         modifier = Modifier
@@ -200,13 +216,13 @@ fun LiveTvScreen(
                         collapsedLabel = "Search",
                         expandedWidth = 206.dp,
                         height = 34.dp,
-                        searchFocusRequester = searchFocusRequester,
+                        searchFocusRequester = activeSearchRequester,
                         leftFocusRequester = railFocusRequester,
                         rightFocusRequester = filterButtonRequester,
                         downFocusRequester = if (uiState.channels.isEmpty()) {
                             clearFiltersRequester
                         } else {
-                            activeCategoryRequester
+                            targetChannelRequester ?: activeCategoryRequester
                         },
                     )
 
@@ -219,7 +235,7 @@ fun LiveTvScreen(
                         modifier = Modifier
                             .focusRequester(filterButtonRequester)
                             .focusProperties {
-                                left = searchFocusRequester
+                                left = activeSearchRequester
                                 down = if (uiState.channels.isEmpty()) {
                                     clearFiltersRequester
                                 } else {
@@ -237,6 +253,7 @@ fun LiveTvScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 LazyColumn(
+                    state = categoryListState,
                     modifier = Modifier
                         .width(204.dp)
                         .fillMaxHeight(),
@@ -249,6 +266,7 @@ fun LiveTvScreen(
                     ) { index, category ->
                         val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
                         val isSelected = category.id == uiState.selectedCategoryId
+                        val isEntryCategory = !hasSearchMatches && !entryIsSearchBar && category.id == entryCategoryId
                         val isLast = index == uiState.categories.lastIndex
 
                         CategoryFilterCard(
@@ -259,7 +277,7 @@ fun LiveTvScreen(
                                 .height(46.dp)
                                 .focusRequester(requester)
                                 .then(
-                                    if (isSelected) {
+                                    if (isEntryCategory) {
                                         Modifier.focusRequester(contentFocusRequester)
                                     } else {
                                         Modifier
@@ -268,7 +286,7 @@ fun LiveTvScreen(
                                 .focusProperties {
                                     left = railFocusRequester
                                     if (index == 0) {
-                                        up = searchFocusRequester
+                                        up = activeSearchRequester
                                     }
                                     right = when {
                                         uiState.channels.isNotEmpty() && targetChannelRequester != null ->
@@ -361,11 +379,19 @@ fun LiveTvScreen(
                                 key = { _, row -> row.channel.id },
                             ) { index, row ->
                                 val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
+                                val isSearchEntryRow = hasSearchMatches && row.channel.id == targetChannelId
                                 ChannelBrowserRow(
                                     row = row,
                                     categoryFocusRequester = activeCategoryRequester,
                                     rowModifier = Modifier
                                         .focusRequester(rowRequester)
+                                        .then(
+                                            if (isSearchEntryRow) {
+                                                Modifier.focusRequester(contentFocusRequester)
+                                            } else {
+                                                Modifier
+                                            },
+                                        )
                                         .then(
                                             if (index == 0) {
                                                 Modifier.focusProperties { up = filterButtonRequester }

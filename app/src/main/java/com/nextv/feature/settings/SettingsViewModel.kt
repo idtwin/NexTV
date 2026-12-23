@@ -2,11 +2,13 @@ package com.nextv.feature.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
@@ -592,6 +594,18 @@ class SettingsViewModel @Inject constructor(
     fun setSubtitleScale(scale: SubtitleScale) {
         viewModelScope.launch {
             vaultRepository.updatePlaybackPrefs { it.copy(subtitleScale = scale) }
+        }
+    }
+
+    fun setSkipIntroMode(mode: SkipIntroMode) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(skipIntroMode = mode) }
+        }
+    }
+
+    fun setAutoPlayNextMode(mode: AutoPlayNextMode) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(autoPlayNextMode = mode) }
         }
     }
 

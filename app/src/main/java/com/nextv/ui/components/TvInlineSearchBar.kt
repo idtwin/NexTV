@@ -99,10 +99,21 @@ fun TvInlineSearchBar(
         textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
     }
 
-    BackHandler(enabled = isEditing) {
-        isEditing = false
+    fun exitEditingTo(target: FocusRequester?) {
         keyboardController?.hide()
-        runCatching { searchFocusRequester.requestFocus() }
+        val moved = if (target != null) {
+            runCatching { target.requestFocus() }.getOrElse { false }
+        } else {
+            false
+        }
+        if (!moved) {
+            runCatching { searchFocusRequester.requestFocus() }
+        }
+        isEditing = false
+    }
+
+    BackHandler(enabled = isEditing) {
+        exitEditingTo(searchFocusRequester)
     }
 
     LaunchedEffect(isEditing, isExpanded) {
@@ -265,9 +276,7 @@ fun TvInlineSearchBar(
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(
                             onSearch = {
-                                isEditing = false
-                                keyboardController?.hide()
-                                downFocusRequester?.let { runCatching { it.requestFocus() } }
+                                exitEditingTo(downFocusRequester ?: searchFocusRequester)
                             },
                         ),
                         modifier = Modifier
@@ -289,13 +298,12 @@ fun TvInlineSearchBar(
                                 }
                                 when (keyEvent.key) {
                                     Key.DirectionDown -> {
-                                        isEditing = false
-                                        keyboardController?.hide()
                                         if (downFocusRequester != null) {
-                                            runCatching { downFocusRequester.requestFocus() }
+                                            exitEditingTo(downFocusRequester)
                                             true
                                         } else {
-                                            false
+                                            exitEditingTo(searchFocusRequester)
+                                            true
                                         }
                                     }
 
@@ -304,9 +312,7 @@ fun TvInlineSearchBar(
                                             (textFieldValue.selection.collapsed &&
                                                 textFieldValue.selection.end >= textFieldValue.text.length)
                                         if (atEnd) {
-                                            isEditing = false
-                                            keyboardController?.hide()
-                                            runCatching { clearButtonRequester.requestFocus() }
+                                            exitEditingTo(clearButtonRequester)
                                             true
                                         } else {
                                             false
@@ -318,9 +324,7 @@ fun TvInlineSearchBar(
                                             (textFieldValue.selection.collapsed &&
                                                 textFieldValue.selection.start == 0)
                                         if (atStart && leftFocusRequester != null) {
-                                            isEditing = false
-                                            keyboardController?.hide()
-                                            runCatching { leftFocusRequester.requestFocus() }
+                                            exitEditingTo(leftFocusRequester)
                                             true
                                         } else {
                                             false
@@ -328,9 +332,7 @@ fun TvInlineSearchBar(
                                     }
 
                                     Key.Back, Key.Escape -> {
-                                        isEditing = false
-                                        keyboardController?.hide()
-                                        runCatching { searchFocusRequester.requestFocus() }
+                                        exitEditingTo(searchFocusRequester)
                                         true
                                     }
 

@@ -16,6 +16,8 @@ object TmdbImageUrls {
 
     fun stillUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
 
+    fun logoUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
+
     private fun formatUrl(base: String, rawPath: String?): String? {
         val trimmed = rawPath?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
@@ -188,4 +190,24 @@ data class TmdbFindResponseDto(
     val movieResults: List<TmdbMediaSummaryDto> = emptyList(),
     @SerialName("tv_results")
     val tvResults: List<TmdbMediaSummaryDto> = emptyList(),
+)
+
+@Serializable
+data class TmdbImageAssetDto(
+    @SerialName("file_path")
+    val filePath: String = "",
+    @SerialName("iso_639_1")
+    val iso6391: String? = null,
+    @SerialName("vote_average")
+    val voteAverage: Double = 0.0,
+    @SerialName("vote_count")
+    val voteCount: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+)
+
+@Serializable
+data class TmdbImagesResponseDto(
+    val id: Long = 0L,
+    val logos: List<TmdbImageAssetDto> = emptyList(),
 )

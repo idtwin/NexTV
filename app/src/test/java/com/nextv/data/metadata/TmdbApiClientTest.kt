@@ -176,6 +176,38 @@ class TmdbApiClientTest {
         assertEquals("50", lastMinVotes)
     }
 
+    @Test
+    fun getClearLogoUrl_selectsHighestVotedEnglishOrNullPngLogo() = runTest {
+        val client = createClient { request ->
+            when (request.url.encodedPath) {
+                "/3/movie/303/images" -> {
+                    assertEquals("en,null", request.url.parameters["include_image_language"])
+                    respondJson(
+                        """
+                        {
+                          "id": 303,
+                          "logos": [
+                            {"file_path": "/vector.svg", "iso_639_1": "en", "vote_average": 9.9, "vote_count": 500, "width": 800},
+                            {"file_path": "/fr_logo.png", "iso_639_1": "fr", "vote_average": 9.5, "vote_count": 200, "width": 800},
+                            {"file_path": "/low_en.png", "iso_639_1": "en", "vote_average": 6.0, "vote_count": 5, "width": 500},
+                            {"file_path": "/best_en.png", "iso_639_1": "en", "vote_average": 8.4, "vote_count": 42, "width": 900},
+                            {"file_path": "/neutral.png", "iso_639_1": null, "vote_average": 8.0, "vote_count": 12, "width": 600}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                else -> respond("Not Found", HttpStatusCode.NotFound)
+            }
+        }
+
+        val logoUrl = client.getClearLogoUrl("v3_key", "movie", 303L)
+        assertEquals("https://image.tmdb.org/t/p/w500/best_en.png", logoUrl)
+
+        val missingUrl = client.getClearLogoUrl("v3_key", "tv", 999L)
+        assertNull(missingUrl)
+    }
+
     private fun createClient(
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,

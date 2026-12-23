@@ -18,18 +18,49 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import okhttp3.OkHttpClient
 import javax.inject.Inject
 import javax.inject.Named
+import javax.inject.Singleton
+
+/**
+ * Lightweight backend contract so [LivePiPController] can be unit tested on the JVM.
+ */
+interface LivePlayerBackend {
+    fun hasActivePlayer(): Boolean
+    fun releasePlayer()
+}
 
 /**
  * Owns a single Media3 [ExoPlayer] instance configured with OkHttp streaming, extractors,
  * audio focus, and network wake lock, and releases hardware decoders cleanly when stopped or closed.
  */
+@Singleton
 @UnstableApi
 class NexTVPlayerController @Inject constructor(
     @ApplicationContext private val context: Context,
     @Named("streamingOkHttp") private val streamingOkHttpClient: OkHttpClient,
-) {
+) : LivePlayerBackend {
     private var activePlayer: ExoPlayer? = null
     private var activeListener: Player.Listener? = null
+
+    fun getActivePlayer(): ExoPlayer? = activePlayer
+
+    override fun hasActivePlayer(): Boolean = activePlayer != null
+
+    override fun releasePlayer() = release()
+
+    fun attachListener(listener: Player.Listener?) {
+        val existing = activePlayer ?: run {
+            activeListener = listener
+            return
+        }
+        if (activeListener === listener) return
+        activeListener?.let { prev ->
+            runCatching { existing.removeListener(prev) }
+        }
+        activeListener = listener
+        if (listener != null) {
+            existing.addListener(listener)
+        }
+    }
 
     fun getOrCreatePlayer(listener: Player.Listener? = null): ExoPlayer {
         val existing = activePlayer

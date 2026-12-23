@@ -1,5 +1,6 @@
 package com.nextv.feature.search
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -453,6 +454,23 @@ private fun SearchQueryInputBox(
         textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
     }
 
+    fun exitEditingTo(target: FocusRequester?) {
+        keyboardController?.hide()
+        val moved = if (target != null) {
+            runCatching { target.requestFocus() }.getOrElse { false }
+        } else {
+            false
+        }
+        if (!moved) {
+            runCatching { boxFocusRequester.requestFocus() }
+        }
+        isEditing = false
+    }
+
+    BackHandler(enabled = isEditing) {
+        exitEditingTo(boxFocusRequester)
+    }
+
     LaunchedEffect(isEditing) {
         if (isEditing) {
             withFrameNanos { }
@@ -567,9 +585,7 @@ private fun SearchQueryInputBox(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
                     onSearch = {
-                        isEditing = false
-                        keyboardController?.hide()
-                        runCatching { downFocusRequester.requestFocus() }
+                        exitEditingTo(downFocusRequester)
                     },
                 ),
                 modifier = Modifier
@@ -591,9 +607,7 @@ private fun SearchQueryInputBox(
                         }
                         when (keyEvent.key) {
                             Key.DirectionDown -> {
-                                isEditing = false
-                                keyboardController?.hide()
-                                runCatching { downFocusRequester.requestFocus() }
+                                exitEditingTo(downFocusRequester)
                                 true
                             }
 
@@ -602,9 +616,7 @@ private fun SearchQueryInputBox(
                                     (textFieldValue.selection.collapsed &&
                                         textFieldValue.selection.end >= textFieldValue.text.length)
                                 if (atEnd && rightFocusRequester != null) {
-                                    isEditing = false
-                                    keyboardController?.hide()
-                                    runCatching { rightFocusRequester.requestFocus() }
+                                    exitEditingTo(rightFocusRequester)
                                     true
                                 } else {
                                     false
@@ -616,13 +628,16 @@ private fun SearchQueryInputBox(
                                     (textFieldValue.selection.collapsed &&
                                         textFieldValue.selection.start == 0)
                                 if (atStart) {
-                                    isEditing = false
-                                    keyboardController?.hide()
-                                    runCatching { leftFocusRequester.requestFocus() }
+                                    exitEditingTo(leftFocusRequester)
                                     true
                                 } else {
                                     false
                                 }
+                            }
+
+                            Key.Back, Key.Escape -> {
+                                exitEditingTo(boxFocusRequester)
+                                true
                             }
 
                             else -> false

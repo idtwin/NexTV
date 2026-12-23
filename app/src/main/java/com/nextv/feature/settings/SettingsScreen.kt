@@ -54,10 +54,12 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.pairing.PairingFocusSection
@@ -249,6 +251,8 @@ fun SettingsScreen(
                         onFormatSelected = viewModel::setLiveStreamFormat,
                         onAutoReconnectChanged = viewModel::setAutoReconnect,
                         onSubtitleScaleSelected = viewModel::setSubtitleScale,
+                        onSkipIntroModeSelected = viewModel::setSkipIntroMode,
+                        onAutoPlayNextModeSelected = viewModel::setAutoPlayNextMode,
                     )
                 }
             }
@@ -1281,6 +1285,8 @@ private fun PlaybackSettingsPane(
     onFormatSelected: (LiveStreamFormat) -> Unit,
     onAutoReconnectChanged: (Boolean) -> Unit,
     onSubtitleScaleSelected: (SubtitleScale) -> Unit,
+    onSkipIntroModeSelected: (SkipIntroMode) -> Unit,
+    onAutoPlayNextModeSelected: (AutoPlayNextMode) -> Unit,
 ) {
     LazyColumn(verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
@@ -1359,6 +1365,60 @@ private fun PlaybackSettingsPane(
                         label = "Large",
                         selected = prefs.subtitleScale == SubtitleScale.LARGE,
                         onClick = { onSubtitleScaleSelected(SubtitleScale.LARGE) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Skip Intro / Recap",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "Skip Button",
+                        selected = prefs.skipIntroMode == SkipIntroMode.BUTTON,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onSkipIntroModeSelected(SkipIntroMode.BUTTON) },
+                    )
+                    ChoiceChip(
+                        label = "Auto-Skip",
+                        selected = prefs.skipIntroMode == SkipIntroMode.AUTO_SKIP,
+                        onClick = { onSkipIntroModeSelected(SkipIntroMode.AUTO_SKIP) },
+                    )
+                    ChoiceChip(
+                        label = "Off",
+                        selected = prefs.skipIntroMode == SkipIntroMode.OFF,
+                        onClick = { onSkipIntroModeSelected(SkipIntroMode.OFF) },
+                    )
+                }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Auto-Play Next Episode",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = NexTVTextSecondary,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    ChoiceChip(
+                        label = "Auto Countdown",
+                        selected = prefs.autoPlayNextMode == AutoPlayNextMode.AUTO_COUNTDOWN,
+                        modifier = Modifier.focusProperties { left = categoryFocusRequester },
+                        onClick = { onAutoPlayNextModeSelected(AutoPlayNextMode.AUTO_COUNTDOWN) },
+                    )
+                    ChoiceChip(
+                        label = "Popup Only",
+                        selected = prefs.autoPlayNextMode == AutoPlayNextMode.POPUP_ONLY,
+                        onClick = { onAutoPlayNextModeSelected(AutoPlayNextMode.POPUP_ONLY) },
+                    )
+                    ChoiceChip(
+                        label = "Off",
+                        selected = prefs.autoPlayNextMode == AutoPlayNextMode.OFF,
+                        onClick = { onAutoPlayNextModeSelected(AutoPlayNextMode.OFF) },
                     )
                 }
             }

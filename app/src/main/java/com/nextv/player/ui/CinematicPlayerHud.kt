@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.LiveTv
@@ -88,6 +89,7 @@ internal fun CinematicPlayerHud(
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
     onOpenChannels: () -> Unit,
+    onOpenTvGuide: () -> Unit,
     onOpenAudioSheet: () -> Unit,
     onOpenSubtitleSheet: () -> Unit,
     onPlayNextEpisode: () -> Unit,
@@ -320,6 +322,17 @@ internal fun CinematicPlayerHud(
                                 }
                             },
                             onClick = onOpenChannels,
+                        )
+                        GlassPillButton(
+                            label = "TV Guide",
+                            icon = Icons.Rounded.CalendarViewWeek,
+                            modifier = Modifier.onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
+                            onClick = onOpenTvGuide,
                         )
                     }
 

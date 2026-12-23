@@ -1,0 +1,219 @@
+package com.nextv.player
+
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import com.nextv.core.network.SafeNetworkError
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import javax.inject.Inject
+import javax.inject.Singleton
+
+enum class LivePiPMode {
+    NONE,
+    FULLSCREEN,
+    EPG_PIP,
+}
+
+data class LivePiPState(
+    val mode: LivePiPMode = LivePiPMode.NONE,
+    val activeRequest: PlaybackRequest.LiveChannel? = null,
+    val channelId: Long? = null,
+    val channelName: String = "",
+    val logoUrl: String? = null,
+    val streamUrl: String = "",
+    val currentProgramTitle: String? = null,
+    val isBuffering: Boolean = false,
+    val isPlaying: Boolean = false,
+    val errorMessage: String? = null,
+) {
+    val isActive: Boolean
+        get() = mode != LivePiPMode.NONE && channelId != null
+
+    val isEpgPipActive: Boolean
+        get() = mode == LivePiPMode.EPG_PIP && channelId != null
+}
+
+/**
+ * Shell-scoped coordinator keeping the active Live TV [ExoPlayer] instance alive across
+ * transitions between Fullscreen Live TV and the TV Guide (EPG) PiP preview without re-buffering,
+ * while guaranteeing clean decoder/audio release when VOD playback begins or PiP is stopped.
+ */
+@UnstableApi
+@Singleton
+class LivePiPController internal constructor(
+    private val backend: LivePlayerBackend,
+    private val playerController: NexTVPlayerController?,
+) {
+    @Inject
+    constructor(
+        playerController: NexTVPlayerController,
+    ) : this(
+        backend = playerController,
+        playerController = playerController,
+    )
+
+    internal constructor(
+        backend: LivePlayerBackend,
+    ) : this(
+        backend = backend,
+        playerController = null,
+    )
+
+    private val _state = MutableStateFlow(LivePiPState())
+    val state: StateFlow<LivePiPState> = _state.asStateFlow()
+
+    private val _activePlayer = MutableStateFlow<ExoPlayer?>(null)
+    val activePlayer: StateFlow<ExoPlayer?> = _activePlayer.asStateFlow()
+
+    private val pipPlayerListener = object : Player.Listener {
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val isBuffering = playbackState == Player.STATE_BUFFERING
+            _state.update { current ->
+                if (!current.isEpgPipActive) return@update current
+                current.copy(
+                    isBuffering = isBuffering,
+                    errorMessage = if (playbackState == Player.STATE_READY) null else current.errorMessage,
+                )
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _state.update { current ->
+                if (!current.isEpgPipActive) return@update current
+                current.copy(isPlaying = isPlaying)
+            }
+        }
+
+        override fun onPlayerError(error: PlaybackException) {
+            _state.update { current ->
+                if (!current.isEpgPipActive) return@update current
+                current.copy(
+                    isBuffering = false,
+                    isPlaying = false,
+                    errorMessage = SafeNetworkError.summarize(error),
+                )
+            }
+        }
+    }
+
+    fun canReuseActiveStream(request: PlaybackRequest.LiveChannel): Boolean {
+        val current = _state.value
+        val cleanUrl = request.streamUrl.trim()
+        return backend.hasActivePlayer() &&
+            current.isActive &&
+            current.channelId == request.channelId &&
+            current.streamUrl == cleanUrl &&
+            cleanUrl.isNotEmpty()
+    }
+
+    fun enterFullscreen(request: PlaybackRequest.LiveChannel) {
+        val cleanUrl = request.streamUrl.trim()
+        val normalized = request.copy(streamUrl = cleanUrl)
+        val exo = playerController?.getActivePlayer()
+        _activePlayer.value = exo
+        _state.value = LivePiPState(
+            mode = LivePiPMode.FULLSCREEN,
+            activeRequest = normalized,
+            channelId = normalized.channelId,
+            channelName = normalized.channelName,
+            logoUrl = normalized.logoUrl,
+            streamUrl = cleanUrl,
+            currentProgramTitle = normalized.currentProgramTitle,
+            isBuffering = exo?.playbackState == Player.STATE_BUFFERING,
+            isPlaying = exo?.isPlaying == true,
+            errorMessage = null,
+        )
+    }
+
+    fun updateActiveLiveChannel(
+        request: PlaybackRequest.LiveChannel,
+        isBuffering: Boolean,
+        isPlaying: Boolean,
+        errorMessage: String? = null,
+    ) {
+        val cleanUrl = request.streamUrl.trim()
+        val normalized = request.copy(streamUrl = cleanUrl)
+        val currentMode = _state.value.mode.let {
+            if (it == LivePiPMode.NONE) LivePiPMode.FULLSCREEN else it
+        }
+        _activePlayer.value = playerController?.getActivePlayer()
+        _state.value = LivePiPState(
+            mode = currentMode,
+            activeRequest = normalized,
+            channelId = normalized.channelId,
+            channelName = normalized.channelName,
+            logoUrl = normalized.logoUrl,
+            streamUrl = cleanUrl,
+            currentProgramTitle = normalized.currentProgramTitle,
+            isBuffering = isBuffering,
+            isPlaying = isPlaying,
+            errorMessage = errorMessage,
+        )
+    }
+
+    fun enterEpgPiP(request: PlaybackRequest.LiveChannel) {
+        val cleanUrl = request.streamUrl.trim()
+        val normalized = request.copy(streamUrl = cleanUrl)
+        val controller = playerController
+        controller?.attachListener(pipPlayerListener)
+        val exo = controller?.getActivePlayer()
+        _activePlayer.value = exo
+        _state.value = LivePiPState(
+            mode = LivePiPMode.EPG_PIP,
+            activeRequest = normalized,
+            channelId = normalized.channelId,
+            channelName = normalized.channelName,
+            logoUrl = normalized.logoUrl,
+            streamUrl = cleanUrl,
+            currentProgramTitle = normalized.currentProgramTitle,
+            isBuffering = exo?.playbackState == Player.STATE_BUFFERING,
+            isPlaying = exo?.isPlaying == true,
+            errorMessage = null,
+        )
+    }
+
+    fun swapChannelInPiP(request: PlaybackRequest.LiveChannel) {
+        if (_state.value.mode != LivePiPMode.EPG_PIP) return
+        val cleanUrl = request.streamUrl.trim()
+        val normalized = request.copy(streamUrl = cleanUrl)
+        _state.value = LivePiPState(
+            mode = LivePiPMode.EPG_PIP,
+            activeRequest = normalized,
+            channelId = normalized.channelId,
+            channelName = normalized.channelName,
+            logoUrl = normalized.logoUrl,
+            streamUrl = cleanUrl,
+            currentProgramTitle = normalized.currentProgramTitle,
+            isBuffering = cleanUrl.isNotEmpty(),
+            isPlaying = false,
+            errorMessage = if (cleanUrl.isBlank()) "Stream URL is empty for this channel." else null,
+        )
+        if (cleanUrl.isNotBlank() && playerController != null) {
+            val mediaItem = playerController.buildMediaItem(streamUrl = cleanUrl)
+            val exo = playerController.prepare(
+                mediaItem = mediaItem,
+                startPositionMs = 0L,
+                playWhenReady = true,
+                listener = pipPlayerListener,
+            )
+            _activePlayer.value = exo
+        }
+    }
+
+    fun onVodPlaybackStarting() {
+        if (_state.value.isActive || backend.hasActivePlayer()) {
+            stopAndRelease()
+        }
+    }
+
+    fun stopAndRelease() {
+        playerController?.attachListener(null)
+        backend.releasePlayer()
+        _activePlayer.value = null
+        _state.value = LivePiPState()
+    }
+}

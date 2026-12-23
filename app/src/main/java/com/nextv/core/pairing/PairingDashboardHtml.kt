@@ -423,6 +423,20 @@ internal object PairingDashboardHtml {
                       <button type="button" class="btn btn-chip" data-sub="MEDIUM" onclick="savePlayback({subtitleScale:'MEDIUM'})">Medium</button>
                       <button type="button" class="btn btn-chip" data-sub="LARGE" onclick="savePlayback({subtitleScale:'LARGE'})">Large</button>
                     </div>
+
+                    <label style="margin-top:16px">Skip Intro / Recap</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-skip="BUTTON" onclick="savePlayback({skipIntroMode:'BUTTON'})">Skip Button</button>
+                      <button type="button" class="btn btn-chip" data-skip="AUTO_SKIP" onclick="savePlayback({skipIntroMode:'AUTO_SKIP'})">Auto-Skip</button>
+                      <button type="button" class="btn btn-chip" data-skip="OFF" onclick="savePlayback({skipIntroMode:'OFF'})">Off</button>
+                    </div>
+
+                    <label style="margin-top:16px">Auto-Play Next Episode</label>
+                    <div class="btn-row">
+                      <button type="button" class="btn btn-chip" data-next="AUTO_COUNTDOWN" onclick="savePlayback({autoPlayNextMode:'AUTO_COUNTDOWN'})">Auto Countdown</button>
+                      <button type="button" class="btn btn-chip" data-next="POPUP_ONLY" onclick="savePlayback({autoPlayNextMode:'POPUP_ONLY'})">Popup Only</button>
+                      <button type="button" class="btn btn-chip" data-next="OFF" onclick="savePlayback({autoPlayNextMode:'OFF'})">Off</button>
+                    </div>
                     <div id="playbackBanner" class="status-banner"></div>
                   </div>
                 </div>
@@ -976,12 +990,18 @@ internal object PairingDashboardHtml {
                 }
 
                 // ---- TAB 5: PLAYBACK ----
+                function applyPlaybackChips(d) {
+                  highlightChips('[data-fmt]', 'data-fmt', d.liveStreamFormat);
+                  highlightChips('[data-rec]', 'data-rec', String(d.autoReconnectLive));
+                  highlightChips('[data-sub]', 'data-sub', d.subtitleScale);
+                  highlightChips('[data-skip]', 'data-skip', d.skipIntroMode || 'BUTTON');
+                  highlightChips('[data-next]', 'data-next', d.autoPlayNextMode || 'AUTO_COUNTDOWN');
+                }
+
                 function loadPlayback() {
                   apiGet('/api/playback').then(function(d) {
                     if (!d || !d.ok) return;
-                    highlightChips('[data-fmt]', 'data-fmt', d.liveStreamFormat);
-                    highlightChips('[data-rec]', 'data-rec', String(d.autoReconnectLive));
-                    highlightChips('[data-sub]', 'data-sub', d.subtitleScale);
+                    applyPlaybackChips(d);
                   }).catch(function() {});
                 }
 
@@ -995,9 +1015,7 @@ internal object PairingDashboardHtml {
                 function savePlayback(patch) {
                   apiPostJson('/api/playback', patch).then(function(d) {
                     if (d && d.ok) {
-                      highlightChips('[data-fmt]', 'data-fmt', d.liveStreamFormat);
-                      highlightChips('[data-rec]', 'data-rec', String(d.autoReconnectLive));
-                      highlightChips('[data-sub]', 'data-sub', d.subtitleScale);
+                      applyPlaybackChips(d);
                       showBanner('playbackBanner', true, 'Playback preference saved to TV.');
                     }
                   });

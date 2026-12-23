@@ -11,6 +11,8 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.core.crypto.AutoPlayNextMode
+import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
@@ -25,7 +27,12 @@ import com.nextv.data.debrid.RealDebridError
 import com.nextv.data.debrid.RealDebridResolutionException
 import com.nextv.data.debrid.RealDebridResolver
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.metadata.SkipSegment
+import com.nextv.data.metadata.SkipSegmentType
+import com.nextv.data.metadata.SkipSegmentsClient
+import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.feature.vod.formatFileSizeBytes
+import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -85,16 +92,25 @@ data class PlayerUiState(
     val title: String = "",
     val subtitleText: String? = null,
     val logoOrArtworkUrl: String? = null,
+    val backdropUrl: String? = null,
+    val clearLogoUrl: String? = null,
     val streamUrl: String = "",
     val isPlaying: Boolean = false,
     val isPaused: Boolean = false,
     val isBuffering: Boolean = true,
+    val hasRenderedFirstFrame: Boolean = false,
+    val curtainStage: CurtainLoadStage = CurtainLoadStage.PREPARING_VIDEO,
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
     val videoAudioBadge: String? = null,
     val streamBadges: List<String> = emptyList(),
     val subtitleScale: SubtitleScale = SubtitleScale.MEDIUM,
+    val skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON,
+    val autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN,
+    val skipSegments: List<SkipSegment> = emptyList(),
+    val activeSkipSegment: SkipSegment? = null,
+    val skipToastMessage: String? = null,
     val cues: List<Cue> = emptyList(),
     val audioTracks: List<AudioTrackUi> = emptyList(),
     val subtitleTracks: List<SubtitleTrackUi> = emptyList(),
@@ -116,6 +132,9 @@ data class PlayerUiState(
     val nextEpisodeHint: NextEpisodeHint? = null,
     val showUpNextCard: Boolean = false,
     val upNextDismissed: Boolean = false,
+    val nextEpisodeCountdownSeconds: Int? = null,
+    val nextEpisodeCountdownProgress: Float = 0f,
+    val nextEpisodePreloadState: NextEpisodePreloadState = NextEpisodePreloadState.Idle,
     val isLoadingNextEpisode: Boolean = false,
     val nextEpisodePicker: NextEpisodeStreamPickerState = NextEpisodeStreamPickerState(),
     val shouldExit: Boolean = false,
@@ -125,12 +144,15 @@ data class PlayerUiState(
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
     private val playerController: NexTVPlayerController,
+    private val livePiPController: LivePiPController,
     private val channelDao: ChannelDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val watchProgressDao: WatchProgressDao,
     private val vaultRepository: VaultRepository,
     private val realDebridResolver: RealDebridResolver,
     private val addonRepository: AddonRepository,
+    private val skipSegmentsClient: SkipSegmentsClient,
+    private val tmdbApiClient: TmdbApiClient,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -142,14 +164,20 @@ class PlayerViewModel @Inject constructor(
     private val liveReconnectPolicy = LiveReconnectPolicy()
     private val vodProgressPolicy = VodProgressPolicy()
     private val failoverCoordinator = StreamFailoverCoordinator()
+    private val nextEpisodeCoordinator = NextEpisodeCoordinator()
+    private val dismissedSkipSegmentKeys = mutableSetOf<String>()
+    private val autoSkippedSegmentKeys = mutableSetOf<String>()
 
     private var autoReconnectLive: Boolean = true
+    private var skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON
+    private var autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN
     private var activeRequest: PlaybackRequest? = null
     private var activeVodRequest: PlaybackRequest.VodStream? = null
     private var activeExternalSubtitles: List<SubtitleTrackOption> = emptyList()
     private var currentStreamUrl: String = ""
     private var resumePositionForLifecycleMs: Long = 0L
     private var wasReleasedByLifecycle: Boolean = false
+    private var handedOffToEpgPip: Boolean = false
     private var isTextTrackDisabledByUser: Boolean = false
 
     private var startJob: Job? = null
@@ -159,8 +187,22 @@ class PlayerViewModel @Inject constructor(
     private var failoverJob: Job? = null
     private var epgLoadJob: Job? = null
     private var nextEpisodeJob: Job? = null
+    private var nextEpisodePreloadJob: Job? = null
+    private var upNextCountdownJob: Job? = null
+    private var skipSegmentsJob: Job? = null
+    private var skipToastJob: Job? = null
+    private var clearLogoJob: Job? = null
 
     private val playerListener = object : Player.Listener {
+        override fun onRenderedFirstFrame() {
+            _uiState.update {
+                it.copy(
+                    hasRenderedFirstFrame = true,
+                    isBuffering = false,
+                )
+            }
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
             val exo = _player.value
             val isBuffering = playbackState == Player.STATE_BUFFERING
@@ -169,6 +211,7 @@ class PlayerViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         isBuffering = false,
+                        hasRenderedFirstFrame = true,
                         isPaused = !(exo?.playWhenReady ?: true),
                         reconnectingAttempt = null,
                         errorMessage = null,
@@ -177,21 +220,33 @@ class PlayerViewModel @Inject constructor(
                 refreshTracksAndMetadata()
                 syncTimingFromPlayer(exo)
             } else if (playbackState == Player.STATE_ENDED) {
-                _uiState.update { state ->
-                    state.copy(
-                        isBuffering = false,
-                        isPlaying = false,
-                        isPaused = true,
-                        showUpNextCard = !state.isLive &&
-                            state.nextEpisodeHint != null &&
-                            !state.upNextDismissed &&
-                            !state.nextEpisodePicker.isOpen,
-                    )
-                }
+                val dur = (exo?.duration?.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs).coerceAtLeast(0L)
                 if (!_uiState.value.isLive) {
-                    val dur = (exo?.duration ?: _uiState.value.durationMs).coerceAtLeast(0L)
+                    val nextState = nextEpisodeCoordinator.evaluatePosition(
+                        positionMs = dur,
+                        durationMs = dur,
+                        mode = autoPlayNextMode,
+                        isPlaybackEnded = true,
+                    )
+                    applyNextEpisodeState(nextState)
+                    _uiState.update { state ->
+                        state.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            isPaused = true,
+                        )
+                    }
+                    syncCountdownJob()
                     if (dur > 0L) {
                         saveVodProgress(positionMs = dur, durationMs = dur, force = true)
+                    }
+                } else {
+                    _uiState.update { state ->
+                        state.copy(
+                            isBuffering = false,
+                            isPlaying = false,
+                            isPaused = true,
+                        )
                     }
                 }
             } else {
@@ -201,6 +256,7 @@ class PlayerViewModel @Inject constructor(
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             _uiState.update { it.copy(isPaused = !playWhenReady) }
+            syncCountdownJob()
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
@@ -237,7 +293,28 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             vaultRepository.playbackPrefs.collect { prefs ->
                 autoReconnectLive = prefs.autoReconnectLive
-                _uiState.update { it.copy(subtitleScale = prefs.subtitleScale) }
+                skipIntroMode = prefs.skipIntroMode
+                autoPlayNextMode = prefs.autoPlayNextMode
+                _uiState.update {
+                    it.copy(
+                        subtitleScale = prefs.subtitleScale,
+                        skipIntroMode = prefs.skipIntroMode,
+                        autoPlayNextMode = prefs.autoPlayNextMode,
+                        activeSkipSegment = if (prefs.skipIntroMode == SkipIntroMode.OFF) null else it.activeSkipSegment,
+                    )
+                }
+                if (prefs.autoPlayNextMode == AutoPlayNextMode.OFF) {
+                    upNextCountdownJob?.cancel()
+                    _uiState.update {
+                        it.copy(
+                            showUpNextCard = false,
+                            nextEpisodeCountdownSeconds = null,
+                            nextEpisodeCountdownProgress = 0f,
+                        )
+                    }
+                } else {
+                    syncCountdownJob()
+                }
             }
         }
     }
@@ -249,6 +326,7 @@ class PlayerViewModel @Inject constructor(
         cancelAsyncPlaybackWork()
         activeRequest = request
         wasReleasedByLifecycle = false
+        handedOffToEpgPip = false
         isTextTrackDisabledByUser = false
 
         startJob = viewModelScope.launch {
@@ -293,6 +371,16 @@ class PlayerViewModel @Inject constructor(
 
         currentStreamUrl = activeChannel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
+        val normalizedRequest = request.copy(
+            channelId = activeChannel.id,
+            streamUrl = currentStreamUrl,
+            channelName = activeChannel.effectiveName,
+            logoUrl = activeChannel.logoUrl,
+            categoryId = activeChannel.categoryId ?: request.categoryId,
+            channelIdsOrder = channelList.map { it.id },
+        )
+        val canReuseLivePlayer = livePiPController.canReuseActiveStream(normalizedRequest)
+        val reusedExo = if (canReuseLivePlayer) playerController.getActivePlayer() else null
 
         _uiState.update {
             it.copy(
@@ -300,15 +388,22 @@ class PlayerViewModel @Inject constructor(
                 title = activeChannel.effectiveName,
                 subtitleText = request.currentProgramTitle,
                 logoOrArtworkUrl = activeChannel.logoUrl,
+                backdropUrl = activeChannel.logoUrl,
+                clearLogoUrl = null,
                 streamUrl = currentStreamUrl,
-                isBuffering = true,
-                isPlaying = false,
-                isPaused = false,
+                isBuffering = !canReuseLivePlayer || reusedExo?.playbackState == Player.STATE_BUFFERING,
+                hasRenderedFirstFrame = canReuseLivePlayer && reusedExo != null,
+                curtainStage = CurtainLoadStage.TUNING_CHANNEL,
+                isPlaying = reusedExo?.isPlaying == true,
+                isPaused = reusedExo?.let { exo -> !exo.playWhenReady } ?: false,
                 currentPositionMs = 0L,
                 durationMs = 0L,
                 bufferedPositionMs = 0L,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
+                skipSegments = emptyList(),
+                activeSkipSegment = null,
+                skipToastMessage = null,
                 cues = emptyList(),
                 audioTracks = emptyList(),
                 subtitleTracks = TrackSelectionHelper.extractSubtitleTracks(Tracks.EMPTY, isTextDisabled = true),
@@ -325,6 +420,9 @@ class PlayerViewModel @Inject constructor(
                 nextEpisodeHint = null,
                 showUpNextCard = false,
                 upNextDismissed = false,
+                nextEpisodeCountdownSeconds = null,
+                nextEpisodeCountdownProgress = 0f,
+                nextEpisodePreloadState = NextEpisodePreloadState.Idle,
                 isLoadingNextEpisode = false,
                 nextEpisodePicker = NextEpisodeStreamPickerState(),
                 shouldExit = false,
@@ -334,18 +432,29 @@ class PlayerViewModel @Inject constructor(
         updateLiveEpgInfo(channel = activeChannel, displayIndex = currentIdx)
         triggerLiveBannerTimeout()
 
-        if (currentStreamUrl.isNotBlank()) {
+        if (canReuseLivePlayer && reusedExo != null) {
+            livePiPController.enterFullscreen(normalizedRequest)
+            playerController.attachListener(playerListener)
+            _player.value = reusedExo
+            refreshTracksAndMetadata(reusedExo.currentTracks)
+            startPollingLoop()
+        } else if (currentStreamUrl.isNotBlank()) {
+            livePiPController.enterFullscreen(normalizedRequest)
             prepareMediaUrl(streamUrl = currentStreamUrl, startPositionMs = 0L)
             startPollingLoop()
         }
     }
 
     private suspend fun beginVodPlayback(request: PlaybackRequest.VodStream) {
+        livePiPController.onVodPlaybackStarting()
         activeVodRequest = request
         activeExternalSubtitles = request.externalSubtitles
         failoverCoordinator.reset(request.fallbackCandidates)
         liveReconnectPolicy.reset()
         vodProgressPolicy.reset()
+        dismissedSkipSegmentKeys.clear()
+        autoSkippedSegmentKeys.clear()
+        nextEpisodeCoordinator.reset(request.nextEpisodeHint)
 
         val savedRecord = runCatching { watchProgressDao.getByMediaKey(request.mediaKey) }.getOrNull()
         val storedPosition = savedRecord?.takeUnless { it.isCompleted }?.positionMs ?: 0L
@@ -365,6 +474,7 @@ class PlayerViewModel @Inject constructor(
             null
         }
         val (displayTitle, displaySubtitle) = splitVodTitleAndSubtitle(request.title)
+        val parsedIds = parseVodIdentifiers(request)
 
         _uiState.update {
             it.copy(
@@ -372,8 +482,12 @@ class PlayerViewModel @Inject constructor(
                 title = displayTitle,
                 subtitleText = displaySubtitle,
                 logoOrArtworkUrl = request.backdropUrl ?: request.posterUrl,
+                backdropUrl = request.backdropUrl ?: request.posterUrl,
+                clearLogoUrl = request.clearLogoUrl,
                 streamUrl = currentStreamUrl,
                 isBuffering = emptyUrlError == null && !promptResume,
+                hasRenderedFirstFrame = false,
+                curtainStage = CurtainLoadStage.PREPARING_VIDEO,
                 isPlaying = false,
                 isPaused = false,
                 currentPositionMs = resumePositionForLifecycleMs,
@@ -381,6 +495,9 @@ class PlayerViewModel @Inject constructor(
                 bufferedPositionMs = 0L,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
+                skipSegments = emptyList(),
+                activeSkipSegment = null,
+                skipToastMessage = null,
                 cues = emptyList(),
                 audioTracks = emptyList(),
                 subtitleTracks = TrackSelectionHelper.extractSubtitleTracks(Tracks.EMPTY, isTextDisabled = true),
@@ -398,9 +515,25 @@ class PlayerViewModel @Inject constructor(
                 nextEpisodeHint = request.nextEpisodeHint,
                 showUpNextCard = false,
                 upNextDismissed = false,
+                nextEpisodeCountdownSeconds = null,
+                nextEpisodeCountdownProgress = 0f,
+                nextEpisodePreloadState = NextEpisodePreloadState.Idle,
                 isLoadingNextEpisode = false,
                 nextEpisodePicker = NextEpisodeStreamPickerState(),
                 shouldExit = false,
+            )
+        }
+
+        launchSkipSegmentsFetch(
+            imdbId = parsedIds.imdbId,
+            tmdbId = parsedIds.tmdbId,
+            season = parsedIds.season,
+            episode = parsedIds.episode,
+        )
+        if (request.clearLogoUrl.isNullOrBlank() && parsedIds.tmdbId != null) {
+            launchClearLogoFetch(
+                mediaType = request.mediaType,
+                tmdbId = parsedIds.tmdbId,
             )
         }
 
@@ -474,17 +607,8 @@ class PlayerViewModel @Inject constructor(
         val maxDuration = knownDur.takeIf { it > 0L } ?: Long.MAX_VALUE
         val target = (exo.currentPosition + deltaMs).coerceIn(0L, maxDuration)
         exo.seekTo(target)
-        _uiState.update { state ->
-            val shouldShowUpNext = shouldShowUpNextCard(
-                state = state,
-                positionMs = target,
-                durationMs = knownDur,
-            )
-            state.copy(
-                currentPositionMs = target,
-                showUpNextCard = shouldShowUpNext,
-            )
-        }
+        _uiState.update { it.copy(currentPositionMs = target) }
+        evaluateVodMarkersAt(positionMs = target, durationMs = knownDur)
     }
 
     fun seekTo(positionMs: Long) {
@@ -493,12 +617,55 @@ class PlayerViewModel @Inject constructor(
         val knownDur = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs
         val clamped = if (knownDur > 0L) positionMs.coerceIn(0L, knownDur) else positionMs.coerceAtLeast(0L)
         exo.seekTo(clamped)
-        _uiState.update { state ->
-            state.copy(
-                currentPositionMs = clamped,
-                showUpNextCard = shouldShowUpNextCard(state, clamped, knownDur),
+        _uiState.update { it.copy(currentPositionMs = clamped) }
+        evaluateVodMarkersAt(positionMs = clamped, durationMs = knownDur)
+    }
+
+    fun skipActiveSegment() {
+        val segment = _uiState.value.activeSkipSegment ?: return
+        val exo = _player.value ?: return
+        dismissedSkipSegmentKeys.add(segment.stableKey)
+        autoSkippedSegmentKeys.add(segment.stableKey)
+        val knownDur = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs
+        val target = if (knownDur > 0L) segment.endMs.coerceIn(0L, knownDur) else segment.endMs.coerceAtLeast(0L)
+        exo.seekTo(target)
+        _uiState.update {
+            it.copy(
+                currentPositionMs = target,
+                activeSkipSegment = null,
             )
         }
+        val toastText = if (segment.type == SkipSegmentType.RECAP) "Skipped Recap" else "Skipped Intro"
+        showSkipToast(toastText)
+    }
+
+    fun dismissActiveSkipSegment() {
+        val segment = _uiState.value.activeSkipSegment ?: return
+        dismissedSkipSegmentKeys.add(segment.stableKey)
+        _uiState.update { it.copy(activeSkipSegment = null) }
+    }
+
+    fun minimizeToEpgPiP(): Boolean {
+        val state = _uiState.value
+        val activeChannel = state.currentLiveChannel ?: return false
+        if (!state.isLive || currentStreamUrl.isBlank()) return false
+        val request = PlaybackRequest.LiveChannel(
+            channelId = activeChannel.id,
+            streamUrl = currentStreamUrl,
+            channelName = activeChannel.effectiveName,
+            logoUrl = activeChannel.logoUrl,
+            currentProgramTitle = state.currentLiveInfo?.currentTitle ?: state.subtitleText,
+            categoryId = activeChannel.categoryId,
+            channelIdsOrder = state.liveChannels.map { it.id },
+        )
+        handedOffToEpgPip = true
+        cancelAsyncPlaybackWork()
+        activeRequest = null
+        activeVodRequest = null
+        wasReleasedByLifecycle = false
+        _player.value = null
+        livePiPController.enterEpgPiP(request)
+        return true
     }
 
     fun zapRelative(delta: Int) {
@@ -531,10 +698,13 @@ class PlayerViewModel @Inject constructor(
             it.copy(
                 title = channel.effectiveName,
                 logoOrArtworkUrl = channel.logoUrl,
+                backdropUrl = channel.logoUrl,
                 streamUrl = currentStreamUrl,
                 currentLiveChannel = channel,
                 currentLiveChannelIndex = index,
                 isBuffering = true,
+                hasRenderedFirstFrame = false,
+                curtainStage = CurtainLoadStage.TUNING_CHANNEL,
                 isPaused = false,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
@@ -543,6 +713,21 @@ class PlayerViewModel @Inject constructor(
                 errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
             )
         }
+
+        val liveReq = PlaybackRequest.LiveChannel(
+            channelId = channel.id,
+            streamUrl = currentStreamUrl,
+            channelName = channel.effectiveName,
+            logoUrl = channel.logoUrl,
+            categoryId = channel.categoryId,
+            channelIdsOrder = _uiState.value.liveChannels.map { it.id },
+        )
+        livePiPController.updateActiveLiveChannel(
+            request = liveReq,
+            isBuffering = currentStreamUrl.isNotBlank(),
+            isPlaying = false,
+            errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
+        )
 
         updateLiveEpgInfo(channel = channel, displayIndex = index)
         triggerLiveBannerTimeout()
@@ -593,7 +778,46 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun dismissUpNextCard() {
-        _uiState.update { it.copy(showUpNextCard = false, upNextDismissed = true) }
+        upNextCountdownJob?.cancel()
+        nextEpisodeCoordinator.dismiss()
+        applyNextEpisodeState(nextEpisodeCoordinator.state)
+    }
+
+    fun openNextEpisodeManualPicker() {
+        upNextCountdownJob?.cancel()
+        val preload = nextEpisodeCoordinator.state.preloadState
+        val hint = _uiState.value.nextEpisodeHint ?: return
+        when (preload) {
+            is NextEpisodePreloadState.NeedsManualSelection -> {
+                _uiState.update {
+                    it.copy(
+                        showUpNextCard = false,
+                        isLoadingNextEpisode = false,
+                        nextEpisodePicker = NextEpisodeStreamPickerState(
+                            isOpen = true,
+                            hint = hint,
+                            options = preload.options,
+                            externalSubtitles = preload.externalSubtitles,
+                            errorMessage = preload.message,
+                        ),
+                    )
+                }
+            }
+            is NextEpisodePreloadState.Failed -> {
+                _uiState.update {
+                    it.copy(
+                        showUpNextCard = false,
+                        isLoadingNextEpisode = false,
+                        nextEpisodePicker = NextEpisodeStreamPickerState(
+                            isOpen = true,
+                            hint = hint,
+                            errorMessage = preload.message,
+                        ),
+                    )
+                }
+            }
+            else -> playNextEpisode()
+        }
     }
 
     fun closeNextEpisodePicker() {
@@ -610,6 +834,86 @@ class PlayerViewModel @Inject constructor(
         val state = _uiState.value
         val hint = state.nextEpisodeHint ?: return
         if (state.isLoadingNextEpisode) return
+
+        upNextCountdownJob?.cancel()
+        val preloaded = nextEpisodeCoordinator.state.preloadState
+        if (preloaded is NextEpisodePreloadState.Ready) {
+            nextEpisodeJob?.cancel()
+            nextEpisodeJob = viewModelScope.launch {
+                transitionToNextEpisode(
+                    hint = preloaded.hint,
+                    streamUrl = preloaded.streamUrl,
+                    fallbackCandidates = preloaded.fallbackCandidates,
+                    externalSubtitles = preloaded.externalSubtitles,
+                )
+            }
+            return
+        }
+        if (preloaded is NextEpisodePreloadState.NeedsManualSelection) {
+            openNextEpisodeManualPicker()
+            return
+        }
+        if (preloaded is NextEpisodePreloadState.Resolving && nextEpisodePreloadJob?.isActive == true) {
+            val (nextTitle, nextSub) = splitVodTitleAndSubtitle(hint.streamTitle)
+            _uiState.update {
+                it.copy(
+                    title = nextTitle,
+                    subtitleText = nextSub,
+                    backdropUrl = hint.backdropUrl ?: it.backdropUrl,
+                    clearLogoUrl = hint.clearLogoUrl ?: it.clearLogoUrl,
+                    hasRenderedFirstFrame = false,
+                    curtainStage = CurtainLoadStage.CONNECTING_DEBRID,
+                    showUpNextCard = false,
+                    isLoadingNextEpisode = true,
+                )
+            }
+            nextEpisodeJob?.cancel()
+            nextEpisodeJob = viewModelScope.launch {
+                nextEpisodePreloadJob?.join()
+                val resolvedAfterJoin = nextEpisodeCoordinator.state.preloadState
+                when (resolvedAfterJoin) {
+                    is NextEpisodePreloadState.Ready -> transitionToNextEpisode(
+                        hint = resolvedAfterJoin.hint,
+                        streamUrl = resolvedAfterJoin.streamUrl,
+                        fallbackCandidates = resolvedAfterJoin.fallbackCandidates,
+                        externalSubtitles = resolvedAfterJoin.externalSubtitles,
+                    )
+                    is NextEpisodePreloadState.NeedsManualSelection -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingNextEpisode = false,
+                                hasRenderedFirstFrame = true,
+                                nextEpisodePicker = NextEpisodeStreamPickerState(
+                                    isOpen = true,
+                                    hint = hint,
+                                    options = resolvedAfterJoin.options,
+                                    externalSubtitles = resolvedAfterJoin.externalSubtitles,
+                                    errorMessage = resolvedAfterJoin.message,
+                                ),
+                            )
+                        }
+                    }
+                    is NextEpisodePreloadState.Failed -> {
+                        _uiState.update {
+                            it.copy(
+                                isLoadingNextEpisode = false,
+                                hasRenderedFirstFrame = true,
+                                nextEpisodePicker = NextEpisodeStreamPickerState(
+                                    isOpen = true,
+                                    hint = hint,
+                                    errorMessage = resolvedAfterJoin.message,
+                                ),
+                            )
+                        }
+                    }
+                    else -> {
+                        _uiState.update { it.copy(isLoadingNextEpisode = false) }
+                        playNextEpisode()
+                    }
+                }
+            }
+            return
+        }
 
         nextEpisodeJob?.cancel()
         nextEpisodeJob = viewModelScope.launch {
@@ -629,148 +933,59 @@ class PlayerViewModel @Inject constructor(
                 return@launch
             }
 
+            val (nextTitle, nextSub) = splitVodTitleAndSubtitle(hint.streamTitle)
             _uiState.update {
                 it.copy(
+                    title = nextTitle,
+                    subtitleText = nextSub,
+                    backdropUrl = hint.backdropUrl ?: it.backdropUrl,
+                    clearLogoUrl = hint.clearLogoUrl ?: it.clearLogoUrl,
+                    hasRenderedFirstFrame = false,
+                    curtainStage = CurtainLoadStage.FETCHING_STREAM,
                     showUpNextCard = false,
                     isLoadingNextEpisode = true,
                 )
             }
 
-            val stremioId = "$cleanImdb:${hint.seasonNumber}:${hint.episodeNumber}"
-            var options: List<NextEpisodeStreamOption> = emptyList()
-            var mappedSubtitles: List<SubtitleTrackOption> = emptyList()
-            try {
-                val (aggregated, externalSubs) = supervisorScope {
-                    val streamsDeferred = async {
-                        addonRepository.fetchAggregatedStreams(
-                            type = "series",
-                            id = stremioId,
-                        )
-                    }
-                    val subtitlesDeferred = async {
-                        runCatching {
-                            addonRepository.fetchAggregatedSubtitles(
-                                type = "series",
-                                id = stremioId,
-                            )
-                        }.getOrDefault(emptyList())
-                    }
-                    streamsDeferred.await() to subtitlesDeferred.await()
-                }
-
-                options = aggregated.groups.flatMap { group ->
-                    group.streams.mapIndexedNotNull { idx, stream ->
-                        stream.toNextEpisodeOption(
-                            id = "${group.addonId}:$idx",
-                            addonName = group.addonName,
-                            season = hint.seasonNumber,
-                            episode = hint.episodeNumber,
-                        )
-                    }
-                }
-                mappedSubtitles = mapStremioSubtitles(externalSubs)
-
-                if (options.isEmpty()) {
-                    val addonError = aggregated.errors.firstOrNull()?.let { "${it.addonName}: ${it.message}" }
+            val outcome = resolveNextEpisodeStreams(hint) { stage ->
+                _uiState.update { it.copy(curtainStage = stage) }
+            }
+            when (outcome) {
+                is NextEpisodePreloadState.Ready -> transitionToNextEpisode(
+                    hint = outcome.hint,
+                    streamUrl = outcome.streamUrl,
+                    fallbackCandidates = outcome.fallbackCandidates,
+                    externalSubtitles = outcome.externalSubtitles,
+                )
+                is NextEpisodePreloadState.NeedsManualSelection -> {
                     _uiState.update {
                         it.copy(
                             isLoadingNextEpisode = false,
+                            hasRenderedFirstFrame = true,
                             nextEpisodePicker = NextEpisodeStreamPickerState(
                                 isOpen = true,
                                 hint = hint,
-                                errorMessage = addonError
-                                    ?: "No playable streams returned for ${formatEpisodeTag(hint)}.",
+                                options = outcome.options,
+                                externalSubtitles = outcome.externalSubtitles,
+                                errorMessage = outcome.message,
                             ),
                         )
                     }
-                    return@launch
                 }
-
-                val firstDirectIdx = options.indexOfFirst {
-                    it.isDirectHttps && !it.candidate.directUrl.isNullOrBlank()
-                }
-                if (firstDirectIdx == 0) {
-                    val directOption = options[0]
-                    val remaining = options.drop(1).map { it.candidate }
-                    transitionToNextEpisode(
-                        hint = hint,
-                        streamUrl = directOption.candidate.directUrl.orEmpty(),
-                        fallbackCandidates = remaining,
-                        externalSubtitles = mappedSubtitles,
-                    )
-                    return@launch
-                }
-
-                val rdToken = vaultRepository.currentSecrets().realDebridToken.trim()
-                if (rdToken.isEmpty()) {
-                    if (firstDirectIdx >= 0) {
-                        val directOption = options[firstDirectIdx]
-                        val remaining = options.drop(firstDirectIdx + 1).map { it.candidate }
-                        transitionToNextEpisode(
-                            hint = hint,
-                            streamUrl = directOption.candidate.directUrl.orEmpty(),
-                            fallbackCandidates = remaining,
-                            externalSubtitles = mappedSubtitles,
+                is NextEpisodePreloadState.Failed -> {
+                    _uiState.update {
+                        it.copy(
+                            isLoadingNextEpisode = false,
+                            hasRenderedFirstFrame = true,
+                            nextEpisodePicker = NextEpisodeStreamPickerState(
+                                isOpen = true,
+                                hint = hint,
+                                errorMessage = outcome.message,
+                            ),
                         )
-                    } else {
-                        _uiState.update {
-                            it.copy(
-                                isLoadingNextEpisode = false,
-                                nextEpisodePicker = NextEpisodeStreamPickerState(
-                                    isOpen = true,
-                                    hint = hint,
-                                    options = options,
-                                    externalSubtitles = mappedSubtitles,
-                                    errorMessage = "Select a stream for ${formatEpisodeTag(hint)} (Real-Debrid token needed for magnet links).",
-                                ),
-                            )
-                        }
                     }
-                    return@launch
                 }
-
-                val candidates = options.map { it.candidate }
-                val resolved = realDebridResolver.resolveFirstPlayable(
-                    token = rdToken,
-                    candidates = candidates,
-                    instantOnly = true,
-                )
-                val usedIdx = candidates.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
-                val remaining = candidates.drop(usedIdx + 1)
-                transitionToNextEpisode(
-                    hint = hint,
-                    streamUrl = resolved.playbackUrl,
-                    fallbackCandidates = remaining,
-                    externalSubtitles = mappedSubtitles,
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (auth: RealDebridError.Unauthorized) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingNextEpisode = false,
-                        nextEpisodePicker = NextEpisodeStreamPickerState(
-                            isOpen = true,
-                            hint = hint,
-                            options = options,
-                            externalSubtitles = mappedSubtitles,
-                            errorMessage = SafeNetworkError.sanitizeMessage(auth.detail),
-                        ),
-                    )
-                }
-            } catch (t: Throwable) {
-                _uiState.update {
-                    it.copy(
-                        isLoadingNextEpisode = false,
-                        nextEpisodePicker = NextEpisodeStreamPickerState(
-                            isOpen = true,
-                            hint = hint,
-                            options = options,
-                            externalSubtitles = mappedSubtitles,
-                            errorMessage = SafeNetworkError.summarize(t),
-                        ),
-                    )
-                }
+                else -> _uiState.update { it.copy(isLoadingNextEpisode = false) }
             }
         }
     }
@@ -888,6 +1103,11 @@ class PlayerViewModel @Inject constructor(
             streamUrl = streamUrl,
             posterUrl = hint.posterUrl ?: previousVod?.posterUrl,
             backdropUrl = hint.backdropUrl ?: previousVod?.backdropUrl,
+            clearLogoUrl = hint.clearLogoUrl ?: previousVod?.clearLogoUrl,
+            tmdbId = hint.tmdbId.takeIf { it > 0L },
+            imdbId = hint.imdbId ?: previousVod?.imdbId,
+            seasonNumber = hint.seasonNumber,
+            episodeNumber = hint.episodeNumber,
             resumePositionMs = 0L,
             mediaType = "tv",
             fallbackCandidates = fallbackCandidates,
@@ -897,6 +1117,9 @@ class PlayerViewModel @Inject constructor(
         pollJob?.cancel()
         reconnectJob?.cancel()
         failoverJob?.cancel()
+        nextEpisodePreloadJob?.cancel()
+        upNextCountdownJob?.cancel()
+        skipSegmentsJob?.cancel()
         activeRequest = nextRequest
         wasReleasedByLifecycle = false
         isTextTrackDisabledByUser = false
@@ -1026,6 +1249,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun onStopLifecycle() {
+        if (handedOffToEpgPip) return
         val exo = _player.value
         if (exo != null) {
             val pos = exo.currentPosition.coerceAtLeast(0L)
@@ -1037,13 +1261,14 @@ class PlayerViewModel @Inject constructor(
             wasReleasedByLifecycle = true
             pollJob?.cancel()
             reconnectJob?.cancel()
-            playerController.release()
+            upNextCountdownJob?.cancel()
+            livePiPController.stopAndRelease()
             _player.value = null
         }
     }
 
     fun onStartLifecycle() {
-        if (!wasReleasedByLifecycle) return
+        if (!wasReleasedByLifecycle || handedOffToEpgPip) return
         wasReleasedByLifecycle = false
         val state = _uiState.value
         if (currentStreamUrl.isBlank() || state.pendingResumePositionMs != null || state.errorMessage != null) {
@@ -1059,6 +1284,15 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun exitPlayback() {
+        if (handedOffToEpgPip) {
+            cancelAsyncPlaybackWork()
+            activeRequest = null
+            activeVodRequest = null
+            wasReleasedByLifecycle = false
+            handedOffToEpgPip = false
+            _player.value = null
+            return
+        }
         val exo = _player.value
         if (exo != null && !_uiState.value.isLive) {
             saveVodProgress(
@@ -1071,7 +1305,7 @@ class PlayerViewModel @Inject constructor(
         activeRequest = null
         activeVodRequest = null
         wasReleasedByLifecycle = false
-        playerController.release()
+        livePiPController.stopAndRelease()
         _player.value = null
     }
 
@@ -1224,20 +1458,379 @@ class PlayerViewModel @Inject constructor(
         val dur = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: 0L
         val buffered = exo.bufferedPosition.coerceAtLeast(0L)
         resumePositionForLifecycleMs = pos
+        val effectiveDur = if (dur > 0L) dur else _uiState.value.durationMs
         _uiState.update { state ->
-            val effectiveDur = if (dur > 0L) dur else state.durationMs
-            val showUpNext = shouldShowUpNextCard(
-                state = state,
-                positionMs = pos,
-                durationMs = effectiveDur,
-            )
             state.copy(
                 currentPositionMs = pos,
                 durationMs = effectiveDur,
                 bufferedPositionMs = buffered,
-                showUpNextCard = showUpNext,
             )
         }
+        if (!_uiState.value.isLive && _uiState.value.pendingResumePositionMs == null) {
+            evaluateVodMarkersAt(positionMs = pos, durationMs = effectiveDur)
+        }
+    }
+
+    private fun evaluateVodMarkersAt(
+        positionMs: Long,
+        durationMs: Long,
+    ) {
+        val state = _uiState.value
+        if (state.isLive || state.pendingResumePositionMs != null) return
+
+        // 1. Skip Intro / Recap evaluation
+        val matchingIntro = if (skipIntroMode != SkipIntroMode.OFF) {
+            state.skipSegments.firstOrNull { seg ->
+                seg.isValid &&
+                    seg.type.isIntroOrRecap() &&
+                    positionMs in seg.startMs until seg.endMs
+            }
+        } else {
+            null
+        }
+
+        when {
+            matchingIntro == null -> {
+                if (state.activeSkipSegment != null) {
+                    _uiState.update { it.copy(activeSkipSegment = null) }
+                }
+            }
+            skipIntroMode == SkipIntroMode.AUTO_SKIP -> {
+                if (autoSkippedSegmentKeys.add(matchingIntro.stableKey)) {
+                    dismissedSkipSegmentKeys.add(matchingIntro.stableKey)
+                    val exo = _player.value
+                    val target = if (durationMs > 0L) {
+                        matchingIntro.endMs.coerceIn(0L, durationMs)
+                    } else {
+                        matchingIntro.endMs.coerceAtLeast(0L)
+                    }
+                    exo?.seekTo(target)
+                    _uiState.update {
+                        it.copy(
+                            currentPositionMs = target,
+                            activeSkipSegment = null,
+                        )
+                    }
+                    showSkipToast(if (matchingIntro.type == SkipSegmentType.RECAP) "Skipped Recap" else "Skipped Intro")
+                    return
+                }
+            }
+            skipIntroMode == SkipIntroMode.BUTTON -> {
+                val nextActive = matchingIntro.takeUnless { it.stableKey in dismissedSkipSegmentKeys }
+                if (state.activeSkipSegment?.stableKey != nextActive?.stableKey) {
+                    _uiState.update { it.copy(activeSkipSegment = nextActive) }
+                }
+            }
+        }
+
+        // 2. Auto-Play Next Episode pre-resolution & card evaluation
+        if (nextEpisodeCoordinator.shouldStartPreload(positionMs, durationMs, autoPlayNextMode)) {
+            startNextEpisodePreload()
+        }
+        val nextState = nextEpisodeCoordinator.evaluatePosition(
+            positionMs = positionMs,
+            durationMs = durationMs,
+            mode = autoPlayNextMode,
+            isPlaybackEnded = false,
+        )
+        applyNextEpisodeState(nextState)
+        syncCountdownJob()
+    }
+
+    private fun startNextEpisodePreload() {
+        val hint = _uiState.value.nextEpisodeHint ?: return
+        nextEpisodePreloadJob?.cancel()
+        nextEpisodeCoordinator.markPreloadResolving()
+        applyNextEpisodeState(nextEpisodeCoordinator.state)
+        nextEpisodePreloadJob = viewModelScope.launch {
+            val outcome = resolveNextEpisodeStreams(hint)
+            when (outcome) {
+                is NextEpisodePreloadState.Ready -> {
+                    nextEpisodeCoordinator.markPreloadReady(
+                        streamUrl = outcome.streamUrl,
+                        fallbackCandidates = outcome.fallbackCandidates,
+                        externalSubtitles = outcome.externalSubtitles,
+                    )
+                }
+                is NextEpisodePreloadState.NeedsManualSelection -> {
+                    nextEpisodeCoordinator.markPreloadNeedsManual(
+                        options = outcome.options,
+                        externalSubtitles = outcome.externalSubtitles,
+                        message = outcome.message,
+                    )
+                }
+                is NextEpisodePreloadState.Failed -> {
+                    nextEpisodeCoordinator.markPreloadFailed(outcome.message)
+                }
+                else -> Unit
+            }
+            applyNextEpisodeState(nextEpisodeCoordinator.state)
+            syncCountdownJob()
+        }
+    }
+
+    private suspend fun resolveNextEpisodeStreams(
+        hint: NextEpisodeHint,
+        onStage: ((CurtainLoadStage) -> Unit)? = null,
+    ): NextEpisodePreloadState {
+        val cleanImdb = hint.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return NextEpisodePreloadState.Failed(
+                hint = hint,
+                message = "IMDb ID missing for ${formatEpisodeTag(hint)}.",
+            )
+        val stremioId = "$cleanImdb:${hint.seasonNumber}:${hint.episodeNumber}"
+        var options: List<NextEpisodeStreamOption> = emptyList()
+        var mappedSubtitles: List<SubtitleTrackOption> = emptyList()
+        return try {
+            onStage?.invoke(CurtainLoadStage.FETCHING_STREAM)
+            val (aggregated, externalSubs) = supervisorScope {
+                val streamsDeferred = async {
+                    addonRepository.fetchAggregatedStreams(
+                        type = "series",
+                        id = stremioId,
+                    )
+                }
+                val subtitlesDeferred = async {
+                    runCatching {
+                        addonRepository.fetchAggregatedSubtitles(
+                            type = "series",
+                            id = stremioId,
+                        )
+                    }.getOrDefault(emptyList())
+                }
+                streamsDeferred.await() to subtitlesDeferred.await()
+            }
+
+            options = aggregated.groups.flatMap { group ->
+                group.streams.mapIndexedNotNull { idx, stream ->
+                    stream.toNextEpisodeOption(
+                        id = "${group.addonId}:$idx",
+                        addonName = group.addonName,
+                        season = hint.seasonNumber,
+                        episode = hint.episodeNumber,
+                    )
+                }
+            }
+            mappedSubtitles = mapStremioSubtitles(externalSubs)
+
+            if (options.isEmpty()) {
+                val addonError = aggregated.errors.firstOrNull()?.let { "${it.addonName}: ${it.message}" }
+                return NextEpisodePreloadState.Failed(
+                    hint = hint,
+                    message = addonError ?: "No playable streams returned for ${formatEpisodeTag(hint)}.",
+                )
+            }
+
+            val firstDirectIdx = options.indexOfFirst {
+                it.isDirectHttps && !it.candidate.directUrl.isNullOrBlank()
+            }
+            if (firstDirectIdx == 0) {
+                val directOption = options[0]
+                return NextEpisodePreloadState.Ready(
+                    hint = hint,
+                    streamUrl = directOption.candidate.directUrl.orEmpty(),
+                    fallbackCandidates = options.drop(1).map { it.candidate },
+                    externalSubtitles = mappedSubtitles,
+                )
+            }
+
+            val rdToken = vaultRepository.currentSecrets().realDebridToken.trim()
+            if (rdToken.isEmpty()) {
+                if (firstDirectIdx >= 0) {
+                    val directOption = options[firstDirectIdx]
+                    return NextEpisodePreloadState.Ready(
+                        hint = hint,
+                        streamUrl = directOption.candidate.directUrl.orEmpty(),
+                        fallbackCandidates = options.drop(firstDirectIdx + 1).map { it.candidate },
+                        externalSubtitles = mappedSubtitles,
+                    )
+                }
+                return NextEpisodePreloadState.NeedsManualSelection(
+                    hint = hint,
+                    options = options,
+                    externalSubtitles = mappedSubtitles,
+                    message = "Select a stream for ${formatEpisodeTag(hint)} (Real-Debrid token needed).",
+                )
+            }
+
+            onStage?.invoke(CurtainLoadStage.CONNECTING_DEBRID)
+            val candidates = options.map { it.candidate }
+            val resolved = realDebridResolver.resolveFirstPlayable(
+                token = rdToken,
+                candidates = candidates,
+                instantOnly = true,
+            )
+            val usedIdx = candidates.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
+            NextEpisodePreloadState.Ready(
+                hint = hint,
+                streamUrl = resolved.playbackUrl,
+                fallbackCandidates = candidates.drop(usedIdx + 1),
+                externalSubtitles = mappedSubtitles,
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (auth: RealDebridError.Unauthorized) {
+            NextEpisodePreloadState.NeedsManualSelection(
+                hint = hint,
+                options = options,
+                externalSubtitles = mappedSubtitles,
+                message = SafeNetworkError.sanitizeMessage(auth.detail),
+            )
+        } catch (t: Throwable) {
+            if (options.isNotEmpty()) {
+                NextEpisodePreloadState.NeedsManualSelection(
+                    hint = hint,
+                    options = options,
+                    externalSubtitles = mappedSubtitles,
+                    message = SafeNetworkError.summarize(t),
+                )
+            } else {
+                NextEpisodePreloadState.Failed(
+                    hint = hint,
+                    message = SafeNetworkError.summarize(t),
+                )
+            }
+        }
+    }
+
+    private fun applyNextEpisodeState(nextState: NextEpisodeUiState) {
+        _uiState.update { state ->
+            state.copy(
+                showUpNextCard = !state.isLive &&
+                    nextState.visible &&
+                    !state.nextEpisodePicker.isOpen &&
+                    !state.isLoadingNextEpisode,
+                upNextDismissed = nextState.dismissed,
+                nextEpisodeCountdownSeconds = nextState.countdownSecondsRemaining,
+                nextEpisodeCountdownProgress = nextState.countdownProgress,
+                nextEpisodePreloadState = nextState.preloadState,
+            )
+        }
+    }
+
+    private fun syncCountdownJob() {
+        val state = _uiState.value
+        val shouldTick = !state.isLive &&
+            state.showUpNextCard &&
+            !state.isPaused &&
+            !state.nextEpisodePicker.isOpen &&
+            !state.isLoadingNextEpisode &&
+            autoPlayNextMode == AutoPlayNextMode.AUTO_COUNTDOWN &&
+            state.nextEpisodeCountdownSeconds != null &&
+            state.nextEpisodeCountdownSeconds > 0
+        if (!shouldTick) {
+            upNextCountdownJob?.cancel()
+            return
+        }
+        if (upNextCountdownJob?.isActive == true) return
+        upNextCountdownJob = viewModelScope.launch {
+            while (isActive) {
+                delay(1_000L)
+                val fired = nextEpisodeCoordinator.tickCountdownOneSecond(autoPlayNextMode)
+                applyNextEpisodeState(nextEpisodeCoordinator.state)
+                if (fired) {
+                    playNextEpisode()
+                    break
+                }
+                if (nextEpisodeCoordinator.state.countdownSecondsRemaining == null) {
+                    break
+                }
+            }
+        }
+    }
+
+    private fun launchSkipSegmentsFetch(
+        imdbId: String?,
+        tmdbId: Long?,
+        season: Int?,
+        episode: Int?,
+    ) {
+        skipSegmentsJob?.cancel()
+        if (imdbId.isNullOrBlank() && tmdbId == null) return
+        skipSegmentsJob = viewModelScope.launch {
+            val segments = runCatching {
+                skipSegmentsClient.fetchSegments(
+                    imdbId = imdbId,
+                    tmdbId = tmdbId,
+                    season = season,
+                    episode = episode,
+                )
+            }.getOrDefault(emptyList())
+            if (segments.isNotEmpty()) {
+                nextEpisodeCoordinator.updateSkipSegments(segments)
+                _uiState.update { it.copy(skipSegments = segments) }
+            }
+        }
+    }
+
+    private fun launchClearLogoFetch(
+        mediaType: String,
+        tmdbId: Long,
+    ) {
+        clearLogoJob?.cancel()
+        clearLogoJob = viewModelScope.launch {
+            val apiKey = runCatching { vaultRepository.currentSecrets().tmdbApiKey.trim() }.getOrDefault("")
+            if (apiKey.isEmpty()) return@launch
+            val logoUrl = runCatching {
+                tmdbApiClient.getClearLogoUrl(
+                    apiKeyOrToken = apiKey,
+                    mediaType = mediaType,
+                    tmdbId = tmdbId,
+                )
+            }.getOrNull()
+            if (!logoUrl.isNullOrBlank()) {
+                _uiState.update { state ->
+                    if (state.clearLogoUrl.isNullOrBlank()) {
+                        state.copy(clearLogoUrl = logoUrl)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showSkipToast(message: String) {
+        skipToastJob?.cancel()
+        _uiState.update { it.copy(skipToastMessage = message) }
+        skipToastJob = viewModelScope.launch {
+            delay(SKIP_TOAST_DURATION_MS)
+            _uiState.update { it.copy(skipToastMessage = null) }
+        }
+    }
+
+    private data class ParsedVodIdentifiers(
+        val imdbId: String?,
+        val tmdbId: Long?,
+        val season: Int?,
+        val episode: Int?,
+    )
+
+    private fun parseVodIdentifiers(request: PlaybackRequest.VodStream): ParsedVodIdentifiers {
+        var tmdbId = request.tmdbId?.takeIf { it > 0L }
+        var season = request.seasonNumber
+        var episode = request.episodeNumber
+        val parts = request.mediaKey.split(':')
+        if (tmdbId == null && parts.size >= 2) {
+            tmdbId = parts[1].toLongOrNull()?.takeIf { it > 0L }
+        }
+        if (season == null || episode == null) {
+            parts.forEach { part ->
+                if (part.startsWith("s", ignoreCase = true) && part.length > 1) {
+                    season = season ?: part.substring(1).toIntOrNull()
+                } else if (part.startsWith("e", ignoreCase = true) && part.length > 1) {
+                    episode = episode ?: part.substring(1).toIntOrNull()
+                }
+            }
+        }
+        val imdbId = request.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: request.nextEpisodeHint?.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+        return ParsedVodIdentifiers(
+            imdbId = imdbId,
+            tmdbId = tmdbId,
+            season = season,
+            episode = episode,
+        )
     }
 
     private fun saveVodProgress(
@@ -1379,18 +1972,11 @@ class PlayerViewModel @Inject constructor(
         failoverJob?.cancel()
         epgLoadJob?.cancel()
         nextEpisodeJob?.cancel()
-    }
-
-    private fun shouldShowUpNextCard(
-        state: PlayerUiState,
-        positionMs: Long,
-        durationMs: Long,
-    ): Boolean {
-        if (state.isLive || state.nextEpisodeHint == null) return false
-        if (state.upNextDismissed || state.isLoadingNextEpisode || state.nextEpisodePicker.isOpen) return false
-        if (durationMs <= UP_NEXT_LEAD_MS) return false
-        val remainingMs = (durationMs - positionMs).coerceAtLeast(0L)
-        return remainingMs in 0L..UP_NEXT_LEAD_MS
+        nextEpisodePreloadJob?.cancel()
+        upNextCountdownJob?.cancel()
+        skipSegmentsJob?.cancel()
+        skipToastJob?.cancel()
+        clearLogoJob?.cancel()
     }
 
     private fun splitVodTitleAndSubtitle(rawTitle: String): Pair<String, String?> {
@@ -1469,7 +2055,7 @@ class PlayerViewModel @Inject constructor(
     companion object {
         private const val POSITION_POLL_INTERVAL_MS = 1_000L
         private const val LIVE_BANNER_TIMEOUT_MS = 4_000L
-        private const val UP_NEXT_LEAD_MS = 30_000L
+        private const val SKIP_TOAST_DURATION_MS = 2_000L
         private const val EPG_WINDOW_BEFORE_MS = 3_600_000L
         private const val EPG_WINDOW_AFTER_MS = 6 * 3_600_000L
         private val EPISODE_TAG_COMPACT_REGEX = Regex("\\bS(\\d+)E(\\d+)\\b", RegexOption.IGNORE_CASE)

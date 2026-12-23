@@ -4,8 +4,11 @@ import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +48,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -89,7 +93,23 @@ import com.nextv.ui.theme.CinematicPosterCard
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVLiveRed
 
-@OptIn(ExperimentalTvMaterial3Api::class)
+@OptIn(ExperimentalFoundationApi::class)
+private val HomeZeroPivotBringIntoViewSpec = object : BringIntoViewSpec {
+    override fun calculateScrollDistance(
+        offset: Float,
+        size: Float,
+        containerSize: Float,
+    ): Float {
+        val trailingEdge = offset + size
+        return when {
+            offset >= 0f && trailingEdge <= containerSize -> 0f
+            offset < 0f -> offset
+            else -> trailingEdge - containerSize
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun HomeScreen(
     contentFocusRequester: FocusRequester,
@@ -145,17 +165,18 @@ fun HomeScreen(
                 .padding(top = 56.dp)
                 .focusProperties { canFocus = !isFilterDrawerOpen },
         ) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = 84.dp,
-                    end = 24.dp,
-                    top = 20.dp,
-                    bottom = 28.dp,
-                ),
-                verticalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
+            CompositionLocalProvider(LocalBringIntoViewSpec provides HomeZeroPivotBringIntoViewSpec) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 84.dp,
+                        end = 24.dp,
+                        top = 14.dp,
+                        bottom = 28.dp,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(24.dp),
+                ) {
                 item(key = "cinematic_hero_stage") {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HomeHeroSpotlightBlock(
@@ -173,7 +194,7 @@ fun HomeScreen(
                             onNavigateToRoute = onNavigateToRoute,
                         )
 
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
 
                         HomePrimaryShelfSection(
                             uiState = uiState,
@@ -286,6 +307,7 @@ fun HomeScreen(
                         )
                     }
                 }
+                }
             }
         }
 
@@ -385,8 +407,8 @@ private fun HomeHeroSpotlightBlock(
     Column(
         modifier = Modifier
             .widthIn(max = 580.dp)
-            .padding(top = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+            .height(196.dp),
+        verticalArrangement = Arrangement.SpaceBetween,
     ) {
         when {
             spotlight != null -> {
@@ -399,48 +421,52 @@ private fun HomeHeroSpotlightBlock(
                     }
                 }
 
-                Text(
-                    text = spotlight.title.uppercase(),
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = spotlight.title.uppercase(),
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (metadataParts.isNotEmpty()) {
-                        Text(
-                            text = metadataParts.joinToString(" • "),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = Color.White.copy(alpha = 0.86f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                    Row(
+                        modifier = Modifier.height(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (metadataParts.isNotEmpty()) {
+                            Text(
+                                text = metadataParts.joinToString(" • "),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Color.White.copy(alpha = 0.86f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        CinematicMicroBadge(text = spotlight.mediaTypeLabel)
+                        CinematicMicroBadge(text = "TMDB")
+                        if (uiState.hasRealDebridToken) {
+                            CinematicMicroBadge(text = "DEBRID RD")
+                        }
                     }
-                    CinematicMicroBadge(text = spotlight.mediaTypeLabel)
-                    CinematicMicroBadge(text = "TMDB")
-                    if (uiState.hasRealDebridToken) {
-                        CinematicMicroBadge(text = "DEBRID RD")
-                    }
+
+                    Text(
+                        text = spotlight.overview.ifBlank {
+                            "Featured from your TMDB catalog. Select Play or More Info to inspect cached Real-Debrid and add-on streams."
+                        },
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 13.5.sp,
+                            lineHeight = 18.5.sp,
+                        ),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-
-                Text(
-                    text = spotlight.overview.ifBlank {
-                        "Featured from your TMDB catalog. Select Play or More Info to inspect cached Real-Debrid and add-on streams."
-                    },
-                    style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                    ),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-
-                Spacer(modifier = Modifier.height(4.dp))
 
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -494,19 +520,25 @@ private fun HomeHeroSpotlightBlock(
             }
 
             uiState.hasTmdbKey && !uiState.isTmdbLoading && uiState.tmdbError == null && !uiState.filterState.isDefault -> {
-                Text(
-                    text = "NO MATCHING TITLES",
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Color.White,
-                    maxLines = 1,
-                )
-                Text(
-                    text = "Active filter (${uiState.filterState.summaryLabel(includeMediaFilter = true)}) returned no TMDB results.",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 2,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "NO MATCHING TITLES",
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Active filter (${uiState.filterState.summaryLabel(includeMediaFilter = true)}) returned no TMDB results.",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -533,40 +565,45 @@ private fun HomeHeroSpotlightBlock(
 
             uiState.liveHero != null -> {
                 val liveHero = uiState.liveHero
-                Text(
-                    text = liveHero.programTitle.uppercase(),
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CinematicMicroBadge(
-                        text = "LIVE NOW",
-                        fillColor = NexTVLiveRed.copy(alpha = 0.28f),
-                        borderColor = NexTVLiveRed.copy(alpha = 0.78f),
-                        textColor = Color.White,
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = listOfNotNull(liveHero.channel.effectiveName, liveHero.timeRangeLabel).joinToString(" • "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White.copy(alpha = 0.86f),
-                        maxLines = 1,
+                        text = liveHero.programTitle.uppercase(),
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier.height(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CinematicMicroBadge(
+                            text = "LIVE NOW",
+                            fillColor = NexTVLiveRed.copy(alpha = 0.28f),
+                            borderColor = NexTVLiveRed.copy(alpha = 0.78f),
+                            textColor = Color.White,
+                        )
+                        Text(
+                            text = listOfNotNull(liveHero.channel.effectiveName, liveHero.timeRangeLabel).joinToString(" • "),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = Color.White.copy(alpha = 0.86f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    Text(
+                        text = liveHero.programDescription
+                            ?: "Live IPTV channel ready for immediate playback. Connect TMDB in Settings for on-demand cinema backdrops.",
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                Text(
-                    text = liveHero.programDescription
-                        ?: "Live IPTV channel ready for immediate playback. Connect TMDB in Settings for on-demand cinema backdrops.",
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -611,29 +648,34 @@ private fun HomeHeroSpotlightBlock(
                     uiState.hasTmdbKey && uiState.isTmdbLoading -> "Fetching trending movies and series artwork from TMDB..."
                     else -> "Bring your own IPTV playlists, XMLTV guide, TMDB metadata key, Real-Debrid token, and Stremio add-ons in Settings."
                 }
-                Text(
-                    text = heading,
-                    style = MaterialTheme.typography.displayMedium,
-                    color = Color.White,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    CinematicMicroBadge(text = "BYO SOURCES")
-                    CinematicMicroBadge(text = "IPTV + EPG")
-                    CinematicMicroBadge(text = "TMDB + DEBRID")
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = heading,
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 34.sp,
+                            lineHeight = 38.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Row(
+                        modifier = Modifier.height(22.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        CinematicMicroBadge(text = "BYO SOURCES")
+                        CinematicMicroBadge(text = "IPTV + EPG")
+                        CinematicMicroBadge(text = "TMDB + DEBRID")
+                    }
+                    Text(
+                        text = description,
+                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 13.5.sp, lineHeight = 18.5.sp),
+                        color = Color.White.copy(alpha = 0.78f),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
-                Text(
-                    text = description,
-                    style = MaterialTheme.typography.bodyLarge.copy(fontSize = 14.sp, lineHeight = 20.sp),
-                    color = Color.White.copy(alpha = 0.78f),
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,

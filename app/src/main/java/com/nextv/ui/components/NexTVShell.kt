@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -27,12 +28,16 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nextv.core.model.SystemStatus
 import com.nextv.data.db.entity.normalizeVodMediaType
+import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.PlayerScreen
 import com.nextv.ui.navigation.NexTVNavHost
@@ -44,6 +49,9 @@ import com.nextv.ui.theme.CinematicGlass
 fun NexTVShell(
     status: SystemStatus,
     modifier: Modifier = Modifier,
+    livePiPState: LivePiPState = LivePiPState(),
+    onStopLivePiP: () -> Unit = {},
+    onVodPlaybackStarting: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -84,14 +92,43 @@ fun NexTVShell(
     var activePlaybackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
     var isRestoringFromPlayback by remember { mutableStateOf(false) }
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, activePlaybackRequest, livePiPState.isEpgPipActive) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP &&
+                activePlaybackRequest == null &&
+                livePiPState.isEpgPipActive
+            ) {
+                onStopLivePiP()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(activeRoute, isDetailRoute, livePiPState.isEpgPipActive, activePlaybackRequest) {
+        if (activePlaybackRequest == null &&
+            livePiPState.isEpgPipActive &&
+            (isDetailRoute || (activeRoute != NexTVRoute.Epg && activeRoute != NexTVRoute.LiveTv))
+        ) {
+            onStopLivePiP()
+        }
+    }
+
     val navigateToRoute: (NexTVRoute) -> Unit = remember(navController) {
         { targetRoute ->
-            navController.navigate(targetRoute) {
-                popUpTo(navController.graph.findStartDestination().id) {
-                    saveState = true
+            while (navController.currentDestination?.hasRoute(NexTVRoute.VodDetail::class) == true) {
+                if (!navController.popBackStack()) break
+            }
+            val alreadyOnTarget = navController.currentDestination?.hasRoute(targetRoute::class) == true
+            if (!alreadyOnTarget) {
+                navController.navigate(targetRoute) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
                 }
-                launchSingleTop = true
-                restoreState = true
             }
         }
     }
@@ -125,9 +162,11 @@ fun NexTVShell(
     }
     val navigateBackFromDetail: () -> Unit = remember(navController) {
         {
-            if (navController.popBackStack()) {
-                focusContentTrigger++
+            val popped = navController.popBackStack()
+            if (!popped) {
+                navigateToRoute(lastTopLevelRoute)
             }
+            focusContentTrigger++
         }
     }
 
@@ -192,6 +231,9 @@ fun NexTVShell(
                 onOpenStremioVodDetail = navigateToStremioVodDetail,
                 onNavigateBack = navigateBackFromDetail,
                 onLaunchPlayback = { request ->
+                    if (request is PlaybackRequest.VodStream) {
+                        onVodPlaybackStarting()
+                    }
                     if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
                         val target = parseTmdbTargetFromMediaKey(request.mediaKey)
                         if (target != null) {
@@ -241,8 +283,18 @@ fun NexTVShell(
                 railFocusRequesters = railFocusRequesters,
                 focusEnabled = !isRestoringFromPlayback,
                 onSelectRoute = { route ->
-                    if (route != activeRoute || isDetailRoute) {
+                    if (route != activeRoute) {
                         navigateToRoute(route)
+                    }
+                },
+                onActivateRoute = { route ->
+                    if (isDetailRoute && route == activeRoute) {
+                        navigateBackFromDetail()
+                    } else {
+                        if (route != activeRoute || isDetailRoute) {
+                            navigateToRoute(route)
+                        }
+                        focusContentTrigger++
                     }
                 },
                 onMoveFocusToContent = {
@@ -255,6 +307,9 @@ fun NexTVShell(
                     .align(Alignment.CenterStart)
                     .padding(start = 16.dp, top = 16.dp, bottom = 16.dp),
             )
+            BackHandler(enabled = !isContentFocused && activePlaybackRequest == null && isDetailRoute) {
+                navigateBackFromDetail()
+            }
         }
 
         activePlaybackRequest?.let { request ->
@@ -263,6 +318,12 @@ fun NexTVShell(
                 onExit = {
                     isRestoringFromPlayback = true
                     activePlaybackRequest = null
+                    focusContentTrigger++
+                },
+                onOpenTvGuide = {
+                    isRestoringFromPlayback = true
+                    activePlaybackRequest = null
+                    navigateToRoute(NexTVRoute.Epg)
                     focusContentTrigger++
                 },
             )

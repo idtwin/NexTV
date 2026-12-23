@@ -27,12 +27,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.FilterList
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,14 +58,19 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.compose.ContentFrame
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -72,6 +81,7 @@ import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.feature.livetv.LiveTvFilterSortDrawer
+import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.TvInlineSearchBar
@@ -94,6 +104,7 @@ private val PinnedChannelColumnWidth = 176.dp
 private val EpgRowHeight = 62.dp
 private val TimeRulerHeight = 32.dp
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun EpgScreen(
@@ -104,6 +115,8 @@ fun EpgScreen(
     viewModel: EpgViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val livePiPState by viewModel.livePiPState.collectAsStateWithLifecycle()
+    val livePiPPlayer by viewModel.livePiPPlayer.collectAsStateWithLifecycle()
 
     if (uiState.totalUnfilteredChannelCount == 0) {
         EpgEmptyState(
@@ -125,6 +138,9 @@ fun EpgScreen(
     val searchFocusRequester = remember { FocusRequester() }
     val filterButtonRequester = remember { FocusRequester() }
     val clearFiltersRequester = remember { FocusRequester() }
+    val pipFullscreenRequester = remember { FocusRequester() }
+    val pipStopRequester = remember { FocusRequester() }
+    val isPipVisible = livePiPState.isEpgPipActive
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
@@ -173,6 +189,16 @@ fun EpgScreen(
         val firstRow = uiState.rows.firstOrNull() ?: return@remember null
         val bestIdx = EpgGridBuilder.findBestCellIndexForAnchor(firstRow.cells, timeline.nowMs)
         firstRow.cells.getOrNull(bestIdx)?.cellKey
+    }
+    val visibleEntryCellKey by remember(lazyListState, uiState.rows, initialEntryKey, timeline.nowMs) {
+        derivedStateOf {
+            val firstVisibleRowId = lazyListState.layoutInfo.visibleItemsInfo.firstOrNull()?.key as? Long
+            val row = uiState.rows.firstOrNull { it.channel.id == firstVisibleRowId }
+                ?: uiState.rows.firstOrNull()
+                ?: return@derivedStateOf initialEntryKey
+            val bestIdx = EpgGridBuilder.findBestCellIndexForAnchor(row.cells, timeline.nowMs)
+            row.cells.getOrNull(bestIdx)?.cellKey ?: initialEntryKey
+        }
     }
 
     Box(
@@ -245,7 +271,7 @@ fun EpgScreen(
                         downFocusRequester = if (uiState.rows.isEmpty()) {
                             clearFiltersRequester
                         } else {
-                            initialEntryKey?.let { cellFocusRequesters[it] } ?: contentFocusRequester
+                            initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
                         },
                     )
 
@@ -259,10 +285,15 @@ fun EpgScreen(
                             .focusRequester(filterButtonRequester)
                             .focusProperties {
                                 left = searchFocusRequester
-                                down = if (uiState.rows.isEmpty()) {
-                                    clearFiltersRequester
+                                if (isPipVisible) {
+                                    right = pipFullscreenRequester
+                                    down = pipFullscreenRequester
                                 } else {
-                                    initialEntryKey?.let { cellFocusRequesters[it] } ?: contentFocusRequester
+                                    down = if (uiState.rows.isEmpty()) {
+                                        clearFiltersRequester
+                                    } else {
+                                        initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
+                                    }
                                 }
                             },
                     )
@@ -310,12 +341,46 @@ fun EpgScreen(
                     }
                 }
             } else {
-                EpgDetailHeader(
-                    channel = uiState.focusedChannel,
-                    cell = uiState.focusedCell,
-                    nowMs = timeline.nowMs,
-                    futureNotice = uiState.futureNotice,
-                )
+                val topRowEntryRequester = initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
+                if (isPipVisible) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        EpgDetailHeader(
+                            channel = uiState.focusedChannel,
+                            cell = uiState.focusedCell,
+                            nowMs = timeline.nowMs,
+                            futureNotice = uiState.futureNotice,
+                            headerHeight = 104.dp,
+                            modifier = Modifier.weight(1f),
+                        )
+                        EpgLivePiPCard(
+                            pipState = livePiPState,
+                            player = livePiPPlayer,
+                            fullscreenRequester = pipFullscreenRequester,
+                            stopRequester = pipStopRequester,
+                            upRequester = filterButtonRequester,
+                            downRequester = topRowEntryRequester,
+                            onFullscreen = {
+                                livePiPState.activeRequest?.let { req ->
+                                    onLaunchPlayback(req)
+                                }
+                            },
+                            onStop = viewModel::stopPip,
+                        )
+                    }
+                } else {
+                    EpgDetailHeader(
+                        channel = uiState.focusedChannel,
+                        cell = uiState.focusedCell,
+                        nowMs = timeline.nowMs,
+                        futureNotice = uiState.futureNotice,
+                    )
+                }
 
                 Row(
                     modifier = Modifier
@@ -432,6 +497,7 @@ fun EpgScreen(
                             EpgPinnedChannelCell(
                                 channel = row.channel,
                                 isFocused = isChannelFocused,
+                                isPlayingInPip = isPipVisible && livePiPState.channelId == row.channel.id,
                                 modifier = Modifier
                                     .width(PinnedChannelColumnWidth)
                                     .fillMaxHeight()
@@ -479,7 +545,7 @@ fun EpgScreen(
                                                 .padding(top = 3.dp, bottom = 3.dp, end = 4.dp)
                                                 .focusRequester(cellRequester)
                                                 .then(
-                                                    if (cell.cellKey == initialEntryKey) {
+                                                    if (cell.cellKey == visibleEntryCellKey) {
                                                         Modifier.focusRequester(contentFocusRequester)
                                                     } else {
                                                         Modifier
@@ -572,15 +638,24 @@ fun EpgScreen(
                                                 if (cell.isFuture && !cell.isPlaceholder) {
                                                     viewModel.onFutureProgramSelected(row.channel, cell)
                                                 } else {
-                                                    onLaunchPlayback(
-                                                        PlaybackRequest.LiveChannel(
-                                                            channelId = row.channel.id,
-                                                            streamUrl = row.channel.streamUrl,
-                                                            channelName = row.channel.effectiveName,
-                                                            logoUrl = row.channel.logoUrl,
-                                                            currentProgramTitle = cell.title.takeUnless { cell.isPlaceholder },
-                                                        ),
+                                                    val channelRequest = PlaybackRequest.LiveChannel(
+                                                        channelId = row.channel.id,
+                                                        streamUrl = row.channel.streamUrl,
+                                                        channelName = row.channel.effectiveName,
+                                                        logoUrl = row.channel.logoUrl,
+                                                        currentProgramTitle = cell.title.takeUnless { cell.isPlaceholder },
+                                                        categoryId = row.channel.categoryId,
+                                                        channelIdsOrder = uiState.rows.map { it.channel.id },
                                                     )
+                                                    if (isPipVisible) {
+                                                        if (livePiPState.channelId == row.channel.id) {
+                                                            onLaunchPlayback(livePiPState.activeRequest ?: channelRequest)
+                                                        } else {
+                                                            viewModel.swapPipChannel(channelRequest)
+                                                        }
+                                                    } else {
+                                                        onLaunchPlayback(channelRequest)
+                                                    }
                                                 }
                                             },
                                         )
@@ -613,6 +688,8 @@ private fun EpgDetailHeader(
     cell: EpgProgramCell?,
     nowMs: Long,
     futureNotice: EpgFutureNotice?,
+    headerHeight: Dp = 80.dp,
+    modifier: Modifier = Modifier,
 ) {
     val badgeText: String
     val badgeColor: Color
@@ -636,9 +713,9 @@ private fun EpgDetailHeader(
     }
 
     Column(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(80.dp)
+            .height(headerHeight)
             .clip(RoundedCornerShape(12.dp))
             .background(NexTVSurface)
             .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp))
@@ -764,11 +841,123 @@ private fun EpgDetailHeader(
     }
 }
 
+@androidx.annotation.OptIn(UnstableApi::class)
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgLivePiPCard(
+    pipState: LivePiPState,
+    player: ExoPlayer?,
+    fullscreenRequester: FocusRequester,
+    stopRequester: FocusRequester,
+    upRequester: FocusRequester,
+    downRequester: FocusRequester,
+    onFullscreen: () -> Unit,
+    onStop: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.height(104.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            CinematicPrimaryPillButton(
+                label = "Fullscreen",
+                icon = Icons.Rounded.Fullscreen,
+                onClick = onFullscreen,
+                height = 38.dp,
+                modifier = Modifier
+                    .focusRequester(fullscreenRequester)
+                    .focusProperties {
+                        up = upRequester
+                        down = stopRequester
+                    },
+            )
+            CinematicGlassPillButton(
+                label = "Stop",
+                leadingIcon = Icons.Rounded.Stop,
+                onClick = onStop,
+                height = 38.dp,
+                modifier = Modifier
+                    .focusRequester(stopRequester)
+                    .focusProperties {
+                        up = fullscreenRequester
+                        down = downRequester
+                    },
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .width(184.dp)
+                .height(104.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.Black)
+                .border(1.5.dp, NexTVLiveRed.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
+                .focusProperties { canFocus = false },
+        ) {
+            ContentFrame(
+                player = player,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusProperties { canFocus = false },
+                contentScale = ContentScale.Fit,
+                keepContentOnReset = false,
+                shutter = {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                    )
+                },
+            )
+
+            if (pipState.isBuffering) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(22.dp),
+                    strokeWidth = 2.dp,
+                    color = Color.White,
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(NexTVLiveRed),
+                )
+                Text(
+                    text = pipState.channelName,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 private fun EpgPinnedChannelCell(
     channel: ChannelEntity,
     isFocused: Boolean,
+    isPlayingInPip: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     Row(
@@ -777,7 +966,11 @@ private fun EpgPinnedChannelCell(
             .background(if (isFocused) NexTVSurfaceElevated else NexTVSurface)
             .border(
                 width = 1.dp,
-                color = if (isFocused) NexTVAmber.copy(alpha = 0.75f) else NexTVBorder,
+                color = when {
+                    isPlayingInPip -> NexTVLiveRed.copy(alpha = 0.85f)
+                    isFocused -> NexTVAmber.copy(alpha = 0.75f)
+                    else -> NexTVBorder
+                },
                 shape = RoundedCornerShape(8.dp),
             )
             .padding(horizontal = 8.dp),
@@ -796,10 +989,19 @@ private fun EpgPinnedChannelCell(
         Text(
             text = channel.effectiveName,
             style = MaterialTheme.typography.titleSmall,
-            color = if (isFocused) NexTVTextPrimary else NexTVTextSecondary,
+            color = if (isFocused || isPlayingInPip) NexTVTextPrimary else NexTVTextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
         )
+        if (isPlayingInPip) {
+            Box(
+                modifier = Modifier
+                    .size(7.dp)
+                    .clip(CircleShape)
+                    .background(NexTVLiveRed),
+            )
+        }
     }
 }
 

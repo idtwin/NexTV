@@ -4,11 +4,19 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.util.UnstableApi
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 fun NexTVApp(
     viewModel: ShellViewModel = hiltViewModel(),
 ) {
     val status by viewModel.systemStatus.collectAsStateWithLifecycle()
-    NexTVShell(status = status)
+    val livePiPState by viewModel.livePiPState.collectAsStateWithLifecycle()
+    NexTVShell(
+        status = status,
+        livePiPState = livePiPState,
+        onStopLivePiP = viewModel::stopLivePiP,
+        onVodPlaybackStarting = viewModel::onVodPlaybackStarting,
+    )
 }

@@ -4,12 +4,14 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
@@ -223,7 +225,7 @@ class LocalPairingServerTest {
                 200,
                 httpPostJson(
                     "$base/api/playback",
-                    """{"liveStreamFormat":"HLS","autoReconnectLive":false,"subtitleScale":"LARGE"}""",
+                    """{"liveStreamFormat":"HLS","autoReconnectLive":false,"subtitleScale":"LARGE","skipIntroMode":"AUTO_SKIP","autoPlayNextMode":"POPUP_ONLY"}""",
                     cookie = cookieHeader,
                 ).first,
             )
@@ -231,6 +233,8 @@ class LocalPairingServerTest {
             assertEquals(LiveStreamFormat.HLS, updatedPrefs.liveStreamFormat)
             assertFalse(updatedPrefs.autoReconnectLive)
             assertEquals(SubtitleScale.LARGE, updatedPrefs.subtitleScale)
+            assertEquals(SkipIntroMode.AUTO_SKIP, updatedPrefs.skipIntroMode)
+            assertEquals(AutoPlayNextMode.POPUP_ONLY, updatedPrefs.autoPlayNextMode)
         } finally {
             server.stop()
         }

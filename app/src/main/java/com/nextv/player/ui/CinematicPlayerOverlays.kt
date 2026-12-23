@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -56,8 +57,10 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.player.AudioTrackUi
 import com.nextv.player.NextEpisodeHint
+import com.nextv.player.NextEpisodePreloadState
 import com.nextv.player.NextEpisodeStreamPickerState
 import com.nextv.player.SubtitleTrackUi
 import com.nextv.player.TrackPickerTab
@@ -91,15 +94,13 @@ internal fun CinematicChannelDrawer(
     }
 
     Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(CinematicGlassTokens.GlassScrimOverlay),
+        modifier = Modifier.fillMaxSize(),
     ) {
         GlassModalSurface(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 24.dp, top = 24.dp, bottom = 24.dp)
-                .width(400.dp)
+                .width(360.dp)
                 .fillMaxHeight(),
             shape = CinematicGlassTokens.CardShape,
         ) {
@@ -837,12 +838,63 @@ internal fun CinematicErrorOverlay(
 }
 
 @Composable
+internal fun CinematicSkipIntroButton(
+    segmentType: SkipSegmentType,
+    focusRequester: FocusRequester,
+    onSkip: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = if (segmentType == SkipSegmentType.RECAP) "Skip Recap" else "Skip Intro"
+    GlassPillButton(
+        label = label,
+        icon = Icons.Rounded.SkipNext,
+        isPrimary = true,
+        height = 46.dp,
+        modifier = modifier.focusRequester(focusRequester),
+        onClick = onSkip,
+    )
+}
+
+@Composable
+internal fun CinematicSkipToast(
+    message: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier
+            .clip(CinematicGlassTokens.PillShape)
+            .background(CinematicGlassTokens.GlassPanelBackdropSoft)
+            .border(1.dp, CinematicGlassTokens.GlassBorderSelected, CinematicGlassTokens.PillShape)
+            .padding(horizontal = 16.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = Icons.Rounded.SkipNext,
+            contentDescription = null,
+            tint = NexTVAmber,
+            modifier = Modifier.size(16.dp),
+        )
+        Text(
+            text = message,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = CinematicGlassTokens.GlassTextPrimary,
+        )
+    }
+}
+
+@Composable
 internal fun CinematicUpNextCard(
     hint: NextEpisodeHint,
     playNowRequester: FocusRequester,
     onPlayNow: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    countdownSecondsRemaining: Int? = null,
+    countdownProgress: Float = 0f,
+    preloadState: NextEpisodePreloadState = NextEpisodePreloadState.Idle,
+    onChooseSource: (() -> Unit)? = null,
 ) {
     val episodeTag = "S%02d E%02d".format(hint.seasonNumber, hint.episodeNumber)
     val episodeLabel = if (hint.episodeTitle.isNotBlank()) {
@@ -850,9 +902,23 @@ internal fun CinematicUpNextCard(
     } else {
         episodeTag
     }
+    val statusBadge = when (preloadState) {
+        is NextEpisodePreloadState.Ready -> "Stream Ready"
+        NextEpisodePreloadState.Resolving -> "Preparing..."
+        is NextEpisodePreloadState.NeedsManualSelection -> "Pick Source"
+        is NextEpisodePreloadState.Failed -> "Unavailable"
+        NextEpisodePreloadState.Idle -> null
+    }
+    val needsFallbackAction = preloadState is NextEpisodePreloadState.NeedsManualSelection ||
+        preloadState is NextEpisodePreloadState.Failed
+    val primaryLabel = when {
+        needsFallbackAction -> "Choose Source"
+        countdownSecondsRemaining != null && countdownSecondsRemaining > 0 -> "Play Now (${countdownSecondsRemaining}s)"
+        else -> "Play Now"
+    }
 
     GlassModalSurface(
-        modifier = modifier.width(420.dp),
+        modifier = modifier.width(440.dp),
         shape = CinematicGlassTokens.CardShape,
         borderColor = CinematicGlassTokens.GlassBorderSelected,
     ) {
@@ -884,12 +950,27 @@ internal fun CinematicUpNextCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = "Up Next",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = CinematicGlassTokens.GlassTextSecondary,
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Up Next",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CinematicGlassTokens.GlassTextSecondary,
+                        )
+                        statusBadge?.let { badge ->
+                            GlassBadgePill(
+                                text = badge,
+                                textColor = if (preloadState is NextEpisodePreloadState.Ready) {
+                                    NexTVAmber
+                                } else {
+                                    CinematicGlassTokens.GlassTextSecondary
+                                },
+                            )
+                        }
+                    }
                     Text(
                         text = episodeLabel,
                         style = MaterialTheme.typography.titleMedium,
@@ -898,27 +979,63 @@ internal fun CinematicUpNextCard(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (preloadState is NextEpisodePreloadState.Failed) {
+                        Text(
+                            text = preloadState.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = NexTVAmber,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (countdownSecondsRemaining != null && !needsFallbackAction) {
+                    Box(
+                        modifier = Modifier.size(34.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        CircularProgressIndicator(
+                            progress = { countdownProgress.coerceIn(0f, 1f) },
+                            modifier = Modifier.size(34.dp),
+                            strokeWidth = 2.5.dp,
+                            color = NexTVAmber,
+                            trackColor = Color.White.copy(alpha = 0.20f),
+                        )
+                        Text(
+                            text = countdownSecondsRemaining.coerceAtLeast(0).toString(),
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                        )
+                    }
+                }
                 GlassPillButton(
-                    label = "Dismiss",
+                    label = "Stay",
                     icon = Icons.Rounded.Close,
                     height = 38.dp,
                     contentColor = CinematicGlassTokens.GlassTextSecondary,
                     onClick = onDismiss,
                 )
                 GlassPillButton(
-                    label = "Play Now",
+                    label = primaryLabel,
                     icon = Icons.Rounded.SkipNext,
                     isPrimary = true,
                     height = 38.dp,
                     modifier = Modifier.focusRequester(playNowRequester),
-                    onClick = onPlayNow,
+                    onClick = {
+                        if (needsFallbackAction && onChooseSource != null) {
+                            onChooseSource()
+                        } else {
+                            onPlayNow()
+                        }
+                    },
                 )
             }
         }
