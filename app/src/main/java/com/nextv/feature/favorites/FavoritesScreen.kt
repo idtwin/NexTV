@@ -50,8 +50,10 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.vod.VodGridPosterCard
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
@@ -224,9 +226,19 @@ fun FavoritesScreen(
                             items = uiState.watchlistItems,
                             key = { _, item -> item.mediaKey },
                         ) { index, item ->
+                            val isWatched = item.mediaType == "movie" &&
+                                item.tmdbId > 0L &&
+                                WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
+                            val newEpCount = if (item.mediaType == "tv" && item.tmdbId > 0L) {
+                                uiState.unwatchedEpisodeCounts[item.tmdbId.toInt()] ?: 0
+                            } else {
+                                0
+                            }
                             VodGridPosterCard(
                                 item = item,
                                 cardWidthDp = 122,
+                                isWatched = isWatched,
+                                newEpisodeCount = newEpCount,
                                 modifier = if (index == 0) {
                                     Modifier
                                         .focusRequester(watchlistFirstRequester)
@@ -286,6 +298,15 @@ private fun ContinueWatchingCard(
                         ),
                     ),
             )
+            if (item.newEpisodeCount > 0) {
+                NewEpisodesCornerBadge(
+                    count = item.newEpisodeCount,
+                    expanded = true,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp),
+                )
+            }
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)

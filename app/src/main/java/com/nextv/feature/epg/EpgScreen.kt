@@ -26,7 +26,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
-import androidx.compose.material.icons.rounded.FilterList
 import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -80,11 +79,16 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.iptv.EpgQueryHelper
-import com.nextv.feature.livetv.LiveTvFilterSortDrawer
+import com.nextv.feature.livetv.LiveTvSortOption
+import com.nextv.feature.livetv.LiveTvUiState
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.HairlineFilterItem
+import com.nextv.ui.components.HairlineFilterStrip
+import com.nextv.ui.components.MinimalFilterMenuDialog
+import com.nextv.ui.components.MinimalFilterMenuOption
+import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.components.NexTVAsyncImage
-import com.nextv.ui.components.TvInlineSearchBar
 import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
@@ -133,32 +137,100 @@ fun EpgScreen(
     val cellFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val horizontalScrollPx = remember { Animatable(0f) }
 
-    var isFilterDrawerOpen by remember { mutableStateOf(false) }
-    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
+    var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
+    var wasFilterMenuOpen by remember { mutableStateOf(false) }
     val searchFocusRequester = remember { FocusRequester() }
-    val filterButtonRequester = remember { FocusRequester() }
+    val filterItemRequesters = remember {
+        mapOf(
+            "profile" to FocusRequester(),
+            "category" to FocusRequester(),
+            "favorites" to FocusRequester(),
+            "liveEpg" to FocusRequester(),
+            "sort" to FocusRequester(),
+        )
+    }
+    val profileFilterRequester = filterItemRequesters.getValue("profile")
     val clearFiltersRequester = remember { FocusRequester() }
     val pipFullscreenRequester = remember { FocusRequester() }
     val pipStopRequester = remember { FocusRequester() }
     val isPipVisible = livePiPState.isEpgPipActive
 
-    LaunchedEffect(isFilterDrawerOpen) {
-        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+    LaunchedEffect(activeFilterMenuId) {
+        val isOpen = activeFilterMenuId != null
+        if (wasFilterMenuOpen && !isOpen) {
             withFrameNanos { }
-            runCatching { filterButtonRequester.requestFocus() }
+            val target = lastFilterMenuTriggerId?.let { filterItemRequesters[it] } ?: profileFilterRequester
+            runCatching { target.requestFocus() }
         }
-        wasFilterDrawerOpen = isFilterDrawerOpen
+        wasFilterMenuOpen = isOpen
     }
 
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var preserveNextAnchor by remember { mutableStateOf(false) }
     var pendingVerticalFocusKey by remember { mutableStateOf<String?>(null) }
 
-    val filterCount = uiState.filterState.activeFilterCount()
-    val filterButtonLabel = if (filterCount > 0) "Filter & Sort ($filterCount)" else "Filter & Sort"
+    val hasActiveFilterOrSearch = !uiState.filterState.isDefault || uiState.searchQuery.isNotBlank()
     val activeProfileName = remember(uiState.profileOptions, uiState.filterState.profileId) {
         uiState.profileOptions.firstOrNull { it.id == uiState.filterState.profileId }?.name
     }
+    val categoriesForActiveProfile = remember(uiState.filterState.profileId, uiState.rows.size) {
+        viewModel.getCategoriesForProfile(uiState.filterState.profileId)
+    }
+    val activeCategoryName = remember(categoriesForActiveProfile, uiState.filterState.categoryId) {
+        categoriesForActiveProfile.firstOrNull { it.id == uiState.filterState.categoryId }?.name ?: "All"
+    }
+    val hairlineItems = listOf(
+        HairlineFilterItem(
+            id = "profile",
+            label = "Profile: ${activeProfileName ?: "All"}",
+            isActive = uiState.filterState.profileId != null,
+            onClick = {
+                lastFilterMenuTriggerId = "profile"
+                activeFilterMenuId = "profile"
+            },
+        ),
+        HairlineFilterItem(
+            id = "category",
+            label = "Category: $activeCategoryName",
+            isActive = uiState.filterState.categoryId != LiveTvUiState.ALL_CATEGORY_ID,
+            onClick = {
+                lastFilterMenuTriggerId = "category"
+                activeFilterMenuId = "category"
+            },
+        ),
+        HairlineFilterItem(
+            id = "favorites",
+            label = if (uiState.filterState.favoritesOnly) "Favorites: On" else "Favorites: Off",
+            isActive = uiState.filterState.favoritesOnly,
+            showCaret = false,
+            onClick = {
+                viewModel.applyFilter(
+                    uiState.filterState.copy(favoritesOnly = !uiState.filterState.favoritesOnly),
+                )
+            },
+        ),
+        HairlineFilterItem(
+            id = "liveEpg",
+            label = if (uiState.filterState.hasLiveEpgOnly) "Live EPG: Only" else "Live EPG: All",
+            isActive = uiState.filterState.hasLiveEpgOnly,
+            showCaret = false,
+            onClick = {
+                viewModel.applyFilter(
+                    uiState.filterState.copy(hasLiveEpgOnly = !uiState.filterState.hasLiveEpgOnly),
+                )
+            },
+        ),
+        HairlineFilterItem(
+            id = "sort",
+            label = "Sort: ${uiState.filterState.sortOption.label}",
+            isActive = uiState.filterState.sortOption != LiveTvSortOption.CHANNEL_NUMBER,
+            onClick = {
+                lastFilterMenuTriggerId = "sort"
+                activeFilterMenuId = "sort"
+            },
+        ),
+    )
 
     val timeline = uiState.timeline
     val totalTimelineWidthPx = with(density) { timeline.totalWidthDp.dp.toPx() }
@@ -209,15 +281,15 @@ fun EpgScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isFilterDrawerOpen }
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .focusProperties { canFocus = activeFilterMenuId == null }
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Compact Top Search & Filter Bar
+            // Compact Top Search Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp),
+                    .height(34.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
@@ -226,7 +298,7 @@ fun EpgScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 10.dp),
+                        .padding(end = 14.dp),
                 ) {
                     Text(
                         text = "TV Guide",
@@ -253,52 +325,35 @@ fun EpgScreen(
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvInlineSearchBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = viewModel::updateSearchQuery,
-                        onClear = viewModel::clearSearchQuery,
-                        placeholder = "Channel, #, or show...",
-                        collapsedLabel = "Search",
-                        expandedWidth = 212.dp,
-                        height = 34.dp,
-                        searchFocusRequester = searchFocusRequester,
-                        leftFocusRequester = railFocusRequester,
-                        rightFocusRequester = filterButtonRequester,
-                        downFocusRequester = if (uiState.rows.isEmpty()) {
-                            clearFiltersRequester
-                        } else {
-                            initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
-                        },
-                    )
-
-                    CinematicGlassPillButton(
-                        label = filterButtonLabel,
-                        leadingIcon = Icons.Rounded.FilterList,
-                        isSelected = filterCount > 0,
-                        onClick = { isFilterDrawerOpen = true },
-                        height = 34.dp,
-                        modifier = Modifier
-                            .focusRequester(filterButtonRequester)
-                            .focusProperties {
-                                left = searchFocusRequester
-                                if (isPipVisible) {
-                                    right = pipFullscreenRequester
-                                    down = pipFullscreenRequester
-                                } else {
-                                    down = if (uiState.rows.isEmpty()) {
-                                        clearFiltersRequester
-                                    } else {
-                                        initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
-                                    }
-                                }
-                            },
-                    )
-                }
+                MinimalUnderlineSearchBar(
+                    query = uiState.searchQuery,
+                    onQueryChange = viewModel::updateSearchQuery,
+                    onClear = viewModel::clearSearchQuery,
+                    placeholder = "Channel, #, or show...",
+                    searchFocusRequester = searchFocusRequester,
+                    leftFocusRequester = railFocusRequester,
+                    downFocusRequester = profileFilterRequester,
+                    rightFocusRequester = if (isPipVisible) pipFullscreenRequester else null,
+                    height = 32.dp,
+                    modifier = Modifier.width(280.dp),
+                )
             }
+
+            // Compact Hairline Filter Strip
+            HairlineFilterStrip(
+                items = hairlineItems,
+                itemRequesters = filterItemRequesters,
+                leftFocusRequester = railFocusRequester,
+                showReset = hasActiveFilterOrSearch,
+                onReset = viewModel::resetFilters,
+                upFocusRequester = searchFocusRequester,
+                downFocusRequester = when {
+                    isPipVisible -> pipFullscreenRequester
+                    uiState.rows.isEmpty() -> clearFiltersRequester
+                    else -> initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
+                },
+                height = 26.dp,
+            )
 
             if (uiState.rows.isEmpty()) {
                 Box(
@@ -335,7 +390,7 @@ fun EpgScreen(
                                 .focusRequester(contentFocusRequester)
                                 .focusProperties {
                                     left = railFocusRequester
-                                    up = filterButtonRequester
+                                    up = profileFilterRequester
                                 },
                         )
                     }
@@ -363,7 +418,7 @@ fun EpgScreen(
                             player = livePiPPlayer,
                             fullscreenRequester = pipFullscreenRequester,
                             stopRequester = pipStopRequester,
-                            upRequester = filterButtonRequester,
+                            upRequester = profileFilterRequester,
                             downRequester = topRowEntryRequester,
                             onFullscreen = {
                                 livePiPState.activeRequest?.let { req ->
@@ -599,7 +654,7 @@ fun EpgScreen(
                                                                     }
                                                                 }
                                                             } else {
-                                                                runCatching { filterButtonRequester.requestFocus() }
+                                                                runCatching { profileFilterRequester.requestFocus() }
                                                             }
                                                             true
                                                         }
@@ -668,16 +723,65 @@ fun EpgScreen(
             }
         }
 
-        LiveTvFilterSortDrawer(
-            isOpen = isFilterDrawerOpen,
-            currentFilter = uiState.filterState,
-            profileOptions = uiState.profileOptions,
-            categoriesForProfile = viewModel::getCategoriesForProfile,
-            countMatchingChannels = viewModel::countMatchingChannels,
-            onApply = viewModel::applyFilter,
-            onClearAll = viewModel::resetFilters,
-            onDismiss = { isFilterDrawerOpen = false },
-        )
+        when (activeFilterMenuId) {
+            "profile" -> {
+                val options = remember(uiState.profileOptions) {
+                    uiState.profileOptions.map { option ->
+                        MinimalFilterMenuOption(value = option.id, label = option.name)
+                    }
+                }
+                MinimalFilterMenuDialog(
+                    title = "IPTV Profile",
+                    options = options,
+                    selectedValue = uiState.filterState.profileId,
+                    onSelect = { profileId ->
+                        viewModel.applyFilter(
+                            uiState.filterState.copy(
+                                profileId = profileId,
+                                categoryId = LiveTvUiState.ALL_CATEGORY_ID,
+                            ),
+                        )
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
+            }
+            "category" -> {
+                val options = remember(categoriesForActiveProfile) {
+                    categoriesForActiveProfile.map { cat ->
+                        MinimalFilterMenuOption(
+                            value = cat.id,
+                            label = cat.name,
+                            subtitle = "${cat.channelCount} channels",
+                        )
+                    }
+                }
+                MinimalFilterMenuDialog(
+                    title = "Category",
+                    options = options,
+                    selectedValue = uiState.filterState.categoryId,
+                    onSelect = { categoryId ->
+                        viewModel.applyFilter(uiState.filterState.copy(categoryId = categoryId))
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
+            }
+            "sort" -> {
+                val options = remember {
+                    LiveTvSortOption.entries.map { sort ->
+                        MinimalFilterMenuOption(value = sort, label = sort.label)
+                    }
+                }
+                MinimalFilterMenuDialog(
+                    title = "Sort Channels",
+                    options = options,
+                    selectedValue = uiState.filterState.sortOption,
+                    onSelect = { sortOption ->
+                        viewModel.applyFilter(uiState.filterState.copy(sortOption = sortOption))
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
+            }
+        }
     }
 }
 

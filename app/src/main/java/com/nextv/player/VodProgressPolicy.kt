@@ -65,7 +65,7 @@ class VodProgressPolicy(
 
     companion object {
         const val MIN_RESUME_THRESHOLD_MS = 30_000L
-        const val COMPLETION_FRACTION = 0.95
+        const val COMPLETION_FRACTION = 0.90
         const val SAVE_INTERVAL_MS = 10_000L
     }
 }

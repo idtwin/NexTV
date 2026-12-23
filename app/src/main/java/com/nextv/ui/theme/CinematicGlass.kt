@@ -43,7 +43,11 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.ui.components.NewEpisodesCornerBadge
+import com.nextv.ui.components.WatchedCornerBadge
 import coil3.compose.AsyncImage
+import com.nextv.ui.components.NewEpisodesCornerBadge
+import com.nextv.ui.components.WatchedCornerBadge
 import coil3.compose.AsyncImagePainter
 
 /**
@@ -311,6 +315,8 @@ fun CinematicPosterCard(
     fallbackIcon: ImageVector = Icons.Rounded.Movie,
     typeBadge: String? = null,
     showDebridBadge: Boolean = false,
+    isWatched: Boolean = false,
+    newEpisodeCount: Int = 0,
     progressFraction: Float = 0f,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -388,15 +394,17 @@ fun CinematicPosterCard(
                 }
             }
 
-            // Top-right frosted corner micro-badges matching reference poster treatment
-            if (!typeBadge.isNullOrBlank() || showDebridBadge) {
+            // Top corner frosted micro-badges (hide typeBadge when a status badge is shown so compact 122dp posters never overlap)
+            val hasStatusBadge = newEpisodeCount > 0 || isWatched
+            val showTypeBadge = !typeBadge.isNullOrBlank() && !hasStatusBadge
+            if (showTypeBadge || showDebridBadge) {
                 Row(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
+                        .align(if (hasStatusBadge) Alignment.TopStart else Alignment.TopEnd)
                         .padding(7.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (!typeBadge.isNullOrBlank()) {
+                    if (showTypeBadge) {
                         CinematicMicroBadge(
                             text = typeBadge,
                             fillColor = Color(0xB3090C12),
@@ -411,6 +419,21 @@ fun CinematicPosterCard(
                         )
                     }
                 }
+            }
+            if (newEpisodeCount > 0) {
+                NewEpisodesCornerBadge(
+                    count = newEpisodeCount,
+                    expanded = false,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp),
+                )
+            } else if (isWatched) {
+                WatchedCornerBadge(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(7.dp),
+                )
             }
 
             // Bottom subtle progress track when partially watched, matching mockup

@@ -31,6 +31,7 @@ import com.nextv.data.metadata.SkipSegment
 import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.data.metadata.SkipSegmentsClient
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.feature.vod.formatFileSizeBytes
 import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -153,6 +154,7 @@ class PlayerViewModel @Inject constructor(
     private val addonRepository: AddonRepository,
     private val skipSegmentsClient: SkipSegmentsClient,
     private val tmdbApiClient: TmdbApiClient,
+    private val watchTrackingRepository: WatchTrackingRepository,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -167,6 +169,7 @@ class PlayerViewModel @Inject constructor(
     private val nextEpisodeCoordinator = NextEpisodeCoordinator()
     private val dismissedSkipSegmentKeys = mutableSetOf<String>()
     private val autoSkippedSegmentKeys = mutableSetOf<String>()
+    private val autoMarkedWatchedKeys = mutableSetOf<String>()
 
     private var autoReconnectLive: Boolean = true
     private var skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON
@@ -237,6 +240,7 @@ class PlayerViewModel @Inject constructor(
                         )
                     }
                     syncCountdownJob()
+                    activeVodRequest?.let { markActiveVodCompleted(it) }
                     if (dur > 0L) {
                         saveVodProgress(positionMs = dur, durationMs = dur, force = true)
                     }
@@ -454,6 +458,7 @@ class PlayerViewModel @Inject constructor(
         vodProgressPolicy.reset()
         dismissedSkipSegmentKeys.clear()
         autoSkippedSegmentKeys.clear()
+        autoMarkedWatchedKeys.remove(request.mediaKey)
         nextEpisodeCoordinator.reset(request.nextEpisodeHint)
 
         val savedRecord = runCatching { watchProgressDao.getByMediaKey(request.mediaKey) }.getOrNull()
@@ -1848,9 +1853,7 @@ class PlayerViewModel @Inject constructor(
         when (decision) {
             VodProgressPolicy.VodProgressDecision.NoOp -> Unit
             VodProgressPolicy.VodProgressDecision.MarkCompleted -> {
-                viewModelScope.launch {
-                    runCatching { watchProgressDao.deleteByMediaKey(vod.mediaKey) }
-                }
+                markActiveVodCompleted(vod)
             }
 
             is VodProgressPolicy.VodProgressDecision.Save -> {
@@ -1870,6 +1873,22 @@ class PlayerViewModel @Inject constructor(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    private fun markActiveVodCompleted(vod: PlaybackRequest.VodStream) {
+        if (!autoMarkedWatchedKeys.add(vod.mediaKey)) return
+        val parsed = parseVodIdentifiers(vod)
+        viewModelScope.launch {
+            runCatching {
+                watchTrackingRepository.recordCompletedPlayback(
+                    mediaKey = vod.mediaKey,
+                    mediaType = vod.mediaType,
+                    tmdbId = parsed.tmdbId,
+                    seasonNumber = parsed.season,
+                    episodeNumber = parsed.episode,
+                )
             }
         }
     }

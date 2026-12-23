@@ -84,6 +84,7 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.nextv.feature.vod.CinematicFilterBrowseDrawer
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
@@ -196,47 +197,68 @@ fun HomeScreen(
 
                         Spacer(modifier = Modifier.height(16.dp))
 
+                        if (uiState.continueWatchingItems.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                CinematicSectionHeader(
+                                    title = "CONTINUE WATCHING",
+                                    trailingLabel = "${uiState.continueWatchingItems.size} saved",
+                                )
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                ) {
+                                    itemsIndexed(
+                                        items = uiState.continueWatchingItems,
+                                        key = { _, item -> item.mediaKey },
+                                    ) { index, item ->
+                                        ContinueWatchingGlassCard(
+                                            item = item,
+                                            modifier = if (index == 0) {
+                                                Modifier
+                                                    .focusRequester(firstShelfFocusRequester)
+                                                    .focusProperties {
+                                                        left = railFocusRequester
+                                                        up = contentFocusRequester
+                                                    }
+                                            } else {
+                                                Modifier.focusProperties {
+                                                    up = contentFocusRequester
+                                                }
+                                            },
+                                            onClick = { onLaunchPlayback(item.playbackRequest) },
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            HomePrimaryShelfSection(
+                                uiState = uiState,
+                                railFocusRequester = railFocusRequester,
+                                heroFocusRequester = contentFocusRequester,
+                                firstShelfFocusRequester = firstShelfFocusRequester,
+                                onSpotlightFocused = viewModel::selectSpotlight,
+                                onOpenVodDetail = onOpenVodDetail,
+                                onNavigateToRoute = onNavigateToRoute,
+                                onRetryTmdb = viewModel::retryTmdbFetch,
+                                onResetFilter = viewModel::resetFilter,
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.continueWatchingItems.isNotEmpty()) {
+                    item(key = "primary_trending_section") {
                         HomePrimaryShelfSection(
                             uiState = uiState,
                             railFocusRequester = railFocusRequester,
-                            heroFocusRequester = contentFocusRequester,
-                            firstShelfFocusRequester = firstShelfFocusRequester,
+                            heroFocusRequester = firstShelfFocusRequester,
+                            firstShelfFocusRequester = remember { FocusRequester() },
                             onSpotlightFocused = viewModel::selectSpotlight,
                             onOpenVodDetail = onOpenVodDetail,
                             onNavigateToRoute = onNavigateToRoute,
                             onRetryTmdb = viewModel::retryTmdbFetch,
                             onResetFilter = viewModel::resetFilter,
                         )
-                    }
-                }
-
-                if (uiState.continueWatchingItems.isNotEmpty()) {
-                    item(key = "continue_watching_section") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            CinematicSectionHeader(
-                                title = "CONTINUE WATCHING",
-                                trailingLabel = "${uiState.continueWatchingItems.size} saved",
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(vertical = 4.dp),
-                            ) {
-                                itemsIndexed(
-                                    items = uiState.continueWatchingItems,
-                                    key = { _, item -> item.mediaKey },
-                                ) { index, item ->
-                                    ContinueWatchingGlassCard(
-                                        item = item,
-                                        modifier = if (index == 0) {
-                                            Modifier.focusProperties { left = railFocusRequester }
-                                        } else {
-                                            Modifier
-                                        },
-                                        onClick = { onLaunchPlayback(item.playbackRequest) },
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -767,6 +789,8 @@ private fun HomePrimaryShelfSection(
                             fallbackIcon = if (item.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
                             typeBadge = item.mediaTypeLabel,
                             showDebridBadge = uiState.hasRealDebridToken,
+                            isWatched = item.isWatched,
+                            newEpisodeCount = item.newEpisodeCount,
                             progressFraction = item.progressFraction,
                             modifier = Modifier
                                 .size(width = 118.dp, height = 176.dp)
@@ -1032,10 +1056,17 @@ private fun ContinueWatchingGlassCard(
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 Row(
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     CinematicMicroBadge(text = item.mediaTypeLabel)
+                    if (item.newEpisodeCount > 0) {
+                        NewEpisodesCornerBadge(
+                            count = item.newEpisodeCount,
+                            expanded = false,
+                        )
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

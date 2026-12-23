@@ -22,6 +22,8 @@ import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbEpisodeDto
 import com.nextv.data.metadata.TmdbMovieDetailDto
 import com.nextv.data.metadata.TmdbTvDetailDto
+import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.SubtitleTrackOption
@@ -117,6 +119,8 @@ data class VodDetailUiState(
     val errorMessage: String? = null,
     val detail: VodDetailContent? = null,
     val isInWatchlist: Boolean = false,
+    val isWatched: Boolean = false,
+    val watchedEpisodeKeys: Set<String> = emptySet(),
     val selectedSeasonNumber: Int = 1,
     val isLoadingEpisodes: Boolean = false,
     val episodesError: String? = null,
@@ -139,6 +143,7 @@ class VodDetailViewModel internal constructor(
     private val addonDao: AddonDao,
     private val stremioId: String? = null,
     private val stremioAddonId: String? = null,
+    private val watchTrackingRepository: WatchTrackingRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -150,6 +155,7 @@ class VodDetailViewModel internal constructor(
         vaultRepository: VaultRepository,
         vodFavoriteDao: VodFavoriteDao,
         addonDao: AddonDao,
+        watchTrackingRepository: WatchTrackingRepository,
     ) : this(
         tmdbId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().tmdbId,
         rawMediaType = savedStateHandle.toRoute<NexTVRoute.VodDetail>().mediaType,
@@ -161,6 +167,7 @@ class VodDetailViewModel internal constructor(
         addonDao = addonDao,
         stremioId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioId,
         stremioAddonId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioAddonId,
+        watchTrackingRepository = watchTrackingRepository,
     )
 
     private val mediaType: String = normalizeVodMediaType(rawMediaType)
@@ -189,6 +196,24 @@ class VodDetailViewModel internal constructor(
         viewModelScope.launch {
             vodFavoriteDao.observeIsFavorite(mediaKey).collect { saved ->
                 _uiState.update { it.copy(isInWatchlist = saved) }
+            }
+        }
+        watchTrackingRepository?.let { repo ->
+            if (tmdbId > 0L) {
+                if (mediaType == "movie") {
+                    val movieKey = WatchTrackingKeys.movieKey(tmdbId)
+                    viewModelScope.launch {
+                        repo.observeWatchedKeys().collect { keys ->
+                            _uiState.update { it.copy(isWatched = movieKey in keys) }
+                        }
+                    }
+                } else if (mediaType == "tv") {
+                    viewModelScope.launch {
+                        repo.observeWatchedEpisodeKeysForSeries(tmdbId.toInt()).collect { keys ->
+                            _uiState.update { it.copy(watchedEpisodeKeys = keys) }
+                        }
+                    }
+                }
             }
         }
         viewModelScope.launch {
@@ -286,6 +311,26 @@ class VodDetailViewModel internal constructor(
                     ),
                 )
             }
+        }
+    }
+
+    fun toggleMovieWatched() {
+        val repo = watchTrackingRepository ?: return
+        val id = (_uiState.value.detail?.tmdbId ?: tmdbId).takeIf { it > 0L } ?: return
+        viewModelScope.launch {
+            repo.toggleMovieWatched(id.toInt())
+        }
+    }
+
+    fun toggleEpisodeWatched(episode: VodEpisodeUi) {
+        val repo = watchTrackingRepository ?: return
+        val id = (_uiState.value.detail?.tmdbId ?: tmdbId).takeIf { it > 0L } ?: return
+        viewModelScope.launch {
+            repo.toggleEpisodeWatched(
+                tmdbId = id.toInt(),
+                season = episode.seasonNumber,
+                episode = episode.episodeNumber,
+            )
         }
     }
 

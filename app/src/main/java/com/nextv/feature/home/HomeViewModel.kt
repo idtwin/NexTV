@@ -21,6 +21,8 @@ import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.TmdbMediaSummaryDto
+import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.feature.vod.HomeMediaFilter
 import com.nextv.feature.vod.VodFilterState
@@ -86,6 +88,8 @@ data class HomeContinueWatchingItem(
     val imageUrl: String?,
     val progressFraction: Float,
     val playbackRequest: PlaybackRequest.VodStream,
+    val tmdbId: Int? = null,
+    val newEpisodeCount: Int = 0,
 )
 
 data class HomeLiveChannelCard(
@@ -112,6 +116,8 @@ data class HomeOnDemandItem(
     val genreNames: List<String> = emptyList(),
     val rawRating: Double? = null,
     val progressFraction: Float = 0f,
+    val isWatched: Boolean = false,
+    val newEpisodeCount: Int = 0,
 ) {
     val favoriteKey: String
         get() = vodMediaKey(mediaType, tmdbId)
@@ -134,6 +140,13 @@ data class HomeEpgPreview(
     val rows: List<HomeEpgPreviewRow> = emptyList(),
 )
 
+enum class HomeRowType {
+    CONTINUE_WATCHING,
+    TRENDING_RECOMMENDED,
+    LIVE_IPTV,
+    EPG_PREVIEW,
+}
+
 data class HomeUiState(
     val isIptvConfigured: Boolean = false,
     val hasTmdbKey: Boolean = false,
@@ -142,6 +155,13 @@ data class HomeUiState(
     val streamingHero: HomeStreamingHero? = null,
     val spotlightItem: HomeOnDemandItem? = null,
     val favoriteVodKeys: Set<String> = emptySet(),
+    val watchedKeys: Set<String> = emptySet(),
+    val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
+    val rowOrder: List<HomeRowType> = listOf(
+        HomeRowType.TRENDING_RECOMMENDED,
+        HomeRowType.LIVE_IPTV,
+        HomeRowType.EPG_PREVIEW,
+    ),
     val continueWatchingItems: List<HomeContinueWatchingItem> = emptyList(),
     val nowOnAirChannels: List<HomeLiveChannelCard> = emptyList(),
     val onDemandItems: List<HomeOnDemandItem> = emptyList(),
@@ -166,6 +186,8 @@ private data class HomeInteractiveOverlay(
     val favorites: List<VodFavoriteEntity>,
     val selectedSpotlightKey: String?,
     val filterState: VodFilterState,
+    val watchedKeys: Set<String> = emptySet(),
+    val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
 )
 
 @HiltViewModel
@@ -180,6 +202,7 @@ class HomeViewModel internal constructor(
     private val vodFavoriteDao: VodFavoriteDao? = null,
     categoryDao: CategoryDao? = null,
     iptvSourceDao: IptvSourceDao? = null,
+    private val watchTrackingRepository: WatchTrackingRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -193,6 +216,7 @@ class HomeViewModel internal constructor(
         vaultRepository: VaultRepository,
         tmdbApiClient: TmdbApiClient,
         epgQueryHelper: EpgQueryHelper,
+        watchTrackingRepository: WatchTrackingRepository,
     ) : this(
         channelDao = channelDao,
         epgProgramDao = epgProgramDao,
@@ -204,6 +228,7 @@ class HomeViewModel internal constructor(
         vodFavoriteDao = vodFavoriteDao,
         categoryDao = categoryDao,
         iptvSourceDao = iptvSourceDao,
+        watchTrackingRepository = watchTrackingRepository,
     )
 
     private val tmdbCacheState = MutableStateFlow(HomeTmdbCacheState())
@@ -232,6 +257,42 @@ class HomeViewModel internal constructor(
                     }
                 }
         }
+        watchTrackingRepository?.let { repo ->
+            viewModelScope.launch {
+                combine(
+                    vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
+                    watchProgressDao.getRecent(20),
+                ) { favorites, progress ->
+                    buildSet {
+                        favorites.forEach { fav ->
+                            if (fav.mediaType.equals("tv", ignoreCase = true) && fav.tmdbId > 0L) {
+                                add(fav.tmdbId.toInt())
+                            }
+                        }
+                        progress.forEach { prog ->
+                            if (!prog.isCompleted &&
+                                (prog.mediaType.equals("tv", ignoreCase = true) || prog.mediaType.equals("series", ignoreCase = true))
+                            ) {
+                                WatchTrackingKeys.parseSeriesTmdbId(prog.mediaKey)?.let { add(it) }
+                            }
+                        }
+                    }
+                }
+                    .distinctUntilChanged()
+                    .collect { seriesIds ->
+                        if (seriesIds.isNotEmpty()) {
+                            repo.refreshSeriesEpisodeCounts(seriesIds)
+                        }
+                    }
+            }
+        }
+    }
+
+    private val watchSignalsFlow = combine(
+        watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
+        watchTrackingRepository?.observeUnwatchedEpisodeCounts() ?: flowOf(emptyMap()),
+    ) { watchedKeys, unwatchedCounts ->
+        watchedKeys to unwatchedCounts
     }
 
     private val localOverlayFlow = combine(
@@ -239,12 +300,15 @@ class HomeViewModel internal constructor(
         vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
         selectedSpotlightKey,
         activeFilterState,
-    ) { tmdbState, favorites, focusedKey, filterState ->
+        watchSignalsFlow,
+    ) { tmdbState, favorites, focusedKey, filterState, (watchedKeys, unwatchedCounts) ->
         HomeInteractiveOverlay(
             tmdbState = tmdbState,
             favorites = favorites,
             selectedSpotlightKey = focusedKey,
             filterState = filterState,
+            watchedKeys = watchedKeys,
+            unwatchedEpisodeCounts = unwatchedCounts,
         )
     }
 
@@ -314,15 +378,19 @@ class HomeViewModel internal constructor(
         }
 
         val progressByCanonicalKey = buildProgressMap(recentProgress)
+        val watchedKeys = overlay.watchedKeys
+        val unwatchedCounts = overlay.unwatchedEpisodeCounts
         val enrichedItems = tmdbState.items.map { item ->
             val progress = progressByCanonicalKey[item.key]
                 ?: progressByCanonicalKey[item.favoriteKey]
                 ?: 0f
-            if (progress != item.progressFraction) {
-                item.copy(progressFraction = progress)
-            } else {
-                item
-            }
+            val isWatched = item.mediaType == "movie" && WatchTrackingKeys.movieKey(item.tmdbId) in watchedKeys
+            val newEpCount = if (item.mediaType == "tv") unwatchedCounts[item.tmdbId.toInt()] ?: 0 else 0
+            item.copy(
+                progressFraction = progress,
+                isWatched = isWatched,
+                newEpisodeCount = newEpCount,
+            )
         }
 
         val spotlightItem = enrichedItems.firstOrNull { it.key == overlay.selectedSpotlightKey }
@@ -334,8 +402,17 @@ class HomeViewModel internal constructor(
             items = enrichedItems,
         )
 
-        val continueWatchingItems = recentProgress.map { entity ->
-            toContinueWatchingItem(entity)
+        val continueWatchingItems = recentProgress
+            .filterNot { it.isCompleted }
+            .map { entity -> toContinueWatchingItem(entity, unwatchedCounts) }
+
+        val rowOrder = buildList {
+            if (continueWatchingItems.isNotEmpty()) {
+                add(HomeRowType.CONTINUE_WATCHING)
+            }
+            add(HomeRowType.TRENDING_RECOMMENDED)
+            add(HomeRowType.LIVE_IPTV)
+            add(HomeRowType.EPG_PREVIEW)
         }
 
         val nowOnAir = previewChannels.map { channel ->
@@ -390,6 +467,9 @@ class HomeViewModel internal constructor(
             streamingHero = streamingHero,
             spotlightItem = spotlightItem,
             favoriteVodKeys = overlay.favorites.mapTo(HashSet(overlay.favorites.size)) { it.mediaKey },
+            watchedKeys = watchedKeys,
+            unwatchedEpisodeCounts = unwatchedCounts,
+            rowOrder = rowOrder,
             continueWatchingItems = continueWatchingItems,
             nowOnAirChannels = nowOnAir,
             onDemandItems = enrichedItems,
@@ -624,22 +704,40 @@ class HomeViewModel internal constructor(
         return vodMediaKey(typePart, id)
     }
 
-    private fun toContinueWatchingItem(entity: WatchProgressEntity): HomeContinueWatchingItem {
+    private fun toContinueWatchingItem(
+        entity: WatchProgressEntity,
+        unwatchedCounts: Map<Int, Int>,
+    ): HomeContinueWatchingItem {
         val progressFraction = if (entity.durationMs > 0L) {
             (entity.positionMs.toFloat() / entity.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
             0.15f
         }
-        val resumeFormatted = formatDurationMs(entity.positionMs)
-        val durationFormatted = if (entity.durationMs > 0L) {
-            " / ${formatDurationMs(entity.durationMs)}"
+        val remainingLabel = if (entity.durationMs > entity.positionMs) {
+            val leftMin = ((entity.durationMs - entity.positionMs) / 60_000L).coerceAtLeast(1L)
+            "${leftMin}m left"
         } else {
-            ""
+            "Resume ${formatDurationMs(entity.positionMs)}"
+        }
+        val episodeCoords = WatchTrackingKeys.parseEpisodeCoords(entity.mediaKey)
+        val seriesTmdbId = episodeCoords?.first ?: WatchTrackingKeys.parseSeriesTmdbId(entity.mediaKey)
+        val isSeries = episodeCoords != null ||
+            entity.mediaType.equals("tv", ignoreCase = true) ||
+            entity.mediaType.equals("series", ignoreCase = true)
+        val subtitle = if (episodeCoords != null) {
+            "S%02d E%02d • %s".format(episodeCoords.second, episodeCoords.third, remainingLabel)
+        } else {
+            remainingLabel
+        }
+        val newEpisodeCount = if (isSeries && seriesTmdbId != null) {
+            unwatchedCounts[seriesTmdbId] ?: 0
+        } else {
+            0
         }
         return HomeContinueWatchingItem(
             mediaKey = entity.mediaKey,
             title = entity.title,
-            subtitle = "Resume $resumeFormatted$durationFormatted",
+            subtitle = subtitle,
             mediaTypeLabel = entity.mediaType.uppercase().ifBlank { "VOD" },
             imageUrl = entity.posterUrl,
             progressFraction = progressFraction,
@@ -652,6 +750,8 @@ class HomeViewModel internal constructor(
                 resumePositionMs = entity.positionMs,
                 mediaType = entity.mediaType,
             ),
+            tmdbId = seriesTmdbId,
+            newEpisodeCount = newEpisodeCount,
         )
     }
 

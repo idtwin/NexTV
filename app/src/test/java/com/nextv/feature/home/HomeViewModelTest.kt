@@ -15,9 +15,12 @@ import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
+import com.nextv.data.db.entity.SeriesEpisodeCacheEntity
 import com.nextv.data.db.entity.WatchProgressEntity
+import com.nextv.data.db.entity.WatchedItemEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.feature.vod.HomeMediaFilter
 import com.nextv.feature.vod.VodFilterState
 import com.nextv.feature.vod.VodSortOption
@@ -99,7 +102,87 @@ class HomeViewModelTest {
         assertNull(state.streamingHero)
         assertTrue(state.nowOnAirChannels.isEmpty())
         assertTrue(state.onDemandItems.isEmpty())
+        // Empty watch_progress keeps TRENDING_RECOMMENDED as Row #1
+        assertEquals(
+            listOf(
+                HomeRowType.TRENDING_RECOMMENDED,
+                HomeRowType.LIVE_IPTV,
+                HomeRowType.EPG_PREVIEW,
+            ),
+            state.rowOrder,
+        )
         assertTrue(state.epgPreview.rows.isEmpty())
+    }
+
+    @Test
+    fun continueWatching_isRowOneWhenInProgressAndSurfacesNewEpisodeCounts() = runBlocking {
+        val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
+        val vault = FakeHomeVaultRepository(VaultSecrets())
+        val tmdbClient = createMockTmdbClient { respondJson("{}") }
+        val watchRepo = WatchTrackingRepository(
+            watchedItemDao = database.watchedItemDao(),
+            seriesEpisodeCacheDao = database.seriesEpisodeCacheDao(),
+            vodFavoriteDao = database.vodFavoriteDao(),
+            watchProgressDao = database.watchProgressDao(),
+            tmdbApiClient = tmdbClient,
+            vaultRepository = vault,
+            nowProvider = { nowMs },
+            todayIsoDateProvider = { "2026-12-18" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
+
+        database.watchProgressDao().upsert(
+            WatchProgressEntity(
+                mediaKey = "tv:456:s1:e2",
+                mediaType = "tv",
+                title = "Deep Signal",
+                positionMs = 1_200_000L,
+                durationMs = 2_400_000L,
+                updatedAtEpoch = nowMs,
+            ),
+        )
+        database.watchedItemDao().upsert(
+            WatchedItemEntity(
+                mediaKey = "tv:456:s1:e1",
+                tmdbId = 456,
+                mediaType = "tv",
+                seasonNumber = 1,
+                episodeNumber = 1,
+                watchedAtEpoch = nowMs,
+            ),
+        )
+        database.seriesEpisodeCacheDao().upsert(
+            SeriesEpisodeCacheEntity(
+                tmdbId = 456,
+                totalAiredEpisodes = 5,
+                latestSeasonNumber = 1,
+                latestEpisodeNumber = 5,
+                lastSyncedEpoch = nowMs,
+            ),
+        )
+
+        val viewModel = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = vault,
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { nowMs },
+            vodFavoriteDao = database.vodFavoriteDao(),
+            watchTrackingRepository = watchRepo,
+        )
+
+        val state = withTimeout(5_000L) {
+            viewModel.uiState.first {
+                it.continueWatchingItems.isNotEmpty() &&
+                    it.continueWatchingItems.first().newEpisodeCount == 4
+            }
+        }
+
+        assertEquals(HomeRowType.CONTINUE_WATCHING, state.rowOrder.first())
+        assertEquals("S01 E02 • 20m left", state.continueWatchingItems.first().subtitle)
+        assertEquals(4, state.continueWatchingItems.first().newEpisodeCount)
     }
 
     @Test

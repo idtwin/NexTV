@@ -8,6 +8,7 @@ import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
+import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.IptvSourceDao
@@ -39,6 +40,7 @@ class ShellViewModel @Inject constructor(
     channelDao: ChannelDao,
     iptvSourceDao: IptvSourceDao,
     categoryDao: CategoryDao,
+    addonDao: AddonDao,
     vaultRepository: VaultRepository,
     iptvSyncManager: IptvSyncManager,
     private val realDebridAccountManager: RealDebridAccountManager,
@@ -85,13 +87,25 @@ class ShellViewModel @Inject constructor(
         ).channels.size
     }
 
-    val systemStatus: StateFlow<SystemStatus> = combine(
+    private val activeAddonCountFlow = addonDao.getEnabled()
+        .map { it.size }
+        .distinctUntilChanged()
+
+    private val statusInputsFlow = combine(
         activeChannelCountFlow,
         vaultRepository.secrets,
         iptvSyncManager.syncState,
         realDebridAccountManager.accountState,
+    ) { channelCount, secrets, syncState, debridAccountState ->
+        Triple(channelCount, secrets, Pair(syncState, debridAccountState))
+    }
+
+    val systemStatus: StateFlow<SystemStatus> = combine(
+        statusInputsFlow,
+        activeAddonCountFlow,
         connectivityMonitor.networkTransport,
-    ) { channelCount, secrets, syncState, debridAccountState, networkTransport ->
+    ) { (channelCount, secrets, syncAndDebrid), activeAddonCount, networkTransport ->
+        val (syncState, debridAccountState) = syncAndDebrid
         val iptvStatus = when {
             syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg ->
                 IptvStatus.SYNCING
@@ -115,6 +129,7 @@ class ShellViewModel @Inject constructor(
             iptvChannelCount = channelCount,
             iptvStatus = iptvStatus,
             debridStatus = debridStatus,
+            activeAddonCount = activeAddonCount,
             networkTransport = networkTransport,
         )
     }.stateIn(

@@ -2,7 +2,6 @@ package com.nextv.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -40,7 +39,6 @@ import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.NetworkTransport
 import com.nextv.core.model.SystemStatus
-import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVConnectedGreen
 import com.nextv.ui.theme.NexTVLiveRed
@@ -52,7 +50,7 @@ import java.util.Locale
 private val ClockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
 
 /**
- * Floating translucent overlay status bar rendered directly above full-bleed hero artwork.
+ * Refined hairline-separated uppercase status bar rendered directly above full-bleed artwork.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -70,15 +68,15 @@ fun TopStatusBar(
     }
 
     val (debridLabel, debridDotColor) = when (status.debridStatus) {
-        DebridStatus.OFFLINE -> "DEBRID • OFFLINE" to NexTVLiveRed
-        DebridStatus.CHECKING -> "DEBRID • CHECKING" to NexTVAmber
-        DebridStatus.KEY_SAVED -> "DEBRID • SAVED" to NexTVAmber
-        DebridStatus.PREMIUM_ONLINE -> "DEBRID • ACTIVE" to NexTVConnectedGreen
-        DebridStatus.FREE_ONLINE -> "DEBRID • FREE" to NexTVAmber
-        DebridStatus.AUTH_ERROR -> "DEBRID • ERROR" to NexTVLiveRed
+        DebridStatus.OFFLINE -> "REAL-DEBRID • OFFLINE" to NexTVLiveRed
+        DebridStatus.CHECKING -> "REAL-DEBRID • CHECKING" to NexTVAmber
+        DebridStatus.KEY_SAVED -> "REAL-DEBRID • SAVED" to NexTVAmber
+        DebridStatus.PREMIUM_ONLINE -> "REAL-DEBRID • ACTIVE" to NexTVConnectedGreen
+        DebridStatus.FREE_ONLINE -> "REAL-DEBRID • FREE" to NexTVAmber
+        DebridStatus.AUTH_ERROR -> "REAL-DEBRID • ERROR" to NexTVLiveRed
     }
 
-    val iptvPill = when (status.iptvStatus) {
+    val iptvReadout = when (status.iptvStatus) {
         IptvStatus.NOT_CONFIGURED -> null
         IptvStatus.READY_TO_SYNC -> "IPTV • READY" to NexTVAmber
         IptvStatus.SYNCING -> "IPTV • SYNCING" to NexTVAmber
@@ -98,22 +96,41 @@ fun TopStatusBar(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (iptvPill != null) {
-                GlassTopPill(
-                    text = iptvPill.first,
-                    dotColor = iptvPill.second,
+            if (iptvReadout != null) {
+                StatusTextItem(
+                    text = iptvReadout.first,
+                    dotColor = iptvReadout.second,
                 )
+                StatusHairlineDivider()
             }
-            GlassTopPill(
-                text = formattedClock,
-                dotColor = null,
-            )
-            NetworkIconPill(transport = status.networkTransport)
-            GlassTopPill(
+
+            StatusTextItem(
                 text = debridLabel,
                 dotColor = debridDotColor,
+            )
+
+            if (status.activeAddonCount > 0) {
+                StatusHairlineDivider()
+                StatusTextItem(
+                    text = "STREMIO • ${status.activeAddonCount} ACTIVE",
+                    dotColor = Color.White.copy(alpha = 0.65f),
+                )
+            }
+
+            StatusHairlineDivider()
+            NetworkGlyph(transport = status.networkTransport)
+            StatusHairlineDivider()
+
+            Text(
+                text = formattedClock,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    letterSpacing = 0.6.sp,
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = Color.White.copy(alpha = 0.88f),
+                maxLines = 1,
             )
         }
     }
@@ -157,62 +174,57 @@ private fun NexTVBrandEmblem() {
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun GlassTopPill(
+private fun StatusTextItem(
     text: String,
-    dotColor: Color?,
+    dotColor: Color,
 ) {
     Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(CircleShape)
-            .background(CinematicGlass.TopPillFill)
-            .border(1.dp, CinematicGlass.GlassBorder, CircleShape)
-            .padding(horizontal = 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (dotColor != null) {
-            Box(
-                modifier = Modifier
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(dotColor),
-            )
-            Spacer(modifier = Modifier.width(7.dp))
-        }
+        Box(
+            modifier = Modifier
+                .size(5.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+        Spacer(modifier = Modifier.width(6.dp))
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium.copy(
-                fontSize = 11.sp,
-                letterSpacing = 0.5.sp,
+                fontSize = 10.sp,
+                letterSpacing = 0.7.sp,
+                fontWeight = FontWeight.Medium,
             ),
-            color = Color.White.copy(alpha = 0.92f),
+            color = Color.White.copy(alpha = 0.78f),
             maxLines = 1,
         )
     }
 }
 
+@Composable
+private fun StatusHairlineDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 10.dp)
+            .width(1.dp)
+            .height(11.dp)
+            .background(Color.White.copy(alpha = 0.18f)),
+    )
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun NetworkIconPill(transport: NetworkTransport) {
+private fun NetworkGlyph(transport: NetworkTransport) {
     val (icon, tint, label) = when (transport) {
-        NetworkTransport.WIFI -> Triple(Icons.Rounded.Wifi, Color.White, "Wi-Fi Connected")
-        NetworkTransport.ETHERNET -> Triple(Icons.Rounded.SettingsEthernet, Color.White, "Ethernet Connected")
+        NetworkTransport.WIFI -> Triple(Icons.Rounded.Wifi, Color.White.copy(alpha = 0.80f), "Wi-Fi Connected")
+        NetworkTransport.ETHERNET -> Triple(Icons.Rounded.SettingsEthernet, Color.White.copy(alpha = 0.80f), "Ethernet Connected")
         NetworkTransport.OFFLINE -> Triple(Icons.Rounded.WifiOff, NexTVLiveRed, "Offline")
     }
 
-    Box(
-        modifier = Modifier
-            .size(32.dp)
-            .clip(CircleShape)
-            .background(CinematicGlass.TopPillFill)
-            .border(1.dp, CinematicGlass.GlassBorder, CircleShape),
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(15.dp),
-        )
-    }
+    Icon(
+        imageVector = icon,
+        contentDescription = label,
+        tint = tint,
+        modifier = Modifier.size(14.dp),
+    )
 }

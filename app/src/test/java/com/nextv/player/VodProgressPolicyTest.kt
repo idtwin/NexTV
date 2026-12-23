@@ -8,18 +8,18 @@ import org.junit.Test
 class VodProgressPolicyTest {
 
     @Test
-    fun shouldPromptResume_respects30SecondMinAnd95PercentCompletionCap() {
+    fun shouldPromptResume_respects30SecondMinAnd90PercentCompletionCap() {
         val policy = VodProgressPolicy()
 
         assertFalse(policy.shouldPromptResume(savedPositionMs = 29_999L, durationMs = 3_600_000L))
         assertTrue(policy.shouldPromptResume(savedPositionMs = 30_000L, durationMs = 3_600_000L))
-        assertTrue(policy.shouldPromptResume(savedPositionMs = 94_999L, durationMs = 100_000L))
-        assertFalse(policy.shouldPromptResume(savedPositionMs = 95_000L, durationMs = 100_000L))
+        assertTrue(policy.shouldPromptResume(savedPositionMs = 89_999L, durationMs = 100_000L))
+        assertFalse(policy.shouldPromptResume(savedPositionMs = 90_000L, durationMs = 100_000L))
         assertTrue(policy.shouldPromptResume(savedPositionMs = 60_000L, durationMs = 0L))
     }
 
     @Test
-    fun evaluateSave_throttlesTo10Seconds_forcesOnExit_andMarksCompletedAt95Percent() {
+    fun evaluateSave_throttlesTo10Seconds_forcesOnExit_andMarksCompletedAt90Percent() {
         val policy = VodProgressPolicy()
 
         assertEquals(
@@ -48,10 +48,10 @@ class VodProgressPolicyTest {
             policy.evaluateSave(positionMs = 31_000L, durationMs = 1_000_000L, nowMs = 30_000L),
         )
 
-        // 95%+ completion -> MarkCompleted even within throttle window
+        // 90%+ completion -> MarkCompleted even within throttle window
         assertEquals(
             VodProgressPolicy.VodProgressDecision.MarkCompleted,
-            policy.evaluateSave(positionMs = 950_000L, durationMs = 1_000_000L, nowMs = 31_000L),
+            policy.evaluateSave(positionMs = 900_000L, durationMs = 1_000_000L, nowMs = 31_000L),
         )
     }
 }

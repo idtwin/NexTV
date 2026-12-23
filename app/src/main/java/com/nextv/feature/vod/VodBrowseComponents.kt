@@ -71,11 +71,12 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbGenreCatalog
-import com.nextv.ui.components.CinematicFilterSortDrawer
-import com.nextv.ui.components.GlassDropdownField
-import com.nextv.ui.components.GlassDropdownOption
-import com.nextv.ui.components.GlassFilterTagPill
-import com.nextv.ui.components.TvInlineSearchBar
+import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.ui.components.HairlineFilterItem
+import com.nextv.ui.components.HairlineFilterStrip
+import com.nextv.ui.components.MinimalFilterMenuDialog
+import com.nextv.ui.components.MinimalFilterMenuOption
+import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicMicroBadge
@@ -122,12 +123,21 @@ fun VodBrowseScreen(
         return
     }
 
-    var isFilterDrawerOpen by remember { mutableStateOf(false) }
-    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
-    var draftFilter by remember { mutableStateOf(uiState.filterState) }
+    var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
+    var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
+    var wasFilterMenuOpen by remember { mutableStateOf(false) }
 
     val searchFocusRequester = remember { FocusRequester() }
-    val filterButtonRequester = remember { FocusRequester() }
+    val filterItemRequesters = remember {
+        mapOf(
+            "collection" to FocusRequester(),
+            "genre" to FocusRequester(),
+            "catalog" to FocusRequester(),
+            "sort" to FocusRequester(),
+        )
+    }
+    val collectionFilterRequester = filterItemRequesters.getValue("collection")
+    val filterResetRequester = remember { FocusRequester() }
     val heroPlayRequester = remember { FocusRequester() }
     val gridRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
@@ -145,25 +155,22 @@ fun VodBrowseScreen(
             }
         }
     }
-    val entryOnFilterButton = uiState.items.isEmpty() && uiState.isLoading && uiState.errorMessage == null
+    val entryOnFilterStrip = uiState.items.isEmpty() && uiState.isLoading && uiState.errorMessage == null
 
-    LaunchedEffect(isFilterDrawerOpen) {
-        if (isFilterDrawerOpen) {
-            draftFilter = uiState.filterState
-            viewModel.previewDraftFilter(draftFilter)
-        } else if (wasFilterDrawerOpen) {
-            viewModel.dismissDraftPreview()
+    LaunchedEffect(activeFilterMenuId) {
+        val isOpen = activeFilterMenuId != null
+        if (wasFilterMenuOpen && !isOpen) {
             withFrameNanos { }
-            runCatching { filterButtonRequester.requestFocus() }
+            val trigger = lastFilterMenuTriggerId?.let { filterItemRequesters[it] } ?: collectionFilterRequester
+            runCatching { trigger.requestFocus() }
         }
-        wasFilterDrawerOpen = isFilterDrawerOpen
+        wasFilterMenuOpen = isOpen
     }
 
     val activeBackdropUrl = uiState.focusedItem?.let { item ->
         item.backdropUrl ?: item.posterUrl
     }
-    val filterCount = uiState.filterState.activeFilterCount(includeMediaFilter = false)
-    val filterButtonLabel = if (filterCount > 0) "Filter & Sort ($filterCount)" else "Filter & Sort"
+    val hasActiveFilterOrSearch = !uiState.filterState.isDefault || uiState.searchQuery.isNotBlank()
     val headerSubtitle = remember(uiState.totalResults, uiState.items.size, uiState.filterState, uiState.searchQuery) {
         buildVodHeaderSubtitle(
             kind = kind,
@@ -174,15 +181,58 @@ fun VodBrowseScreen(
         )
     }
 
-    val numberFormat = remember { NumberFormat.getIntegerInstance(Locale.US) }
-    val applyButtonLabel = when {
-        uiState.isDraftPreviewLoading -> "APPLY FILTERS (...)"
-        uiState.draftPreviewCount != null -> {
-            val formatted = numberFormat.format(uiState.draftPreviewCount)
-            "APPLY FILTERS ($formatted RESULTS)"
+    val activeGenreLabel = remember(uiState.filterState) {
+        when {
+            uiState.filterState.effectiveGenres.isEmpty() -> "Genre: All"
+            uiState.filterState.effectiveGenres.size == 1 -> "Genre: ${uiState.filterState.effectiveGenres.first()}"
+            else -> "Genre: ${uiState.filterState.effectiveGenres.size} selected"
         }
-        else -> "APPLY FILTERS"
     }
+    val collectionLabel = if (uiState.filterState.seasonalCollection == SeasonalCollection.NONE) {
+        "Collection: All"
+    } else {
+        uiState.filterState.seasonalCollection.label
+    }
+    val catalogLabel = uiState.filterState.catalogSource.label
+    val sortLabel = "Sort: ${uiState.filterState.sort.label}"
+    val hairlineItems = listOf(
+        HairlineFilterItem(
+            id = "collection",
+            label = collectionLabel,
+            isActive = uiState.filterState.seasonalCollection != SeasonalCollection.NONE,
+            onClick = {
+                lastFilterMenuTriggerId = "collection"
+                activeFilterMenuId = "collection"
+            },
+        ),
+        HairlineFilterItem(
+            id = "genre",
+            label = activeGenreLabel,
+            isActive = uiState.filterState.effectiveGenres.isNotEmpty(),
+            onClick = {
+                lastFilterMenuTriggerId = "genre"
+                activeFilterMenuId = "genre"
+            },
+        ),
+        HairlineFilterItem(
+            id = "catalog",
+            label = catalogLabel,
+            isActive = uiState.filterState.catalogSource is VodCatalogSource.StremioCatalog,
+            onClick = {
+                lastFilterMenuTriggerId = "catalog"
+                activeFilterMenuId = "catalog"
+            },
+        ),
+        HairlineFilterItem(
+            id = "sort",
+            label = sortLabel,
+            isActive = uiState.filterState.sort != VodSortOption.TRENDING,
+            onClick = {
+                lastFilterMenuTriggerId = "sort"
+                activeFilterMenuId = "sort"
+            },
+        ),
+    )
 
     Box(
         modifier = Modifier
@@ -229,11 +279,11 @@ fun VodBrowseScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isFilterDrawerOpen }
-                .padding(start = 84.dp, end = 24.dp, top = 58.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .focusProperties { canFocus = activeFilterMenuId == null }
+                .padding(start = 84.dp, end = 24.dp, top = 52.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            // Top Browse Header: Title + live count/filter subtitle + Inline Search + Filter & Sort
+            // Top Browse Header: Title + count subtitle + borderless underline search
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -242,7 +292,7 @@ fun VodBrowseScreen(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp),
+                        .padding(end = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     Text(
@@ -264,54 +314,48 @@ fun VodBrowseScreen(
                     )
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TvInlineSearchBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = viewModel::updateSearchQuery,
-                        onClear = viewModel::clearSearchQuery,
-                        placeholder = if (kind == VodCatalogKind.MOVIES) {
-                            "Search movies..."
-                        } else {
-                            "Search TV series..."
-                        },
-                        collapsedLabel = "Search",
-                        expandedWidth = 228.dp,
-                        height = 34.dp,
-                        searchFocusRequester = searchFocusRequester,
-                        leftFocusRequester = railFocusRequester,
-                        rightFocusRequester = filterButtonRequester,
-                        downFocusRequester = if (uiState.focusedItem != null) heroPlayRequester else gridRequester,
-                    )
-
-                    CinematicGlassPillButton(
-                        label = filterButtonLabel,
-                        leadingIcon = Icons.Rounded.FilterList,
-                        isSelected = filterCount > 0,
-                        onClick = { isFilterDrawerOpen = true },
-                        height = 34.dp,
-                        modifier = Modifier
-                            .focusRequester(filterButtonRequester)
-                            .then(
-                                if (entryOnFilterButton) {
-                                    Modifier.focusRequester(contentFocusRequester)
-                                } else {
-                                    Modifier
-                                },
-                            )
-                            .focusProperties {
-                                left = searchFocusRequester
-                                if (uiState.focusedItem != null) {
-                                    down = heroPlayRequester
-                                } else if (uiState.items.isNotEmpty()) {
-                                    down = gridRequester
-                                }
-                            },
-                    )
-                }
+                MinimalUnderlineSearchBar(
+                    query = uiState.searchQuery,
+                    onQueryChange = viewModel::updateSearchQuery,
+                    onClear = viewModel::clearSearchQuery,
+                    placeholder = if (kind == VodCatalogKind.MOVIES) {
+                        "Search movies..."
+                    } else {
+                        "Search TV series..."
+                    },
+                    searchFocusRequester = searchFocusRequester,
+                    leftFocusRequester = railFocusRequester,
+                    downFocusRequester = collectionFilterRequester,
+                    height = 34.dp,
+                    modifier = Modifier.width(300.dp),
+                )
             }
+
+            // Option 2 Flat Hairline Filter Strip
+            HairlineFilterStrip(
+                items = hairlineItems,
+                itemRequesters = filterItemRequesters,
+                leftFocusRequester = railFocusRequester,
+                showReset = hasActiveFilterOrSearch,
+                onReset = {
+                    viewModel.clearSearchQuery()
+                    viewModel.resetFilter()
+                },
+                resetFocusRequester = filterResetRequester,
+                upFocusRequester = searchFocusRequester,
+                downFocusRequester = when {
+                    uiState.focusedItem != null -> heroPlayRequester
+                    uiState.items.isNotEmpty() -> gridRequester
+                    else -> contentFocusRequester
+                },
+                modifier = Modifier.then(
+                    if (entryOnFilterStrip) {
+                        Modifier.focusRequester(contentFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                ),
+            )
 
             // Compact Hero Spotlight Strip for the focused poster
             val focused = uiState.focusedItem
@@ -386,7 +430,7 @@ fun VodBrowseScreen(
                                 .focusRequester(heroPlayRequester)
                                 .focusProperties {
                                     left = railFocusRequester
-                                    up = searchFocusRequester
+                                    up = collectionFilterRequester
                                     if (uiState.items.isNotEmpty()) down = gridRequester
                                 },
                         )
@@ -399,7 +443,7 @@ fun VodBrowseScreen(
                                 onClick = { viewModel.toggleWatchlist(focused) },
                                 height = 34.dp,
                                 modifier = Modifier.focusProperties {
-                                    up = filterButtonRequester
+                                    up = collectionFilterRequester
                                     if (uiState.items.isNotEmpty()) down = gridRequester
                                 },
                             )
@@ -411,7 +455,7 @@ fun VodBrowseScreen(
                             onClick = { viewModel.onPosterClicked(focused) },
                             height = 34.dp,
                             modifier = Modifier.focusProperties {
-                                up = filterButtonRequester
+                                up = collectionFilterRequester
                                 if (uiState.items.isNotEmpty()) down = gridRequester
                             },
                         )
@@ -448,7 +492,7 @@ fun VodBrowseScreen(
                         message = uiState.errorMessage.orEmpty(),
                         contentFocusRequester = contentFocusRequester,
                         railFocusRequester = railFocusRequester,
-                        upFocusRequester = filterButtonRequester,
+                        upFocusRequester = collectionFilterRequester,
                         onRetry = viewModel::retry,
                     )
                 }
@@ -489,7 +533,7 @@ fun VodBrowseScreen(
                                     .focusRequester(contentFocusRequester)
                                     .focusProperties {
                                         left = railFocusRequester
-                                        up = filterButtonRequester
+                                        up = collectionFilterRequester
                                     },
                             )
                         }
@@ -515,9 +559,19 @@ fun VodBrowseScreen(
                         ) { index, item ->
                             val isRestoreTarget = item.mediaKey == restoreMediaKey
                             val isEntryTarget = item.mediaKey == visibleEntryMediaKey
+                            val isWatched = item.mediaType == "movie" &&
+                                item.tmdbId > 0L &&
+                                WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
+                            val newEpCount = if (item.mediaType == "tv" && item.tmdbId > 0L) {
+                                uiState.unwatchedEpisodeCounts[item.tmdbId.toInt()] ?: 0
+                            } else {
+                                0
+                            }
                             VodGridPosterCard(
                                 item = item,
                                 showDebridBadge = uiState.hasRealDebridToken,
+                                isWatched = isWatched,
+                                newEpisodeCount = newEpCount,
                                 modifier = Modifier
                                     .then(
                                         if (isRestoreTarget) {
@@ -554,190 +608,124 @@ fun VodBrowseScreen(
             }
         }
 
-        // Right-side Slide-Out FILTER & SORT Drawer
-        CinematicFilterSortDrawer(
-            isOpen = isFilterDrawerOpen,
-            applyButtonLabel = applyButtonLabel,
-            onResetAll = {
-                val reset = VodFilterState(
-                    catalogSource = if (uiState.hasTmdbKey) {
-                        VodCatalogSource.TmdbDiscover
-                    } else {
-                        uiState.stremioCatalogs.firstOrNull()?.let(VodCatalogSource::StremioCatalog)
-                            ?: VodCatalogSource.TmdbDiscover
-                    },
-                )
-                draftFilter = reset
-                viewModel.previewDraftFilter(reset)
-            },
-            onClearAll = {
-                val reset = VodFilterState(
-                    catalogSource = if (uiState.hasTmdbKey) {
-                        VodCatalogSource.TmdbDiscover
-                    } else {
-                        uiState.stremioCatalogs.firstOrNull()?.let(VodCatalogSource::StremioCatalog)
-                            ?: VodCatalogSource.TmdbDiscover
-                    },
-                )
-                draftFilter = reset
-                viewModel.applyFilter(reset)
-                isFilterDrawerOpen = false
-            },
-            onApply = {
-                viewModel.applyFilter(draftFilter)
-                isFilterDrawerOpen = false
-            },
-            onDismiss = { isFilterDrawerOpen = false },
-        ) { firstItemRequester ->
-            val seasonalOptions = remember {
-                SeasonalCollection.entries.map { collection ->
-                    GlassDropdownOption(value = collection, label = collection.label)
+        when (activeFilterMenuId) {
+            "collection" -> {
+                val options = remember {
+                    SeasonalCollection.entries.map { collection ->
+                        MinimalFilterMenuOption(value = collection, label = collection.label)
+                    }
                 }
-            }
-            val sortOptions = remember {
-                VodSortOption.entries.map { option ->
-                    GlassDropdownOption(value = option, label = option.dropdownLabel)
-                }
-            }
-            val catalogOptions = remember(uiState.stremioCatalogs, uiState.hasTmdbKey) {
-                buildList {
-                    if (uiState.hasTmdbKey || uiState.stremioCatalogs.isEmpty()) {
-                        add(
-                            GlassDropdownOption<VodCatalogSource>(
-                                value = VodCatalogSource.TmdbDiscover,
-                                label = VodCatalogSource.TmdbDiscover.label,
+                MinimalFilterMenuDialog(
+                    title = "Collection",
+                    options = options,
+                    selectedValue = uiState.filterState.seasonalCollection,
+                    onSelect = { collection ->
+                        viewModel.applyFilter(
+                            uiState.filterState.copy(
+                                seasonalCollection = collection,
+                                catalogSource = if (collection != SeasonalCollection.NONE) {
+                                    VodCatalogSource.TmdbDiscover
+                                } else {
+                                    uiState.filterState.catalogSource
+                                },
                             ),
                         )
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
+            }
+            "genre" -> {
+                val currentSource = uiState.filterState.catalogSource
+                val options = remember(kind, currentSource) {
+                    val base = if (currentSource is VodCatalogSource.StremioCatalog && currentSource.option.genres.isNotEmpty()) {
+                        currentSource.option.genres
+                    } else {
+                        TmdbGenreCatalog.browseGenres.map { it.label }
                     }
-                    uiState.stremioCatalogs.forEach { option ->
-                        add(
-                            GlassDropdownOption<VodCatalogSource>(
-                                value = VodCatalogSource.StremioCatalog(option),
-                                label = option.displayLabel,
-                                subtitle = if (option.supportsSearch) "Supports search" else null,
+                    listOf(MinimalFilterMenuOption(value = "All", label = "All Genres")) +
+                        base.filterNot { it.equals("All", ignoreCase = true) }
+                            .map { MinimalFilterMenuOption(value = it, label = it) }
+                }
+                val selectedGenre = uiState.filterState.effectiveGenres.firstOrNull() ?: "All"
+                MinimalFilterMenuDialog(
+                    title = "Genre",
+                    options = options,
+                    selectedValue = selectedGenre,
+                    onSelect = { genre ->
+                        val nextSet = if (genre == "All") emptySet() else setOf(genre)
+                        viewModel.applyFilter(
+                            uiState.filterState.copy(
+                                genreLabel = genre,
+                                selectedGenres = nextSet,
                             ),
                         )
-                    }
-                }
-            }
-            val activeStremioSource = draftFilter.catalogSource as? VodCatalogSource.StremioCatalog
-            val genreOptions = remember(activeStremioSource) {
-                val sourceGenres = activeStremioSource?.option?.genres?.takeIf { it.isNotEmpty() }
-                if (sourceGenres != null) {
-                    listOf(GlassDropdownOption(value = "All", label = "All Genres")) +
-                        sourceGenres.map { g -> GlassDropdownOption(value = g, label = g) }
-                } else {
-                    TmdbGenreCatalog.browseGenres.map { option ->
-                        GlassDropdownOption(
-                            value = option.label,
-                            label = if (option.label.equals("All", ignoreCase = true)) "All Genres" else option.label,
-                        )
-                    }
-                }
-            }
-            val selectedGenreLabel = draftFilter.effectiveGenres.firstOrNull() ?: "All Genres"
-
-            // 1. SEASONAL HOLIDAY
-            GlassDropdownField(
-                sectionLabel = "SEASONAL HOLIDAY",
-                selectedLabel = draftFilter.seasonalCollection.label,
-                options = seasonalOptions,
-                selectedValue = draftFilter.seasonalCollection,
-                triggerFocusRequester = firstItemRequester,
-                onSelect = { collection ->
-                    val next = draftFilter.copy(
-                        seasonalCollection = collection,
-                        catalogSource = if (collection != SeasonalCollection.NONE && uiState.hasTmdbKey) {
-                            VodCatalogSource.TmdbDiscover
-                        } else {
-                            draftFilter.catalogSource
-                        },
-                    )
-                    draftFilter = next
-                    viewModel.previewDraftFilter(next)
-                },
-            )
-
-            // 2. GENRE dropdown + quick toggleable genre tag pills
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassDropdownField(
-                    sectionLabel = "GENRE",
-                    selectedLabel = if (draftFilter.effectiveGenres.size > 1) {
-                        draftFilter.effectiveGenres.joinToString(", ")
-                    } else {
-                        selectedGenreLabel
                     },
-                    options = genreOptions,
-                    selectedValue = draftFilter.effectiveGenres.firstOrNull() ?: "All",
-                    onSelect = { chosen ->
-                        val next = draftFilter.withPrimaryGenre(chosen)
-                        draftFilter = next
-                        viewModel.previewDraftFilter(next)
-                    },
+                    onDismiss = { activeFilterMenuId = null },
                 )
-
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    VodBrowseViewModel.QUICK_GENRE_PILLS.forEach { genre ->
-                        val isSelected = draftFilter.effectiveGenres.any { it.equals(genre, ignoreCase = true) }
-                        GlassFilterTagPill(
-                            label = genre,
-                            isSelected = isSelected,
-                            onClick = {
-                                val next = draftFilter.withToggledGenre(genre)
-                                draftFilter = next
-                                viewModel.previewDraftFilter(next)
-                            },
-                            modifier = Modifier.focusProperties {
-                                left = FocusRequester.Cancel
-                            },
-                        )
+            }
+            "catalog" -> {
+                val options = remember(uiState.stremioCatalogs, uiState.hasTmdbKey) {
+                    buildList {
+                        if (uiState.hasTmdbKey) {
+                            add(
+                                MinimalFilterMenuOption<VodCatalogSource>(
+                                    value = VodCatalogSource.TmdbDiscover,
+                                    label = "TMDB Discover",
+                                ),
+                            )
+                        }
+                        uiState.stremioCatalogs.forEach { catalog ->
+                            add(
+                                MinimalFilterMenuOption<VodCatalogSource>(
+                                    value = VodCatalogSource.StremioCatalog(catalog),
+                                    label = catalog.displayLabel,
+                                ),
+                            )
+                        }
                     }
                 }
+                MinimalFilterMenuDialog(
+                    title = "Catalog Source",
+                    options = options,
+                    selectedValue = uiState.filterState.catalogSource,
+                    subtitle = if (uiState.stremioCatalogs.isEmpty()) {
+                        "Add Stremio add-ons in Settings for more catalogs"
+                    } else {
+                        "${uiState.stremioCatalogs.size} add-on catalog(s) available"
+                    },
+                    onSelect = { source ->
+                        viewModel.applyFilter(
+                            uiState.filterState.copy(
+                                catalogSource = source,
+                                seasonalCollection = if (source is VodCatalogSource.StremioCatalog) {
+                                    SeasonalCollection.NONE
+                                } else {
+                                    uiState.filterState.seasonalCollection
+                                },
+                                genreLabel = "All",
+                                selectedGenres = emptySet(),
+                            ),
+                        )
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
             }
-
-            // 3. SORT BY
-            GlassDropdownField(
-                sectionLabel = "SORT BY",
-                selectedLabel = draftFilter.sort.dropdownLabel,
-                options = sortOptions,
-                selectedValue = draftFilter.sort,
-                onSelect = { sortOption ->
-                    val next = draftFilter.copy(sort = sortOption)
-                    draftFilter = next
-                    viewModel.previewDraftFilter(next)
-                },
-            )
-
-            // 4. STREMIO CATALOGS
-            GlassDropdownField(
-                sectionLabel = "STREMIO CATALOGS",
-                selectedLabel = draftFilter.catalogSource.label,
-                options = catalogOptions,
-                selectedValue = draftFilter.catalogSource,
-                helperText = if (uiState.stremioCatalogs.isEmpty()) {
-                    "Add Stremio add-ons in Settings or Web Companion to unlock more catalogs."
-                } else {
-                    "${uiState.stremioCatalogs.size} add-on catalog(s) available"
-                },
-                onSelect = { source ->
-                    val next = draftFilter.copy(
-                        catalogSource = source,
-                        seasonalCollection = if (source is VodCatalogSource.StremioCatalog) {
-                            SeasonalCollection.NONE
-                        } else {
-                            draftFilter.seasonalCollection
-                        },
-                        genreLabel = "All",
-                        selectedGenres = emptySet(),
-                    )
-                    draftFilter = next
-                    viewModel.previewDraftFilter(next)
-                },
-            )
+            "sort" -> {
+                val options = remember {
+                    VodSortOption.entries.map { option ->
+                        MinimalFilterMenuOption(value = option, label = option.dropdownLabel)
+                    }
+                }
+                MinimalFilterMenuDialog(
+                    title = "Sort By",
+                    options = options,
+                    selectedValue = uiState.filterState.sort,
+                    onSelect = { sortOption ->
+                        viewModel.applyFilter(uiState.filterState.copy(sort = sortOption))
+                    },
+                    onDismiss = { activeFilterMenuId = null },
+                )
+            }
         }
     }
 }
@@ -782,6 +770,8 @@ fun VodGridPosterCard(
     modifier: Modifier = Modifier,
     cardWidthDp: Int = 0,
     showDebridBadge: Boolean = false,
+    isWatched: Boolean = false,
+    newEpisodeCount: Int = 0,
     progressFraction: Float = item.progressFraction,
     onClick: () -> Unit,
 ) {
@@ -800,6 +790,8 @@ fun VodGridPosterCard(
         fallbackIcon = fallbackIcon,
         typeBadge = item.typeBadgeLabel,
         showDebridBadge = showDebridBadge,
+        isWatched = isWatched,
+        newEpisodeCount = newEpisodeCount,
         progressFraction = progressFraction,
         modifier = sizedModifier,
         onClick = onClick,

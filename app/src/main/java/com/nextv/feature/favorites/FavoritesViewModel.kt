@@ -9,6 +9,8 @@ import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.feature.vod.VodPosterItem
 import com.nextv.feature.vod.toVodPosterItem
@@ -18,6 +20,8 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -30,6 +34,8 @@ data class ContinueWatchingCardUi(
     val progressFraction: Float,
     val remainingLabel: String,
     val playbackRequest: PlaybackRequest.VodStream,
+    val tmdbId: Int? = null,
+    val newEpisodeCount: Int = 0,
 )
 
 data class FavoriteChannelCardUi(
@@ -45,6 +51,8 @@ data class FavoritesUiState(
     val continueWatching: List<ContinueWatchingCardUi> = emptyList(),
     val favoriteChannels: List<FavoriteChannelCardUi> = emptyList(),
     val watchlistItems: List<VodPosterItem> = emptyList(),
+    val watchedKeys: Set<String> = emptySet(),
+    val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
 )
 
 @HiltViewModel
@@ -55,6 +63,7 @@ class FavoritesViewModel internal constructor(
     private val vodFavoriteDao: VodFavoriteDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
+    watchTrackingRepository: WatchTrackingRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -64,6 +73,7 @@ class FavoritesViewModel internal constructor(
         epgProgramDao: EpgProgramDao,
         vodFavoriteDao: VodFavoriteDao,
         epgQueryHelper: EpgQueryHelper,
+        watchTrackingRepository: WatchTrackingRepository,
     ) : this(
         watchProgressDao = watchProgressDao,
         channelDao = channelDao,
@@ -71,18 +81,59 @@ class FavoritesViewModel internal constructor(
         vodFavoriteDao = vodFavoriteDao,
         epgQueryHelper = epgQueryHelper,
         nowProvider = System::currentTimeMillis,
+        watchTrackingRepository = watchTrackingRepository,
     )
+
+    init {
+        watchTrackingRepository?.let { repo ->
+            viewModelScope.launch {
+                combine(
+                    vodFavoriteDao.getAll(),
+                    watchProgressDao.getRecent(MAX_PROGRESS_ITEMS),
+                ) { favorites, progress ->
+                    buildSet {
+                        favorites.forEach { fav ->
+                            if (fav.mediaType.equals("tv", ignoreCase = true) && fav.tmdbId > 0L) {
+                                add(fav.tmdbId.toInt())
+                            }
+                        }
+                        progress.forEach { prog ->
+                            if (!prog.isCompleted &&
+                                (prog.mediaType.equals("tv", ignoreCase = true) || prog.mediaType.equals("series", ignoreCase = true))
+                            ) {
+                                WatchTrackingKeys.parseSeriesTmdbId(prog.mediaKey)?.let { add(it) }
+                            }
+                        }
+                    }
+                }
+                    .distinctUntilChanged()
+                    .collect { seriesIds ->
+                        if (seriesIds.isNotEmpty()) {
+                            repo.refreshSeriesEpisodeCounts(seriesIds)
+                        }
+                    }
+            }
+        }
+    }
+
+    private val trackingSignalsFlow = combine(
+        watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
+        watchTrackingRepository?.observeUnwatchedEpisodeCounts() ?: flowOf(emptyMap()),
+    ) { watchedKeys, unwatchedCounts ->
+        watchedKeys to unwatchedCounts
+    }
 
     val uiState: StateFlow<FavoritesUiState> = combine(
         watchProgressDao.getRecent(MAX_PROGRESS_ITEMS),
         channelDao.getFavorites(),
         epgProgramDao.observeCount(),
         vodFavoriteDao.getAll(),
-    ) { progressList, favChannels, _, vodFavorites ->
+        trackingSignalsFlow,
+    ) { progressList, favChannels, _, vodFavorites, (watchedKeys, unwatchedCounts) ->
         val nowMs = nowProvider()
         val continueCards = progressList
             .filterNot { it.isCompleted }
-            .map { it.toContinueCard() }
+            .map { it.toContinueCard(unwatchedCounts) }
 
         val epgIds = favChannels.mapNotNull { it.effectiveEpgChannelId }
         val programsByEpgId = if (epgIds.isEmpty()) {
@@ -129,6 +180,8 @@ class FavoritesViewModel internal constructor(
             continueWatching = continueCards,
             favoriteChannels = channelCards,
             watchlistItems = watchlistCards,
+            watchedKeys = watchedKeys,
+            unwatchedEpisodeCounts = unwatchedCounts,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -154,7 +207,9 @@ class FavoritesViewModel internal constructor(
         }
     }
 
-    private fun WatchProgressEntity.toContinueCard(): ContinueWatchingCardUi {
+    private fun WatchProgressEntity.toContinueCard(
+        unwatchedCounts: Map<Int, Int>,
+    ): ContinueWatchingCardUi {
         val fraction = if (durationMs > 0L) {
             (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
@@ -166,6 +221,12 @@ class FavoritesViewModel internal constructor(
         } else {
             "Resume ${formatDurationMs(positionMs)}"
         }
+        val epCoords = WatchTrackingKeys.parseEpisodeCoords(mediaKey)
+        val seriesTmdbId = epCoords?.first ?: WatchTrackingKeys.parseSeriesTmdbId(mediaKey)
+        val isSeries = epCoords != null ||
+            mediaType.equals("tv", ignoreCase = true) ||
+            mediaType.equals("series", ignoreCase = true)
+        val newEpCount = if (isSeries && seriesTmdbId != null) unwatchedCounts[seriesTmdbId] ?: 0 else 0
         return ContinueWatchingCardUi(
             mediaKey = mediaKey,
             title = title,
@@ -182,6 +243,8 @@ class FavoritesViewModel internal constructor(
                 resumePositionMs = positionMs,
                 mediaType = mediaType,
             ),
+            tmdbId = seriesTmdbId,
+            newEpisodeCount = newEpCount,
         )
     }
 

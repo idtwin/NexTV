@@ -15,6 +15,7 @@ import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbGenreCatalog
+import com.nextv.data.metadata.WatchTrackingRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -57,6 +58,8 @@ data class VodBrowseUiState(
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
     val favoriteKeys: Set<String> = emptySet(),
+    val watchedKeys: Set<String> = emptySet(),
+    val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
     val pendingDetailNav: PendingVodDetailNav? = null,
 ) {
     val canBrowse: Boolean
@@ -101,6 +104,7 @@ class VodBrowseViewModel internal constructor(
     private val addonRepository: AddonRepository? = null,
     private val nowDateProvider: () -> LocalDate = LocalDate::now,
     private val previewDebounceMs: Long = PREVIEW_DEBOUNCE_MS,
+    watchTrackingRepository: WatchTrackingRepository? = null,
 ) : ViewModel() {
 
     @Inject
@@ -110,6 +114,7 @@ class VodBrowseViewModel internal constructor(
         vodFavoriteDao: VodFavoriteDao,
         watchProgressDao: WatchProgressDao,
         addonRepository: AddonRepository,
+        watchTrackingRepository: WatchTrackingRepository,
     ) : this(
         tmdbApiClient = tmdbApiClient,
         vaultRepository = vaultRepository,
@@ -118,6 +123,7 @@ class VodBrowseViewModel internal constructor(
         nowProvider = System::currentTimeMillis,
         addonRepository = addonRepository,
         nowDateProvider = LocalDate::now,
+        watchTrackingRepository = watchTrackingRepository,
     )
 
     private val rawState = MutableStateFlow(VodCatalogRawState())
@@ -132,13 +138,23 @@ class VodBrowseViewModel internal constructor(
     private var resolveDetailJob: Job? = null
     private var cachedApiKey: String = ""
 
+    private val trackingSignalsFlow = combine(
+        watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
+        watchTrackingRepository?.observeUnwatchedEpisodeCounts() ?: flowOf(emptyMap()),
+    ) { watchedKeys, unwatchedCounts ->
+        watchedKeys to unwatchedCounts
+    }
+
     val uiState: StateFlow<VodBrowseUiState> = combine(
         rawState,
         vaultRepository.secrets,
         vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
         watchProgressDao?.getRecent(20) ?: flowOf(emptyList()),
-        stremioCatalogsFlow,
-    ) { raw, secrets, favorites, progressList, catalogs ->
+        combine(stremioCatalogsFlow, trackingSignalsFlow) { catalogs, tracking ->
+            catalogs to tracking
+        },
+    ) { raw, secrets, favorites, progressList, (catalogs, tracking) ->
+        val (watchedKeys, unwatchedCounts) = tracking
         val progressMap = buildProgressMap(progressList)
         val enrichedItems = raw.items.map { item ->
             val progress = progressMap[item.mediaKey] ?: 0f
@@ -168,6 +184,8 @@ class VodBrowseViewModel internal constructor(
             lastFocusedMediaKey = raw.lastFocusedMediaKey,
             lastFocusedTmdbId = raw.lastFocusedTmdbId,
             favoriteKeys = favorites.mapTo(HashSet(favorites.size)) { it.mediaKey },
+            watchedKeys = watchedKeys,
+            unwatchedEpisodeCounts = unwatchedCounts,
             pendingDetailNav = raw.pendingDetailNav,
         )
     }.stateIn(

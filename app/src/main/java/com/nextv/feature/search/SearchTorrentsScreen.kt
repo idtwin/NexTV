@@ -1,15 +1,14 @@
 package com.nextv.feature.search
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -21,9 +20,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudQueue
@@ -31,7 +27,6 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -45,20 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -73,9 +56,23 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.metadata.SeasonalCollection
+import com.nextv.data.metadata.WatchTrackingKeys
+import com.nextv.feature.livetv.LiveTvSortOption
+import com.nextv.feature.livetv.LiveTvUiState
+import com.nextv.feature.vod.VodCatalogSource
 import com.nextv.feature.vod.VodGridPosterCard
+import com.nextv.feature.vod.VodPosterItem
+import com.nextv.feature.vod.VodSortOption
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.EditorialUnderlineTabs
+import com.nextv.ui.components.HairlineFilterItem
+import com.nextv.ui.components.HairlineFilterStrip
+import com.nextv.ui.components.MinimalFilterMenuDialog
+import com.nextv.ui.components.MinimalFilterMenuOption
+import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
 import com.nextv.ui.theme.NexTVBorder
@@ -84,9 +81,10 @@ import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
 import com.nextv.ui.theme.NexTVSurface
 import com.nextv.ui.theme.NexTVSurfaceElevated
-import com.nextv.ui.theme.NexTVTextMuted
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+
+private const val SEARCH_GRID_COLUMNS = 5
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -100,11 +98,23 @@ fun SearchTorrentsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var torrentPendingDelete by remember { mutableStateOf<RdTorrentItemUi?>(null) }
-    val vodRowRequester = remember { FocusRequester() }
-    val firstVodRequester = remember { FocusRequester() }
-    val filterChipRequesters = remember { SearchFilterTab.entries.associateWith { FocusRequester() } }
-    val activeFilterChipRequester = filterChipRequesters.getValue(uiState.selectedFilter)
-    val clearButtonRequester = remember { FocusRequester() }
+    var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
+    var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
+    var wasFilterMenuOpen by remember { mutableStateOf(false) }
+
+    val tabRequesters = remember { SearchFilterTab.entries.associateWith { FocusRequester() } }
+    val activeTabRequester = tabRequesters.getValue(uiState.selectedFilter)
+    val filterItemRequesters = remember {
+        mapOf(
+            "collection" to FocusRequester(),
+            "genre" to FocusRequester(),
+            "catalog" to FocusRequester(),
+            "sort" to FocusRequester(),
+            "profile" to FocusRequester(),
+            "category" to FocusRequester(),
+            "liveSort" to FocusRequester(),
+        )
+    }
 
     LaunchedEffect(uiState.pendingPlaybackRequest) {
         val req = uiState.pendingPlaybackRequest ?: return@LaunchedEffect
@@ -112,77 +122,178 @@ fun SearchTorrentsScreen(
         viewModel.consumePlaybackRequest()
     }
 
-    val showLive = uiState.selectedFilter == SearchFilterTab.ALL ||
-        uiState.selectedFilter == SearchFilterTab.LIVE_TV
-    val showVod = uiState.selectedFilter == SearchFilterTab.ALL ||
-        uiState.selectedFilter == SearchFilterTab.VOD
-    val showTorrents = uiState.selectedFilter == SearchFilterTab.ALL ||
-        uiState.selectedFilter == SearchFilterTab.TORRENTS
+    LaunchedEffect(activeFilterMenuId) {
+        val isOpen = activeFilterMenuId != null
+        if (wasFilterMenuOpen && !isOpen) {
+            withFrameNanos { }
+            val fallback = when (uiState.selectedFilter) {
+                SearchFilterTab.LIVE_TV -> filterItemRequesters.getValue("profile")
+                else -> filterItemRequesters.getValue("collection")
+            }
+            val target = lastFilterMenuTriggerId?.let { filterItemRequesters[it] } ?: fallback
+            runCatching { target.requestFocus() }
+        }
+        wasFilterMenuOpen = isOpen
+    }
+
+    val isSearchingVod = uiState.query.trim().length >= 2
+    val movieItems = remember(uiState.vodMatches, uiState.browseMovies, uiState.vodFilter, isSearchingVod) {
+        if (isSearchingVod) {
+            viewModel.filterVodItemsForDisplay(uiState.vodMatches, mediaTypeFilter = "movie")
+        } else {
+            uiState.browseMovies
+        }
+    }
+    val seriesItems = remember(uiState.vodMatches, uiState.browseSeries, uiState.vodFilter, isSearchingVod) {
+        if (isSearchingVod) {
+            viewModel.filterVodItemsForDisplay(uiState.vodMatches, mediaTypeFilter = "tv")
+        } else {
+            uiState.browseSeries
+        }
+    }
+
+    val showVodFilterStrip = uiState.selectedFilter == SearchFilterTab.MOVIES || uiState.selectedFilter == SearchFilterTab.SERIES
+    val showLiveFilterStrip = uiState.selectedFilter == SearchFilterTab.LIVE_TV
+    val firstStripRequester = when {
+        showVodFilterStrip -> filterItemRequesters.getValue("collection")
+        showLiveFilterStrip -> filterItemRequesters.getValue("profile")
+        else -> null
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
-            .padding(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .background(CinematicGlass.ObsidianGround)
+            .focusProperties { canFocus = activeFilterMenuId == null }
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
+        // 1. Borderless underline search bar
+        MinimalUnderlineSearchBar(
+            query = uiState.query,
+            onQueryChange = viewModel::updateQuery,
+            onClear = viewModel::clearQuery,
+            placeholder = "Search movies, series, Live TV channels, or Real-Debrid torrents...",
+            searchFocusRequester = contentFocusRequester,
+            leftFocusRequester = railFocusRequester,
+            downFocusRequester = activeTabRequester,
+            height = 40.dp,
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SearchQueryInputBox(
-                query = uiState.query,
-                onQueryChange = viewModel::updateQuery,
-                boxFocusRequester = contentFocusRequester,
-                leftFocusRequester = railFocusRequester,
-                downFocusRequester = activeFilterChipRequester,
-                rightFocusRequester = clearButtonRequester.takeIf { uiState.query.isNotEmpty() },
-                modifier = Modifier.weight(1f),
-            )
+        )
 
-            if (uiState.query.isNotEmpty()) {
-                CompactSearchActionButton(
-                    label = "Clear",
-                    icon = Icons.Rounded.Close,
-                    accentColor = NexTVTextPrimary,
-                    modifier = Modifier
-                        .focusRequester(clearButtonRequester)
-                        .focusProperties {
-                            left = contentFocusRequester
-                            down = activeFilterChipRequester
-                        },
-                    onClick = {
-                        viewModel.clearQuery()
-                        runCatching { contentFocusRequester.requestFocus() }
+        // 2. Clean text-only underlined tabs
+        EditorialUnderlineTabs(
+            tabs = SearchFilterTab.entries,
+            selectedTab = uiState.selectedFilter,
+            labelProvider = { it.label },
+            onSelect = viewModel::selectFilter,
+            tabRequesters = tabRequesters,
+            leftFocusRequester = railFocusRequester,
+            upFocusRequester = contentFocusRequester,
+            downFocusRequester = firstStripRequester,
+        )
+
+        // 3. Contextual flat hairline filter strip
+        if (showVodFilterStrip) {
+            val activeGenreLabel = when {
+                uiState.vodFilter.effectiveGenres.isEmpty() -> "Genre: All"
+                else -> "Genre: ${uiState.vodFilter.effectiveGenres.first()}"
+            }
+            val vodStripItems = listOf(
+                HairlineFilterItem(
+                    id = "collection",
+                    label = if (uiState.vodFilter.seasonalCollection == SeasonalCollection.NONE) {
+                        "Collection: All"
+                    } else {
+                        uiState.vodFilter.seasonalCollection.label
                     },
-                )
-            }
+                    isActive = uiState.vodFilter.seasonalCollection != SeasonalCollection.NONE,
+                    onClick = {
+                        lastFilterMenuTriggerId = "collection"
+                        activeFilterMenuId = "collection"
+                    },
+                ),
+                HairlineFilterItem(
+                    id = "genre",
+                    label = activeGenreLabel,
+                    isActive = uiState.vodFilter.effectiveGenres.isNotEmpty(),
+                    onClick = {
+                        lastFilterMenuTriggerId = "genre"
+                        activeFilterMenuId = "genre"
+                    },
+                ),
+                HairlineFilterItem(
+                    id = "catalog",
+                    label = uiState.vodFilter.catalogSource.label,
+                    isActive = uiState.vodFilter.catalogSource is VodCatalogSource.StremioCatalog,
+                    onClick = {
+                        lastFilterMenuTriggerId = "catalog"
+                        activeFilterMenuId = "catalog"
+                    },
+                ),
+                HairlineFilterItem(
+                    id = "sort",
+                    label = "Sort: ${uiState.vodFilter.sort.label}",
+                    isActive = uiState.vodFilter.sort != VodSortOption.TRENDING,
+                    onClick = {
+                        lastFilterMenuTriggerId = "sort"
+                        activeFilterMenuId = "sort"
+                    },
+                ),
+            )
+            HairlineFilterStrip(
+                items = vodStripItems,
+                itemRequesters = filterItemRequesters,
+                leftFocusRequester = railFocusRequester,
+                showReset = !uiState.vodFilter.isDefault,
+                onReset = viewModel::resetVodFilter,
+                upFocusRequester = activeTabRequester,
+                height = 28.dp,
+            )
+        } else if (showLiveFilterStrip) {
+            val activeProfileName = uiState.liveProfileOptions.firstOrNull { it.id == uiState.liveFilter.profileId }?.name ?: "All"
+            val activeCategoryName = uiState.liveCategoryOptions.firstOrNull { it.id == uiState.liveFilter.categoryId }?.name ?: "All"
+            val liveStripItems = listOf(
+                HairlineFilterItem(
+                    id = "profile",
+                    label = "Profile: $activeProfileName",
+                    isActive = uiState.liveFilter.profileId != null,
+                    onClick = {
+                        lastFilterMenuTriggerId = "profile"
+                        activeFilterMenuId = "profile"
+                    },
+                ),
+                HairlineFilterItem(
+                    id = "category",
+                    label = "Category: $activeCategoryName",
+                    isActive = uiState.liveFilter.categoryId != LiveTvUiState.ALL_CATEGORY_ID,
+                    onClick = {
+                        lastFilterMenuTriggerId = "category"
+                        activeFilterMenuId = "category"
+                    },
+                ),
+                HairlineFilterItem(
+                    id = "liveSort",
+                    label = "Sort: ${uiState.liveFilter.sortOption.label}",
+                    isActive = uiState.liveFilter.sortOption != LiveTvSortOption.CHANNEL_NUMBER,
+                    onClick = {
+                        lastFilterMenuTriggerId = "liveSort"
+                        activeFilterMenuId = "liveSort"
+                    },
+                ),
+            )
+            HairlineFilterStrip(
+                items = liveStripItems,
+                itemRequesters = filterItemRequesters,
+                leftFocusRequester = railFocusRequester,
+                showReset = !uiState.liveFilter.isDefault,
+                onReset = viewModel::resetLiveFilter,
+                upFocusRequester = activeTabRequester,
+                height = 28.dp,
+            )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SearchFilterTab.entries.forEachIndexed { index, tab ->
-                val isSelected = uiState.selectedFilter == tab
-                SearchFilterChip(
-                    label = tab.label,
-                    isSelected = isSelected,
-                    modifier = Modifier
-                        .focusRequester(filterChipRequesters.getValue(tab))
-                        .focusProperties {
-                            up = contentFocusRequester
-                            if (index == 0) {
-                                left = railFocusRequester
-                            }
-                        },
-                    onClick = { viewModel.selectFilter(tab) },
-                )
-            }
-        }
-
+        // 4. Main Results Area
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
@@ -190,67 +301,192 @@ fun SearchTorrentsScreen(
             contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            if (showLive) {
-                item(key = "live_search_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            when (uiState.selectedFilter) {
+                SearchFilterTab.MOVIES -> {
+                    item(key = "movies_grid_header") {
+                        SearchSectionHeader(
+                            title = if (isSearchingVod) "MOVIE RESULTS" else "MOVIES",
+                            accentColor = NexTVAmber,
+                            trailingLabel = when {
+                                uiState.isSearchingVod || uiState.isBrowsingVod -> "Loading..."
+                                movieItems.isNotEmpty() -> "${movieItems.size} titles"
+                                else -> null
+                            },
+                        )
+                    }
+                    when {
+                        !uiState.hasTmdbKey && uiState.vodFilter.catalogSource is VodCatalogSource.TmdbDiscover -> {
+                            item(key = "movies_no_tmdb") {
+                                ClickableSetupBanner(
+                                    title = "TMDB Key Required",
+                                    subtitle = "Add your personal TMDB API key in Settings to browse and search movies.",
+                                    actionLabel = "Open Settings",
+                                    modifier = Modifier.focusProperties { left = railFocusRequester },
+                                    onClick = onOpenSettings,
+                                )
+                            }
+                        }
+                        movieItems.isEmpty() && !uiState.isSearchingVod && !uiState.isBrowsingVod -> {
+                            item(key = "movies_empty") {
+                                SearchInfoBanner(text = uiState.vodSearchError ?: "No movies match your search or filters.")
+                            }
+                        }
+                        else -> {
+                            val rows = movieItems.chunked(SEARCH_GRID_COLUMNS)
+                            itemsIndexed(rows, key = { idx, _ -> "movie_row_$idx" }) { _, rowItems ->
+                                SearchPosterGridRow(
+                                    rowItems = rowItems,
+                                    uiState = uiState,
+                                    railFocusRequester = railFocusRequester,
+                                    onOpenVodDetail = onOpenVodDetail,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SearchFilterTab.SERIES -> {
+                    item(key = "series_grid_header") {
+                        SearchSectionHeader(
+                            title = if (isSearchingVod) "SERIES RESULTS" else "SERIES",
+                            accentColor = NexTVAmber,
+                            trailingLabel = when {
+                                uiState.isSearchingVod || uiState.isBrowsingVod -> "Loading..."
+                                seriesItems.isNotEmpty() -> "${seriesItems.size} titles"
+                                else -> null
+                            },
+                        )
+                    }
+                    when {
+                        !uiState.hasTmdbKey && uiState.vodFilter.catalogSource is VodCatalogSource.TmdbDiscover -> {
+                            item(key = "series_no_tmdb") {
+                                ClickableSetupBanner(
+                                    title = "TMDB Key Required",
+                                    subtitle = "Add your personal TMDB API key in Settings to browse and search TV series.",
+                                    actionLabel = "Open Settings",
+                                    modifier = Modifier.focusProperties { left = railFocusRequester },
+                                    onClick = onOpenSettings,
+                                )
+                            }
+                        }
+                        seriesItems.isEmpty() && !uiState.isSearchingVod && !uiState.isBrowsingVod -> {
+                            item(key = "series_empty") {
+                                SearchInfoBanner(text = uiState.vodSearchError ?: "No TV series match your search or filters.")
+                            }
+                        }
+                        else -> {
+                            val rows = seriesItems.chunked(SEARCH_GRID_COLUMNS)
+                            itemsIndexed(rows, key = { idx, _ -> "series_row_$idx" }) { _, rowItems ->
+                                SearchPosterGridRow(
+                                    rowItems = rowItems,
+                                    uiState = uiState,
+                                    railFocusRequester = railFocusRequester,
+                                    onOpenVodDetail = onOpenVodDetail,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                SearchFilterTab.LIVE_TV -> {
+                    item(key = "live_tab_header") {
                         SearchSectionHeader(
                             title = "LIVE TV CHANNELS",
                             accentColor = NexTVLiveRed,
-                            trailingLabel = if (uiState.query.isNotBlank()) {
-                                "${uiState.channelMatches.size} matches"
-                            } else {
-                                null
-                            },
+                            trailingLabel = "${uiState.filteredLiveChannels.size} channels",
                         )
-
-                        when {
-                            uiState.query.isBlank() -> {
-                                SearchInfoBanner(
-                                    text = "Type at least 1 character to search synced IPTV channel names locally.",
-                                )
-                            }
-
-                            uiState.channelMatches.isEmpty() -> {
-                                SearchInfoBanner(
-                                    text = "No Live TV channels match \"${uiState.query.trim()}\".",
-                                )
-                            }
-
-                            else -> {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    itemsIndexed(
-                                        items = uiState.channelMatches,
-                                        key = { _, channel -> channel.id },
-                                    ) { index, channel ->
-                                        SearchLiveChannelCard(
-                                            channel = channel,
-                                            modifier = if (index == 0) {
-                                                Modifier.focusProperties { left = railFocusRequester }
-                                            } else {
-                                                Modifier
-                                            },
-                                            onClick = {
-                                                onLaunchPlayback(
-                                                    PlaybackRequest.LiveChannel(
-                                                        channelId = channel.id,
-                                                        streamUrl = channel.streamUrl,
-                                                        channelName = channel.name,
-                                                        logoUrl = channel.logoUrl,
-                                                    ),
-                                                )
-                                            },
-                                        )
-                                    }
+                    }
+                    if (uiState.filteredLiveChannels.isEmpty()) {
+                        item(key = "live_tab_empty") {
+                            SearchInfoBanner(text = "No Live TV channels match your search or filters.")
+                        }
+                    } else {
+                        val rows = uiState.filteredLiveChannels.chunked(3)
+                        itemsIndexed(rows, key = { idx, _ -> "live_row_$idx" }) { _, rowChannels ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowChannels.forEachIndexed { colIdx, channel ->
+                                    SearchLiveChannelCard(
+                                        channel = channel,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .then(
+                                                if (colIdx == 0) Modifier.focusProperties { left = railFocusRequester } else Modifier,
+                                            ),
+                                        onClick = {
+                                            onLaunchPlayback(
+                                                PlaybackRequest.LiveChannel(
+                                                    channelId = channel.id,
+                                                    streamUrl = channel.streamUrl,
+                                                    channelName = channel.effectiveName,
+                                                    logoUrl = channel.logoUrl,
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }
+                                repeat((3 - rowChannels.size).coerceAtLeast(0)) {
+                                    Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
                     }
                 }
-            }
 
-            if (showVod) {
-                item(key = "vod_search_section") {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SearchFilterTab.TORRENTS -> {
+                    renderTorrentsSection(
+                        uiState = uiState,
+                        railFocusRequester = railFocusRequester,
+                        onOpenSettings = onOpenSettings,
+                        onRefresh = viewModel::refreshTorrents,
+                        onPlay = viewModel::playTorrent,
+                        onRequestDelete = { torrentPendingDelete = it },
+                    )
+                }
+
+                SearchFilterTab.ALL -> {
+                    // Live TV horizontal strip
+                    item(key = "all_live_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            SearchSectionHeader(
+                                title = "LIVE TV CHANNELS",
+                                accentColor = NexTVLiveRed,
+                                trailingLabel = if (uiState.query.isNotBlank()) "${uiState.channelMatches.size} matches" else null,
+                            )
+                            when {
+                                uiState.query.isBlank() -> SearchInfoBanner(text = "Type at least 1 character to search synced IPTV channel names locally.")
+                                uiState.channelMatches.isEmpty() -> SearchInfoBanner(text = "No Live TV channels match \"${uiState.query.trim()}\".")
+                                else -> {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        itemsIndexed(
+                                            items = uiState.channelMatches,
+                                            key = { _, channel -> channel.id },
+                                        ) { index, channel ->
+                                            SearchLiveChannelCard(
+                                                channel = channel,
+                                                modifier = if (index == 0) Modifier.focusProperties { left = railFocusRequester } else Modifier,
+                                                onClick = {
+                                                    onLaunchPlayback(
+                                                        PlaybackRequest.LiveChannel(
+                                                            channelId = channel.id,
+                                                            streamUrl = channel.streamUrl,
+                                                            channelName = channel.effectiveName,
+                                                            logoUrl = channel.logoUrl,
+                                                        ),
+                                                    )
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 5-column TMDB Movies & Series poster grid
+                    item(key = "all_vod_header") {
                         SearchSectionHeader(
                             title = "MOVIES & SERIES (TMDB)",
                             accentColor = NexTVAmber,
@@ -260,9 +496,10 @@ fun SearchTorrentsScreen(
                                 else -> null
                             },
                         )
-
-                        when {
-                            !uiState.hasTmdbKey -> {
+                    }
+                    when {
+                        !uiState.hasTmdbKey -> {
+                            item(key = "all_no_tmdb") {
                                 ClickableSetupBanner(
                                     title = "TMDB Search Unavailable",
                                     subtitle = "Add your personal TMDB API key in Settings to search movies and series.",
@@ -271,151 +508,179 @@ fun SearchTorrentsScreen(
                                     onClick = onOpenSettings,
                                 )
                             }
-
-                            uiState.query.trim().length < 2 -> {
-                                SearchInfoBanner(
-                                    text = "Type at least 2 characters to search TMDB movies and TV series.",
-                                )
-                            }
-
-                            uiState.vodSearchError != null -> {
-                                SearchInfoBanner(
-                                    text = uiState.vodSearchError.orEmpty(),
-                                    isError = true,
-                                )
-                            }
-
-                            uiState.vodMatches.isEmpty() && !uiState.isSearchingVod -> {
-                                SearchInfoBanner(
-                                    text = "No TMDB movies or series found for \"${uiState.query.trim()}\".",
-                                )
-                            }
-
-                            uiState.vodMatches.isNotEmpty() -> {
-                                LazyRow(
-                                    modifier = Modifier
-                                        .focusRequester(vodRowRequester)
-                                        .focusRestorer(firstVodRequester),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = uiState.vodMatches,
-                                        key = { _, item -> item.mediaKey },
-                                    ) { index, item ->
-                                        VodGridPosterCard(
-                                            item = item,
-                                            cardWidthDp = 122,
-                                            modifier = Modifier
-                                                .then(
-                                                    if (index == 0) {
-                                                        Modifier
-                                                            .focusRequester(firstVodRequester)
-                                                            .focusProperties { left = railFocusRequester }
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                ),
-                                            onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
-                                        )
-                                    }
-                                }
+                        }
+                        !isSearchingVod -> {
+                            item(key = "all_vod_hint") {
+                                SearchInfoBanner(text = "Type at least 2 characters to search TMDB movies and TV series.")
                             }
                         }
+                        uiState.vodSearchError != null -> {
+                            item(key = "all_vod_error") {
+                                SearchInfoBanner(text = uiState.vodSearchError.orEmpty(), isError = true)
+                            }
+                        }
+                        uiState.vodMatches.isEmpty() && !uiState.isSearchingVod -> {
+                            item(key = "all_vod_empty") {
+                                SearchInfoBanner(text = "No TMDB movies or series found for \"${uiState.query.trim()}\".")
+                            }
+                        }
+                        else -> {
+                            val rows = uiState.vodMatches.chunked(SEARCH_GRID_COLUMNS)
+                            itemsIndexed(rows, key = { idx, _ -> "all_vod_row_$idx" }) { _, rowItems ->
+                                SearchPosterGridRow(
+                                    rowItems = rowItems,
+                                    uiState = uiState,
+                                    railFocusRequester = railFocusRequester,
+                                    onOpenVodDetail = onOpenVodDetail,
+                                )
+                            }
+                        }
+                    }
+
+                    renderTorrentsSection(
+                        uiState = uiState,
+                        railFocusRequester = railFocusRequester,
+                        onOpenSettings = onOpenSettings,
+                        onRefresh = viewModel::refreshTorrents,
+                        onPlay = viewModel::playTorrent,
+                        onRequestDelete = { torrentPendingDelete = it },
+                    )
+                }
+            }
+        }
+    }
+
+    // Minimal filter menu dialogs (apply immediately)
+    when (activeFilterMenuId) {
+        "collection" -> {
+            val options = remember {
+                SeasonalCollection.entries.map { MinimalFilterMenuOption(value = it, label = it.label) }
+            }
+            MinimalFilterMenuDialog(
+                title = "Collection",
+                options = options,
+                selectedValue = uiState.vodFilter.seasonalCollection,
+                onSelect = { collection ->
+                    viewModel.applyVodFilter(
+                        uiState.vodFilter.copy(
+                            seasonalCollection = collection,
+                            catalogSource = if (collection != SeasonalCollection.NONE) {
+                                VodCatalogSource.TmdbDiscover
+                            } else {
+                                uiState.vodFilter.catalogSource
+                            },
+                        ),
+                    )
+                },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "genre" -> {
+            val options = remember(uiState.vodFilter.catalogSource) {
+                val src = uiState.vodFilter.catalogSource
+                val base = if (src is VodCatalogSource.StremioCatalog && src.option.genres.isNotEmpty()) {
+                    src.option.genres
+                } else {
+                    SearchViewModel.defaultGenreLabels
+                }
+                listOf(MinimalFilterMenuOption(value = "All", label = "All Genres")) +
+                    base.filterNot { it.equals("All", ignoreCase = true) }
+                        .map { MinimalFilterMenuOption(value = it, label = it) }
+            }
+            MinimalFilterMenuDialog(
+                title = "Genre",
+                options = options,
+                selectedValue = uiState.vodFilter.effectiveGenres.firstOrNull() ?: "All",
+                onSelect = { genre ->
+                    viewModel.applyVodFilter(
+                        uiState.vodFilter.copy(
+                            genreLabel = genre,
+                            selectedGenres = if (genre == "All") emptySet() else setOf(genre),
+                        ),
+                    )
+                },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "catalog" -> {
+            val options = remember(uiState.stremioCatalogs, uiState.hasTmdbKey) {
+                buildList {
+                    if (uiState.hasTmdbKey) {
+                        add(MinimalFilterMenuOption<VodCatalogSource>(value = VodCatalogSource.TmdbDiscover, label = "TMDB Discover"))
+                    }
+                    uiState.stremioCatalogs.forEach { cat ->
+                        add(MinimalFilterMenuOption<VodCatalogSource>(value = VodCatalogSource.StremioCatalog(cat), label = cat.displayLabel))
                     }
                 }
             }
-
-            if (showTorrents) {
-                item(key = "rd_torrents_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val activeLabel = if (uiState.hasRealDebridToken && uiState.activeTorrentsLimit > 0) {
-                            "Active: ${uiState.activeTorrentsNb} / ${uiState.activeTorrentsLimit}"
-                        } else if (uiState.hasRealDebridToken) {
-                            "${uiState.filteredTorrents.size} torrent(s)"
-                        } else {
-                            null
-                        }
-                        SearchSectionHeader(
-                            title = "MY REAL-DEBRID TORRENTS",
-                            accentColor = NexTVConnectedGreen,
-                            trailingLabel = activeLabel,
-                            modifier = Modifier.weight(1f),
-                        )
-
-                        if (uiState.hasRealDebridToken) {
-                            CompactSearchActionButton(
-                                label = if (uiState.isLoadingTorrents) "Refreshing..." else "Refresh",
-                                icon = Icons.Rounded.Refresh,
-                                accentColor = NexTVAmber,
-                                onClick = viewModel::refreshTorrents,
-                            )
-                        }
-                    }
-                }
-
-                when {
-                    !uiState.hasRealDebridToken -> {
-                        item(key = "rd_unconfigured") {
-                            ClickableSetupBanner(
-                                title = "Real-Debrid Cloud Disconnected",
-                                subtitle = "Link your Real-Debrid API token in Settings to list, unrestrict, and manage your cloud torrents.",
-                                actionLabel = "Open Settings",
-                                modifier = Modifier.focusProperties { left = railFocusRequester },
-                                onClick = onOpenSettings,
-                            )
-                        }
-                    }
-
-                    uiState.torrentsError != null && uiState.filteredTorrents.isEmpty() -> {
-                        item(key = "rd_error") {
-                            SearchInfoBanner(
-                                text = uiState.torrentsError.orEmpty(),
-                                isError = true,
-                            )
-                        }
-                    }
-
-                    uiState.filteredTorrents.isEmpty() && !uiState.isLoadingTorrents -> {
-                        item(key = "rd_empty") {
-                            SearchInfoBanner(
-                                text = if (uiState.query.isBlank()) {
-                                    "Your Real-Debrid torrent list is empty."
-                                } else {
-                                    "No Real-Debrid torrents match \"${uiState.query.trim()}\"."
-                                },
-                            )
-                        }
-                    }
-
-                    else -> {
-                        if (!uiState.torrentActionError.isNullOrBlank()) {
-                            item(key = "rd_action_error") {
-                                SearchInfoBanner(
-                                    text = uiState.torrentActionError.orEmpty(),
-                                    isError = true,
-                                )
-                            }
-                        }
-
-                        itemsIndexed(
-                            items = uiState.filteredTorrents,
-                            key = { _, torrent -> torrent.id },
-                        ) { _, torrent ->
-                            RdTorrentRow(
-                                torrent = torrent,
-                                isBusy = uiState.actionTorrentId == torrent.id,
-                                railFocusRequester = railFocusRequester,
-                                onPlay = { viewModel.playTorrent(torrent) },
-                                onRequestDelete = { torrentPendingDelete = torrent },
-                            )
-                        }
-                    }
-                }
+            MinimalFilterMenuDialog(
+                title = "Catalog Source",
+                options = options,
+                selectedValue = uiState.vodFilter.catalogSource,
+                onSelect = { source ->
+                    viewModel.applyVodFilter(
+                        uiState.vodFilter.copy(
+                            catalogSource = source,
+                            seasonalCollection = if (source is VodCatalogSource.StremioCatalog) SeasonalCollection.NONE else uiState.vodFilter.seasonalCollection,
+                            genreLabel = "All",
+                            selectedGenres = emptySet(),
+                        ),
+                    )
+                },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "sort" -> {
+            val options = remember {
+                VodSortOption.entries.map { MinimalFilterMenuOption(value = it, label = it.dropdownLabel) }
             }
+            MinimalFilterMenuDialog(
+                title = "Sort By",
+                options = options,
+                selectedValue = uiState.vodFilter.sort,
+                onSelect = { sort -> viewModel.applyVodFilter(uiState.vodFilter.copy(sort = sort)) },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "profile" -> {
+            val options = remember(uiState.liveProfileOptions) {
+                uiState.liveProfileOptions.map { MinimalFilterMenuOption(value = it.id, label = it.name) }
+            }
+            MinimalFilterMenuDialog(
+                title = "IPTV Profile",
+                options = options,
+                selectedValue = uiState.liveFilter.profileId,
+                onSelect = { profileId ->
+                    viewModel.applyLiveFilter(
+                        uiState.liveFilter.copy(profileId = profileId, categoryId = LiveTvUiState.ALL_CATEGORY_ID),
+                    )
+                },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "category" -> {
+            val options = remember(uiState.liveCategoryOptions) {
+                uiState.liveCategoryOptions.map { MinimalFilterMenuOption(value = it.id, label = it.name, subtitle = "${it.channelCount} channels") }
+            }
+            MinimalFilterMenuDialog(
+                title = "Category",
+                options = options,
+                selectedValue = uiState.liveFilter.categoryId,
+                onSelect = { catId -> viewModel.applyLiveFilter(uiState.liveFilter.copy(categoryId = catId)) },
+                onDismiss = { activeFilterMenuId = null },
+            )
+        }
+        "liveSort" -> {
+            val options = remember {
+                LiveTvSortOption.entries.map { MinimalFilterMenuOption(value = it, label = it.label) }
+            }
+            MinimalFilterMenuDialog(
+                title = "Sort Channels",
+                options = options,
+                selectedValue = uiState.liveFilter.sortOption,
+                onSelect = { sort -> viewModel.applyLiveFilter(uiState.liveFilter.copy(sortOption = sort)) },
+                onDismiss = { activeFilterMenuId = null },
+            )
         }
     }
 
@@ -431,262 +696,130 @@ fun SearchTorrentsScreen(
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun SearchQueryInputBox(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    boxFocusRequester: FocusRequester,
-    leftFocusRequester: FocusRequester,
-    downFocusRequester: FocusRequester,
-    rightFocusRequester: FocusRequester?,
-    modifier: Modifier = Modifier,
+private fun SearchPosterGridRow(
+    rowItems: List<VodPosterItem>,
+    uiState: SearchUiState,
+    railFocusRequester: FocusRequester,
+    onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
 ) {
-    var isBoxFocused by remember { mutableStateOf(false) }
-    var isEditing by remember { mutableStateOf(false) }
-    var wasTextFieldFocused by remember { mutableStateOf(false) }
-    var textFieldValue by remember { mutableStateOf(TextFieldValue(query, TextRange(query.length))) }
-    val textFieldFocusRequester = remember { FocusRequester() }
-    val keyboardController = LocalSoftwareKeyboardController.current
-    val shape = RoundedCornerShape(12.dp)
-
-    if (textFieldValue.text != query) {
-        textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
-    }
-
-    fun exitEditingTo(target: FocusRequester?) {
-        keyboardController?.hide()
-        val moved = if (target != null) {
-            runCatching { target.requestFocus() }.getOrElse { false }
-        } else {
-            false
-        }
-        if (!moved) {
-            runCatching { boxFocusRequester.requestFocus() }
-        }
-        isEditing = false
-    }
-
-    BackHandler(enabled = isEditing) {
-        exitEditingTo(boxFocusRequester)
-    }
-
-    LaunchedEffect(isEditing) {
-        if (isEditing) {
-            withFrameNanos { }
-            runCatching { textFieldFocusRequester.requestFocus() }
-            keyboardController?.show()
-        }
-    }
-
     Row(
-        modifier = modifier
-            .height(46.dp)
-            .clip(shape)
-            .background(NexTVSurface)
-            .border(
-                width = if (isBoxFocused || isEditing) 2.dp else 1.dp,
-                color = if (isBoxFocused || isEditing) NexTVFocusRing else NexTVBorder,
-                shape = shape,
-            )
-            .focusRequester(boxFocusRequester)
-            .focusProperties {
-                left = leftFocusRequester
-                down = downFocusRequester
-                right = rightFocusRequester ?: FocusRequester.Cancel
-            }
-            .onFocusChanged { state ->
-                isBoxFocused = state.hasFocus
-                if (!state.hasFocus) {
-                    isEditing = false
-                }
-            }
-            .onPreviewKeyEvent { keyEvent ->
-                if (wasTextFieldFocused || keyEvent.type != KeyEventType.KeyDown) {
-                    return@onPreviewKeyEvent false
-                }
-                when (keyEvent.key) {
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        isEditing = true
-                        true
-                    }
-
-                    Key.DirectionDown -> {
-                        keyboardController?.hide()
-                        runCatching { downFocusRequester.requestFocus() }
-                        true
-                    }
-
-                    Key.DirectionLeft -> {
-                        keyboardController?.hide()
-                        runCatching { leftFocusRequester.requestFocus() }
-                        true
-                    }
-
-                    Key.DirectionRight -> {
-                        if (rightFocusRequester != null) {
-                            keyboardController?.hide()
-                            runCatching { rightFocusRequester.requestFocus() }
-                        }
-                        true
-                    }
-
-                    else -> {
-                        val unicode = keyEvent.nativeKeyEvent.unicodeChar
-                        if (unicode > 0 && !Character.isISOControl(unicode)) {
-                            val updated = query + unicode.toChar()
-                            textFieldValue = TextFieldValue(
-                                text = updated,
-                                selection = TextRange(updated.length),
-                            )
-                            onQueryChange(updated)
-                            isEditing = true
-                            true
-                        } else {
-                            false
-                        }
-                    }
-                }
-            }
-            .focusable()
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Icon(
-            imageVector = Icons.Rounded.Search,
-            contentDescription = null,
-            tint = if (isBoxFocused || isEditing) NexTVAmber else NexTVTextSecondary,
-            modifier = Modifier.size(20.dp),
-        )
-
-        Box(
-            modifier = Modifier.weight(1f),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            if (query.isEmpty()) {
-                Text(
-                    text = "Search Live TV channels, TMDB movies/series, or RD torrents...",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = NexTVTextMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+        rowItems.forEachIndexed { colIndex, item ->
+            val isWatched = item.mediaType == "movie" &&
+                item.tmdbId > 0L &&
+                WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
+            val newEpCount = if (item.mediaType == "tv" && item.tmdbId > 0L) {
+                uiState.unwatchedEpisodeCounts[item.tmdbId.toInt()] ?: 0
+            } else {
+                0
             }
-            BasicTextField(
-                value = textFieldValue,
-                onValueChange = { next ->
-                    textFieldValue = next
-                    onQueryChange(next.text)
-                },
-                singleLine = true,
-                cursorBrush = SolidColor(NexTVAmber),
-                textStyle = MaterialTheme.typography.bodyLarge.copy(color = NexTVTextPrimary),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(
-                    onSearch = {
-                        exitEditingTo(downFocusRequester)
-                    },
-                ),
+            VodGridPosterCard(
+                item = item,
+                showDebridBadge = uiState.hasRealDebridToken,
+                isWatched = isWatched,
+                newEpisodeCount = newEpCount,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .focusRequester(textFieldFocusRequester)
-                    .focusProperties {
-                        canFocus = isEditing
-                        down = downFocusRequester
-                    }
-                    .onFocusChanged { state ->
-                        if (wasTextFieldFocused && !state.isFocused) {
-                            isEditing = false
-                        }
-                        wasTextFieldFocused = state.isFocused
-                    }
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type != KeyEventType.KeyDown) {
-                            return@onPreviewKeyEvent false
-                        }
-                        when (keyEvent.key) {
-                            Key.DirectionDown -> {
-                                exitEditingTo(downFocusRequester)
-                                true
-                            }
-
-                            Key.DirectionRight -> {
-                                val atEnd = textFieldValue.text.isEmpty() ||
-                                    (textFieldValue.selection.collapsed &&
-                                        textFieldValue.selection.end >= textFieldValue.text.length)
-                                if (atEnd && rightFocusRequester != null) {
-                                    exitEditingTo(rightFocusRequester)
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-
-                            Key.DirectionLeft -> {
-                                val atStart = textFieldValue.text.isEmpty() ||
-                                    (textFieldValue.selection.collapsed &&
-                                        textFieldValue.selection.start == 0)
-                                if (atStart) {
-                                    exitEditingTo(leftFocusRequester)
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
-
-                            Key.Back, Key.Escape -> {
-                                exitEditingTo(boxFocusRequester)
-                                true
-                            }
-
-                            else -> false
-                        }
-                    },
+                    .weight(1f)
+                    .then(
+                        if (colIndex == 0) Modifier.focusProperties { left = railFocusRequester } else Modifier,
+                    ),
+                onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
             )
+        }
+        repeat((SEARCH_GRID_COLUMNS - rowItems.size).coerceAtLeast(0)) {
+            Spacer(modifier = Modifier.weight(1f))
         }
     }
 }
 
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun SearchFilterChip(
-    label: String,
-    isSelected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
+private fun androidx.compose.foundation.lazy.LazyListScope.renderTorrentsSection(
+    uiState: SearchUiState,
+    railFocusRequester: FocusRequester,
+    onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlay: (RdTorrentItemUi) -> Unit,
+    onRequestDelete: (RdTorrentItemUi) -> Unit,
 ) {
-    val shape = RoundedCornerShape(10.dp)
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(36.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isSelected) NexTVAmber.copy(alpha = 0.2f) else NexTVSurface,
-            contentColor = if (isSelected) NexTVAmber else NexTVTextSecondary,
-            focusedContainerColor = NexTVAmber,
-            focusedContentColor = NexTVBackground,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(
-                border = BorderStroke(1.dp, if (isSelected) NexTVAmber else NexTVBorder),
-                shape = shape,
-            ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .padding(horizontal = 14.dp),
-            contentAlignment = Alignment.Center,
+    item(key = "rd_torrents_header") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+            val activeLabel = if (uiState.hasRealDebridToken && uiState.activeTorrentsLimit > 0) {
+                "Active: ${uiState.activeTorrentsNb} / ${uiState.activeTorrentsLimit}"
+            } else if (uiState.hasRealDebridToken) {
+                "${uiState.filteredTorrents.size} torrent(s)"
+            } else {
+                null
+            }
+            SearchSectionHeader(
+                title = "MY REAL-DEBRID TORRENTS",
+                accentColor = NexTVConnectedGreen,
+                trailingLabel = activeLabel,
+                modifier = Modifier.weight(1f),
             )
+
+            if (uiState.hasRealDebridToken) {
+                CompactSearchActionButton(
+                    label = if (uiState.isLoadingTorrents) "Refreshing..." else "Refresh",
+                    icon = Icons.Rounded.Refresh,
+                    accentColor = NexTVAmber,
+                    onClick = onRefresh,
+                )
+            }
+        }
+    }
+
+    when {
+        !uiState.hasRealDebridToken -> {
+            item(key = "rd_unconfigured") {
+                ClickableSetupBanner(
+                    title = "Real-Debrid Cloud Disconnected",
+                    subtitle = "Link your Real-Debrid API token in Settings to list, unrestrict, and manage your cloud torrents.",
+                    actionLabel = "Open Settings",
+                    modifier = Modifier.focusProperties { left = railFocusRequester },
+                    onClick = onOpenSettings,
+                )
+            }
+        }
+        uiState.torrentsError != null && uiState.filteredTorrents.isEmpty() -> {
+            item(key = "rd_error") {
+                SearchInfoBanner(text = uiState.torrentsError.orEmpty(), isError = true)
+            }
+        }
+        uiState.filteredTorrents.isEmpty() && !uiState.isLoadingTorrents -> {
+            item(key = "rd_empty") {
+                SearchInfoBanner(
+                    text = if (uiState.query.isBlank()) {
+                        "Your Real-Debrid torrent list is empty."
+                    } else {
+                        "No Real-Debrid torrents match \"${uiState.query.trim()}\"."
+                    },
+                )
+            }
+        }
+        else -> {
+            if (!uiState.torrentActionError.isNullOrBlank()) {
+                item(key = "rd_action_error") {
+                    SearchInfoBanner(text = uiState.torrentActionError.orEmpty(), isError = true)
+                }
+            }
+            itemsIndexed(
+                items = uiState.filteredTorrents,
+                key = { _, torrent -> torrent.id },
+            ) { _, torrent ->
+                RdTorrentRow(
+                    torrent = torrent,
+                    isBusy = uiState.actionTorrentId == torrent.id,
+                    railFocusRequester = railFocusRequester,
+                    onPlay = { onPlay(torrent) },
+                    onRequestDelete = { onRequestDelete(torrent) },
+                )
+            }
         }
     }
 }
@@ -873,11 +1006,7 @@ private fun RdTorrentRow(
             modifier = Modifier
                 .size(width = 96.dp, height = 38.dp)
                 .then(
-                    if (!torrent.isPlayable) {
-                        Modifier.focusProperties { left = railFocusRequester }
-                    } else {
-                        Modifier
-                    },
+                    if (!torrent.isPlayable) Modifier.focusProperties { left = railFocusRequester } else Modifier,
                 ),
             shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
             colors = ClickableSurfaceDefaults.colors(

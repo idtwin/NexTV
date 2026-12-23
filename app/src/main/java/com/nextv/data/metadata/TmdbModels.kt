@@ -139,6 +139,10 @@ data class TmdbTvDetailDto(
     val firstAirDate: String? = null,
     @SerialName("number_of_seasons")
     val numberOfSeasons: Int = 0,
+    @SerialName("number_of_episodes")
+    val numberOfEpisodes: Int = 0,
+    @SerialName("last_episode_to_air")
+    val lastEpisodeToAir: TmdbEpisodeDto? = null,
     @SerialName("vote_average")
     val voteAverage: Double = 0.0,
     @SerialName("external_ids")

@@ -30,5 +30,6 @@ data class SystemStatus(
     val iptvChannelCount: Int = 0,
     val iptvStatus: IptvStatus = IptvStatus.NOT_CONFIGURED,
     val debridStatus: DebridStatus = DebridStatus.OFFLINE,
+    val activeAddonCount: Int = 0,
     val networkTransport: NetworkTransport = NetworkTransport.OFFLINE,
 )

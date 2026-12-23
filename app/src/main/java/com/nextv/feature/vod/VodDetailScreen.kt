@@ -26,6 +26,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.BookmarkAdded
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -66,8 +68,10 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.WatchedCornerBadge
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
 import com.nextv.ui.theme.NexTVBorder
@@ -182,6 +186,7 @@ fun VodDetailScreen(
                         VodDetailHeroBanner(
                             detail = detail,
                             isInWatchlist = uiState.isInWatchlist,
+                            isWatched = uiState.isWatched,
                             contentFocusRequester = contentFocusRequester,
                             backButtonRequester = backButtonRequester,
                             findStreamsRequester = findStreamsRequester,
@@ -192,6 +197,7 @@ fun VodDetailScreen(
                                 viewModel.findStreamsPrimary()
                             },
                             onToggleWatchlist = viewModel::toggleWatchlist,
+                            onToggleMovieWatched = viewModel::toggleMovieWatched,
                         )
                     }
 
@@ -286,8 +292,16 @@ fun VodDetailScreen(
                                     key = { _, ep -> "${ep.seasonNumber}:${ep.episodeNumber}:${ep.id}" },
                                 ) { _, episode ->
                                     val epRequester = episodeRequesters.getOrPut(episode.id) { FocusRequester() }
+                                    val epKey = WatchTrackingKeys.episodeKey(
+                                        tmdbId = detail.tmdbId,
+                                        season = episode.seasonNumber,
+                                        episode = episode.episodeNumber,
+                                    )
+                                    val isEpisodeWatched = epKey in uiState.watchedEpisodeKeys
                                     EpisodeRowCard(
                                         episode = episode,
+                                        isWatched = isEpisodeWatched,
+                                        showWatchedToggle = detail.tmdbId > 0L,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .focusRequester(epRequester)
@@ -296,6 +310,7 @@ fun VodDetailScreen(
                                             lastPickerTriggerRequester = epRequester
                                             viewModel.findStreamsForEpisode(episode)
                                         },
+                                        onToggleWatched = { viewModel.toggleEpisodeWatched(episode) },
                                     )
                                 }
                             }
@@ -324,6 +339,7 @@ fun VodDetailScreen(
 private fun VodDetailHeroBanner(
     detail: VodDetailContent,
     isInWatchlist: Boolean,
+    isWatched: Boolean,
     contentFocusRequester: FocusRequester,
     backButtonRequester: FocusRequester,
     findStreamsRequester: FocusRequester,
@@ -331,6 +347,7 @@ private fun VodDetailHeroBanner(
     onNavigateBack: () -> Unit,
     onFindStreams: () -> Unit,
     onToggleWatchlist: () -> Unit,
+    onToggleMovieWatched: () -> Unit,
 ) {
     Box(
         modifier = Modifier
@@ -398,6 +415,9 @@ private fun VodDetailHeroBanner(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = NexTVAmber,
                             )
+                        }
+                        if (detail.mediaType == "movie" && isWatched) {
+                            WatchedCornerBadge()
                         }
                         if (!detail.imdbId.isNullOrBlank()) {
                             Box(
@@ -477,19 +497,39 @@ private fun VodDetailHeroBanner(
                         isPrimary = false,
                         onClick = onToggleWatchlist,
                     )
+
+                    if (detail.mediaType == "movie" && detail.tmdbId > 0L) {
+                        DetailActionButton(
+                            label = if (isWatched) "Watched ✓" else "Mark Watched",
+                            icon = if (isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline,
+                            isPrimary = false,
+                            onClick = onToggleMovieWatched,
+                        )
+                    }
                 }
             }
 
-            NexTVAsyncImage(
-                url = detail.posterUrl,
-                contentDescription = detail.title,
-                fallbackIcon = if (detail.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
-                fallbackLabel = detail.title,
-                modifier = Modifier
-                    .size(width = 114.dp, height = 172.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp)),
-            )
+            Box(
+                modifier = Modifier.size(width = 114.dp, height = 172.dp),
+            ) {
+                NexTVAsyncImage(
+                    url = detail.posterUrl,
+                    contentDescription = detail.title,
+                    fallbackIcon = if (detail.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
+                    fallbackLabel = detail.title,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, NexTVBorder, RoundedCornerShape(10.dp)),
+                )
+                if (detail.mediaType == "movie" && isWatched) {
+                    WatchedCornerBadge(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -598,86 +638,142 @@ private fun SeasonChip(
 @Composable
 private fun EpisodeRowCard(
     episode: VodEpisodeUi,
+    isWatched: Boolean = false,
+    showWatchedToggle: Boolean = false,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onToggleWatched: () -> Unit = {},
 ) {
     val shape = RoundedCornerShape(12.dp)
-    Surface(
-        onClick = onClick,
-        modifier = modifier.height(78.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = shape),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
-            contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
-        ),
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
+        Surface(
+            onClick = onClick,
+            modifier = modifier
+                .weight(1f)
+                .height(78.dp),
+            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = NexTVSurface,
+                contentColor = NexTVTextPrimary,
+                focusedContainerColor = NexTVSurfaceElevated,
+                focusedContentColor = NexTVTextPrimary,
+            ),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
+                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            ),
         ) {
-            NexTVAsyncImage(
-                url = episode.stillUrl,
-                contentDescription = episode.name,
-                fallbackIcon = Icons.Rounded.Tv,
-                fallbackLabel = "E${episode.episodeNumber}",
+            Row(
                 modifier = Modifier
-                    .size(width = 104.dp, height = 58.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "E%02d • ${episode.name}".format(episode.episodeNumber),
-                        style = MaterialTheme.typography.titleSmall,
-                        color = NexTVTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
+                Box(modifier = Modifier.size(width = 104.dp, height = 58.dp)) {
+                    NexTVAsyncImage(
+                        url = episode.stillUrl,
+                        contentDescription = episode.name,
+                        fallbackIcon = Icons.Rounded.Tv,
+                        fallbackLabel = "E${episode.episodeNumber}",
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(RoundedCornerShape(8.dp)),
                     )
-                    val meta = listOfNotNull(
-                        episode.runtimeMinutes?.let { "${it}m" },
-                        episode.airDate,
-                    ).joinToString(" • ")
-                    if (meta.isNotEmpty()) {
-                        Text(
-                            text = meta,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = NexTVTextMuted,
+                    if (isWatched) {
+                        WatchedCornerBadge(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(4.dp),
                         )
                     }
                 }
 
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "E%02d • ${episode.name}".format(episode.episodeNumber),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = NexTVTextPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        val meta = listOfNotNull(
+                            episode.runtimeMinutes?.let { "${it}m" },
+                            episode.airDate,
+                        ).joinToString(" • ")
+                        if (meta.isNotEmpty()) {
+                            Text(
+                                text = meta,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NexTVTextMuted,
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = episode.overview,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = NexTVTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 Text(
-                    text = episode.overview,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    text = "Find Streams",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = NexTVAmber,
                 )
             }
+        }
 
-            Text(
-                text = "Find Streams",
-                style = MaterialTheme.typography.labelMedium,
-                color = NexTVAmber,
-            )
+        if (showWatchedToggle) {
+            Surface(
+                onClick = onToggleWatched,
+                modifier = Modifier.size(width = 52.dp, height = 78.dp),
+                shape = ClickableSurfaceDefaults.shape(shape = shape),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (isWatched) NexTVConnectedGreen.copy(alpha = 0.16f) else NexTVSurface,
+                    contentColor = if (isWatched) NexTVConnectedGreen else NexTVTextSecondary,
+                    focusedContainerColor = NexTVSurfaceElevated,
+                    focusedContentColor = if (isWatched) NexTVConnectedGreen else Color.White,
+                ),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(
+                        border = BorderStroke(
+                            1.dp,
+                            if (isWatched) NexTVConnectedGreen.copy(alpha = 0.55f) else NexTVBorder,
+                        ),
+                        shape = shape,
+                    ),
+                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+                ),
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (isWatched) Icons.Rounded.CheckCircle else Icons.Rounded.CheckCircleOutline,
+                        contentDescription = if (isWatched) "Mark episode unwatched" else "Mark episode watched",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         }
     }
 }

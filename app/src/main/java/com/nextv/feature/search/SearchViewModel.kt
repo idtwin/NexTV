@@ -4,12 +4,30 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
+import com.nextv.data.addons.AddonRepository
+import com.nextv.data.addons.StremioCatalogOption
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.EpgProgramDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.debrid.RealDebridApiClient
 import com.nextv.data.debrid.RealDebridTorrentSummaryDto
+import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.TmdbGenreCatalog
+import com.nextv.data.metadata.WatchTrackingRepository
+import com.nextv.feature.livetv.LiveTvCategoryItem
+import com.nextv.feature.livetv.LiveTvFilterEngine
+import com.nextv.feature.livetv.LiveTvFilterState
+import com.nextv.feature.livetv.LiveTvProfileOption
+import com.nextv.feature.livetv.LiveTvSortOption
+import com.nextv.feature.livetv.LiveTvUiState
+import com.nextv.feature.vod.VodCatalogSource
+import com.nextv.feature.vod.VodFilterState
 import com.nextv.feature.vod.VodPosterItem
+import com.nextv.feature.vod.VodSortOption
 import com.nextv.feature.vod.formatFileSizeBytes
 import com.nextv.feature.vod.toVodPosterItem
 import com.nextv.player.PlaybackRequest
@@ -22,6 +40,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
@@ -30,12 +49,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import java.time.LocalDate
 import javax.inject.Inject
 
 enum class SearchFilterTab(val label: String) {
     ALL("All"),
+    MOVIES("Movies"),
+    SERIES("Series"),
     LIVE_TV("Live TV"),
-    VOD("Movies & Series"),
     TORRENTS("My RD Torrents"),
 }
 
@@ -57,8 +78,19 @@ data class SearchUiState(
     val hasTmdbKey: Boolean = false,
     val hasRealDebridToken: Boolean = false,
     val channelMatches: List<ChannelEntity> = emptyList(),
+    val filteredLiveChannels: List<ChannelEntity> = emptyList(),
+    val liveFilter: LiveTvFilterState = LiveTvFilterState(),
+    val liveProfileOptions: List<LiveTvProfileOption> = listOf(LiveTvProfileOption.ALL_ENABLED),
+    val liveCategoryOptions: List<LiveTvCategoryItem> = emptyList(),
     val vodMatches: List<VodPosterItem> = emptyList(),
+    val browseMovies: List<VodPosterItem> = emptyList(),
+    val browseSeries: List<VodPosterItem> = emptyList(),
+    val vodFilter: VodFilterState = VodFilterState(),
+    val stremioCatalogs: List<StremioCatalogOption> = emptyList(),
+    val watchedKeys: Set<String> = emptySet(),
+    val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
     val isSearchingVod: Boolean = false,
+    val isBrowsingVod: Boolean = false,
     val vodSearchError: String? = null,
     val allTorrents: List<RdTorrentItemUi> = emptyList(),
     val filteredTorrents: List<RdTorrentItemUi> = emptyList(),
@@ -79,29 +111,50 @@ class SearchViewModel internal constructor(
     private val realDebridApiClient: RealDebridApiClient,
     private val vaultRepository: VaultRepository,
     private val debounceMillis: Long,
+    watchTrackingRepository: WatchTrackingRepository? = null,
+    private val addonRepository: AddonRepository? = null,
+    categoryDao: CategoryDao? = null,
+    iptvSourceDao: IptvSourceDao? = null,
+    private val epgProgramDao: EpgProgramDao? = null,
+    private val epgQueryHelper: EpgQueryHelper? = null,
 ) : ViewModel() {
 
     @Inject
     constructor(
         channelDao: ChannelDao,
+        categoryDao: CategoryDao,
+        iptvSourceDao: IptvSourceDao,
+        epgProgramDao: EpgProgramDao,
+        epgQueryHelper: EpgQueryHelper,
         tmdbApiClient: TmdbApiClient,
         realDebridApiClient: RealDebridApiClient,
+        addonRepository: AddonRepository,
         vaultRepository: VaultRepository,
+        watchTrackingRepository: WatchTrackingRepository,
     ) : this(
         channelDao = channelDao,
         tmdbApiClient = tmdbApiClient,
         realDebridApiClient = realDebridApiClient,
         vaultRepository = vaultRepository,
         debounceMillis = DEFAULT_DEBOUNCE_MILLIS,
+        watchTrackingRepository = watchTrackingRepository,
+        addonRepository = addonRepository,
+        categoryDao = categoryDao,
+        iptvSourceDao = iptvSourceDao,
+        epgProgramDao = epgProgramDao,
+        epgQueryHelper = epgQueryHelper,
     )
 
     private val _uiState = MutableStateFlow(SearchUiState())
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private val queryFlow = MutableStateFlow("")
+    private val liveFilterFlow = MutableStateFlow(LiveTvFilterState())
+    private val vodFilterFlow = MutableStateFlow(VodFilterState())
     private var cachedTmdbKey: String = ""
     private var cachedRdToken: String = ""
     private var tmdbSearchJob: Job? = null
+    private var vodBrowseJob: Job? = null
     private var torrentLoadJob: Job? = null
 
     init {
@@ -109,6 +162,7 @@ class SearchViewModel internal constructor(
             vaultRepository.secrets.collect { secrets ->
                 val nextTmdb = secrets.tmdbApiKey.trim()
                 val nextRd = secrets.realDebridToken.trim()
+                val tmdbChanged = nextTmdb != cachedTmdbKey
                 val rdChanged = nextRd != cachedRdToken
                 cachedTmdbKey = nextTmdb
                 cachedRdToken = nextRd
@@ -118,6 +172,13 @@ class SearchViewModel internal constructor(
                         hasTmdbKey = nextTmdb.isNotEmpty(),
                         hasRealDebridToken = nextRd.isNotEmpty(),
                     )
+                }
+
+                if (tmdbChanged && nextTmdb.isNotEmpty()) {
+                    val tab = _uiState.value.selectedFilter
+                    if (tab == SearchFilterTab.MOVIES || tab == SearchFilterTab.SERIES) {
+                        loadBrowseCatalogForTab(tab)
+                    }
                 }
 
                 if (rdChanged) {
@@ -140,33 +201,126 @@ class SearchViewModel internal constructor(
             }
         }
 
-        viewModelScope.launch {
-            val debouncedQuery = if (debounceMillis > 0L) {
-                queryFlow.debounce(debounceMillis)
-            } else {
-                queryFlow
+        watchTrackingRepository?.let { repo ->
+            viewModelScope.launch {
+                combine(
+                    repo.observeWatchedKeys(),
+                    repo.observeUnwatchedEpisodeCounts(),
+                ) { watched, unwatched -> watched to unwatched }
+                    .collect { (watched, unwatched) ->
+                        _uiState.update {
+                            it.copy(
+                                watchedKeys = watched,
+                                unwatchedEpisodeCounts = unwatched,
+                            )
+                        }
+                    }
             }
-            debouncedQuery
-                .map { it.trim() }
-                .distinctUntilChanged()
-                .flatMapLatest { cleanQuery ->
-                    if (cleanQuery.isEmpty()) {
-                        flowOf(emptyList())
-                    } else {
-                        channelDao.searchByName(cleanQuery)
+        }
+
+        addonRepository?.let { repo ->
+            viewModelScope.launch {
+                combine(
+                    repo.observeCatalogOptions("movie"),
+                    repo.observeCatalogOptions("tv"),
+                ) { movieCats, tvCats ->
+                    (movieCats + tvCats).distinctBy { it.key }
+                }.collect { catalogs ->
+                    _uiState.update { it.copy(stremioCatalogs = catalogs) }
+                    val tab = _uiState.value.selectedFilter
+                    if ((tab == SearchFilterTab.MOVIES || tab == SearchFilterTab.SERIES) &&
+                        cachedTmdbKey.isEmpty() &&
+                        _uiState.value.vodFilter.catalogSource is VodCatalogSource.TmdbDiscover
+                    ) {
+                        val fallback = pickFallbackStremioCatalog(tab, catalogs)
+                        if (fallback != null) {
+                            val nextFilter = _uiState.value.vodFilter.copy(catalogSource = VodCatalogSource.StremioCatalog(fallback))
+                            vodFilterFlow.value = nextFilter
+                            _uiState.update { it.copy(vodFilter = nextFilter) }
+                            loadBrowseCatalogForTab(tab)
+                        }
                     }
                 }
-                .collect { channels ->
-                    _uiState.update { it.copy(channelMatches = channels.take(MAX_CHANNEL_RESULTS)) }
+            }
+        }
+
+        if (iptvSourceDao != null && categoryDao != null) {
+            viewModelScope.launch {
+                val debouncedQuery = if (debounceMillis > 0L) queryFlow.debounce(debounceMillis) else queryFlow
+                combine(
+                    iptvSourceDao.getAll(),
+                    categoryDao.getAll(),
+                    channelDao.getAll(),
+                    liveFilterFlow,
+                    debouncedQuery.map { it.trim() }.distinctUntilChanged(),
+                ) { sources, categories, channels, filter, cleanQuery ->
+                    val activeTitles = HashMap<Long, String>()
+                    if (cleanQuery.isNotEmpty() && epgQueryHelper != null && epgProgramDao != null) {
+                        val nowMs = System.currentTimeMillis()
+                        val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
+                        if (epgIds.isNotEmpty()) {
+                            val byId = runCatching {
+                                epgQueryHelper.loadProgramsInWindow(
+                                    epgChannelIds = epgIds,
+                                    windowStartEpoch = nowMs - 3_600_000L,
+                                    windowEndEpoch = nowMs + 3_600_000L,
+                                )
+                            }.getOrDefault(emptyMap())
+                            channels.forEach { ch ->
+                                val epgId = ch.effectiveEpgChannelId ?: return@forEach
+                                val active = byId[epgId].orEmpty().firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+                                if (active != null) activeTitles[ch.id] = active.title
+                            }
+                        }
+                    }
+                    val result = LiveTvFilterEngine.filterAndSort(
+                        sources = sources,
+                        categories = categories,
+                        channels = channels,
+                        activeProgramTitlesByChannelId = activeTitles,
+                        filter = filter,
+                        searchQuery = cleanQuery,
+                    )
+                    val simpleSearch = if (cleanQuery.isEmpty()) emptyList() else result.matchingChannels.map { it.channel }.take(MAX_CHANNEL_RESULTS)
+                    Triple(
+                        result.matchingChannels.map { it.channel }.take(MAX_LIVE_TAB_RESULTS),
+                        simpleSearch,
+                        LiveTvFilterEngine.buildProfileOptions(sources) to result.categoryItems,
+                    )
+                }.collect { (filteredLive, simpleSearch, optionsAndCats) ->
+                    _uiState.update {
+                        it.copy(
+                            filteredLiveChannels = filteredLive,
+                            channelMatches = simpleSearch,
+                            liveProfileOptions = optionsAndCats.first,
+                            liveCategoryOptions = optionsAndCats.second,
+                        )
+                    }
                 }
+            }
+        } else {
+            viewModelScope.launch {
+                val debouncedQuery = if (debounceMillis > 0L) queryFlow.debounce(debounceMillis) else queryFlow
+                debouncedQuery
+                    .map { it.trim() }
+                    .distinctUntilChanged()
+                    .flatMapLatest { cleanQuery ->
+                        if (cleanQuery.isEmpty()) flowOf(emptyList()) else channelDao.searchByName(cleanQuery)
+                    }
+                    .collect { channels ->
+                        val limited = channels.take(MAX_CHANNEL_RESULTS)
+                        _uiState.update {
+                            it.copy(
+                                channelMatches = limited,
+                                filteredLiveChannels = limited,
+                            )
+                        }
+                    }
+            }
         }
 
         viewModelScope.launch {
-            val debouncedQuery = if (debounceMillis > 0L) {
-                queryFlow.debounce(debounceMillis)
-            } else {
-                queryFlow
-            }
+            val debouncedQuery = if (debounceMillis > 0L) queryFlow.debounce(debounceMillis) else queryFlow
             debouncedQuery
                 .map { it.trim() }
                 .distinctUntilChanged()
@@ -193,6 +347,54 @@ class SearchViewModel internal constructor(
 
     fun selectFilter(tab: SearchFilterTab) {
         _uiState.update { it.copy(selectedFilter = tab) }
+        if (tab == SearchFilterTab.MOVIES || tab == SearchFilterTab.SERIES) {
+            if (cachedTmdbKey.isEmpty() && _uiState.value.vodFilter.catalogSource is VodCatalogSource.TmdbDiscover) {
+                val fallback = pickFallbackStremioCatalog(tab, _uiState.value.stremioCatalogs)
+                if (fallback != null) {
+                    val nextFilter = _uiState.value.vodFilter.copy(catalogSource = VodCatalogSource.StremioCatalog(fallback))
+                    vodFilterFlow.value = nextFilter
+                    _uiState.update { it.copy(vodFilter = nextFilter) }
+                }
+            }
+            if (_uiState.value.query.trim().length < MIN_TMDB_QUERY_LEN) {
+                loadBrowseCatalogForTab(tab)
+            }
+        }
+    }
+
+    private fun pickFallbackStremioCatalog(
+        tab: SearchFilterTab,
+        catalogs: List<StremioCatalogOption>,
+    ): StremioCatalogOption? {
+        val wantSeries = tab == SearchFilterTab.SERIES
+        return catalogs.firstOrNull { opt ->
+            val t = opt.type.lowercase()
+            if (wantSeries) (t == "tv" || t == "series") else t == "movie"
+        } ?: catalogs.firstOrNull()
+    }
+
+    fun applyVodFilter(filter: VodFilterState) {
+        vodFilterFlow.value = filter
+        _uiState.update { it.copy(vodFilter = filter) }
+        val tab = _uiState.value.selectedFilter
+        if ((tab == SearchFilterTab.MOVIES || tab == SearchFilterTab.SERIES) &&
+            _uiState.value.query.trim().length < MIN_TMDB_QUERY_LEN
+        ) {
+            loadBrowseCatalogForTab(tab)
+        }
+    }
+
+    fun resetVodFilter() {
+        applyVodFilter(VodFilterState())
+    }
+
+    fun applyLiveFilter(filter: LiveTvFilterState) {
+        liveFilterFlow.value = filter
+        _uiState.update { it.copy(liveFilter = filter) }
+    }
+
+    fun resetLiveFilter() {
+        applyLiveFilter(LiveTvFilterState())
     }
 
     fun refreshTorrents() {
@@ -296,6 +498,121 @@ class SearchViewModel internal constructor(
 
     fun consumePlaybackRequest() {
         _uiState.update { it.copy(pendingPlaybackRequest = null) }
+    }
+
+    private fun loadBrowseCatalogForTab(tab: SearchFilterTab) {
+        val isSeries = tab == SearchFilterTab.SERIES
+        val filter = vodFilterFlow.value
+        val source = filter.catalogSource
+        if (source is VodCatalogSource.StremioCatalog && addonRepository != null) {
+            vodBrowseJob?.cancel()
+            vodBrowseJob = viewModelScope.launch {
+                _uiState.update { it.copy(isBrowsingVod = true, vodSearchError = null) }
+                try {
+                    val metas = addonRepository.fetchCatalogItems(
+                        option = source.option,
+                        genre = filter.effectiveGenres.firstOrNull(),
+                    )
+                    val items = metas.take(MAX_BROWSE_RESULTS).map { meta ->
+                        meta.toVodPosterItem(
+                            forcedMediaType = if (isSeries) "tv" else "movie",
+                            addonId = source.option.addonId,
+                        )
+                    }
+                    _uiState.update { current ->
+                        if (isSeries) {
+                            current.copy(isBrowsingVod = false, browseSeries = items)
+                        } else {
+                            current.copy(isBrowsingVod = false, browseMovies = items)
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (t: Throwable) {
+                    _uiState.update {
+                        it.copy(
+                            isBrowsingVod = false,
+                            vodSearchError = SafeNetworkError.summarize(t),
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        val key = cachedTmdbKey
+        if (key.isEmpty()) return
+        vodBrowseJob?.cancel()
+        vodBrowseJob = viewModelScope.launch {
+            _uiState.update { it.copy(isBrowsingVod = true, vodSearchError = null) }
+            try {
+                val genreIds = filter.selectedGenreIds(isSeries = isSeries)
+                val discoverQuery = filter.seasonalCollection.toDiscoverQuery(
+                    isSeries = isSeries,
+                    sortBy = if (isSeries) filter.sort.tvDiscoverSort else filter.sort.movieDiscoverSort,
+                    userGenreIds = genreIds,
+                    userMinRating = filter.minRating,
+                    page = 1,
+                    nowDateProvider = LocalDate::now,
+                )
+                val useDiscover = filter.seasonalCollection != SeasonalCollection.NONE ||
+                    genreIds.isNotEmpty() ||
+                    filter.sort == VodSortOption.NEWEST ||
+                    filter.sort == VodSortOption.MOST_VOTED
+                val response = if (isSeries) {
+                    if (useDiscover) {
+                        tmdbApiClient.discoverTv(
+                            apiKeyOrToken = key,
+                            query = discoverQuery,
+                        )
+                    } else {
+                        when (filter.sort) {
+                            VodSortOption.TRENDING -> tmdbApiClient.getTrendingTv(key, page = 1)
+                            VodSortOption.POPULAR -> tmdbApiClient.getPopularTv(key, page = 1)
+                            VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedTv(key, page = 1)
+                            VodSortOption.NEWEST,
+                            VodSortOption.MOST_VOTED,
+                            -> tmdbApiClient.discoverTv(key, sortBy = filter.sort.tvDiscoverSort, page = 1)
+                        }
+                    }
+                } else {
+                    if (useDiscover) {
+                        tmdbApiClient.discoverMovies(
+                            apiKeyOrToken = key,
+                            query = discoverQuery,
+                        )
+                    } else {
+                        when (filter.sort) {
+                            VodSortOption.TRENDING -> tmdbApiClient.getTrendingMovies(key, page = 1)
+                            VodSortOption.POPULAR -> tmdbApiClient.getPopularMovies(key, page = 1)
+                            VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedMovies(key, page = 1)
+                            VodSortOption.NEWEST,
+                            VodSortOption.MOST_VOTED,
+                            -> tmdbApiClient.discoverMovies(key, sortBy = filter.sort.movieDiscoverSort, page = 1)
+                        }
+                    }
+                }
+                val items = response.results
+                    .take(MAX_BROWSE_RESULTS)
+                    .map { it.toVodPosterItem(forcedMediaType = if (isSeries) "tv" else "movie") }
+                _uiState.update { current ->
+                    if (isSeries) {
+                        current.copy(isBrowsingVod = false, browseSeries = items)
+                    } else {
+                        current.copy(isBrowsingVod = false, browseMovies = items)
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isBrowsingVod = false,
+                        vodSearchError = SafeNetworkError.summarize(t),
+                    )
+                }
+            }
+        }
     }
 
     private fun runTmdbSearch(cleanQuery: String) {
@@ -415,10 +732,31 @@ class SearchViewModel internal constructor(
         }
     }
 
+    fun filterVodItemsForDisplay(
+        items: List<VodPosterItem>,
+        mediaTypeFilter: String?,
+    ): List<VodPosterItem> {
+        val filter = vodFilterFlow.value
+        val selectedGenre = filter.effectiveGenres.firstOrNull()
+        val filtered = items.filter { item ->
+            val typeOk = mediaTypeFilter == null || item.mediaType == mediaTypeFilter
+            val genreOk = selectedGenre == null || item.genreNames.any { it.equals(selectedGenre, ignoreCase = true) }
+            typeOk && genreOk
+        }
+        return when (filter.sort) {
+            VodSortOption.TOP_RATED -> filtered.sortedByDescending { it.rawRating ?: 0.0 }
+            VodSortOption.NEWEST -> filtered.sortedByDescending { it.yearLabel?.toIntOrNull() ?: 0 }
+            else -> filtered
+        }
+    }
+
     companion object {
         private const val DEFAULT_DEBOUNCE_MILLIS = 350L
         private const val MIN_TMDB_QUERY_LEN = 2
         private const val MAX_CHANNEL_RESULTS = 12
-        private const val MAX_VOD_RESULTS = 15
+        private const val MAX_LIVE_TAB_RESULTS = 40
+        private const val MAX_VOD_RESULTS = 25
+        private const val MAX_BROWSE_RESULTS = 25
+        val defaultGenreLabels: List<String> = TmdbGenreCatalog.browseGenres.map { it.label }
     }
 }
