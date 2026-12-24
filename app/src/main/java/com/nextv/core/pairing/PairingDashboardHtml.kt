@@ -40,7 +40,8 @@ internal object PairingDashboardHtml {
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>NexTV Quick Setup — Companion Dashboard</title>
+              <title>Vigil Quick Setup — Companion Dashboard</title>
+              <link rel="icon" type="image/png" href="/brand/vigil-emblem.png" />
               <style>
                 :root { color-scheme: dark; }
                 * { box-sizing: border-box; }
@@ -60,6 +61,7 @@ internal object PairingDashboardHtml {
                   backdrop-filter: blur(16px);
                 }
                 .brand { display: flex; align-items: center; gap: 10px; }
+                .brand-icon { width: 26px; height: 26px; object-fit: contain; display: block; }
                 .dot { width: 10px; height: 10px; border-radius: 50%; background: #22C55E; box-shadow: 0 0 10px #22C55E; }
                 .topbar h1 { font-size: 20px; margin: 0; }
                 .topbar .sub { font-size: 12px; color: #B4B9C3; margin-top: 2px; }
@@ -174,8 +176,9 @@ internal object PairingDashboardHtml {
                 <div class="topbar">
                   <div>
                     <div class="brand">
+                      <img src="/brand/vigil-emblem.png" alt="Vigil" class="brand-icon" />
                       <span class="dot"></span>
-                      <h1>NexTV Companion Dashboard</h1>
+                      <h1>Vigil Companion Dashboard</h1>
                     </div>
                     <div class="sub">Local Wi-Fi session &bull; Stored passwords, keys, and stream URLs are never echoed back.</div>
                   </div>
@@ -1056,7 +1059,7 @@ internal object PairingDashboardHtml {
                     document.getElementById('appRoot').innerHTML =
                       '<div class="card" style="max-width:520px;margin:48px auto;border-color:#22C55E">' +
                         '<h1 style="color:#22C55E;margin:0 0 8px">Pairing Complete</h1>' +
-                        '<p>Your NexTV settings are saved on the TV and this local companion session is now closed. You may close this browser tab.</p>' +
+                        '<p>Your Vigil settings are saved on the TV and this local companion session is now closed. You may close this browser tab.</p>' +
                       '</div>';
                   });
                 }

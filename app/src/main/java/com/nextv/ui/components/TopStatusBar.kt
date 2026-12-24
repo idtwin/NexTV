@@ -1,6 +1,6 @@
 package com.nextv.ui.components
 
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +26,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,6 +34,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nextv.R
 import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.NetworkTransport
@@ -143,29 +143,17 @@ private fun NexTVBrandEmblem() {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
-        Canvas(modifier = Modifier.size(20.dp)) {
-            val strokePx = 2.4.dp.toPx()
-            drawArc(
-                color = Color.White,
-                startAngle = -55f,
-                sweepAngle = 155f,
-                useCenter = false,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-            drawArc(
-                color = Color.White.copy(alpha = 0.78f),
-                startAngle = 125f,
-                sweepAngle = 155f,
-                useCenter = false,
-                style = Stroke(width = strokePx, cap = StrokeCap.Round),
-            )
-        }
+        Image(
+            painter = painterResource(id = R.drawable.vigil_emblem),
+            contentDescription = "Vigil",
+            modifier = Modifier.size(22.dp),
+        )
         Text(
-            text = "NexTV",
+            text = "VIGIL",
             style = MaterialTheme.typography.titleMedium.copy(
-                fontSize = 17.sp,
+                fontSize = 15.sp,
                 fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.2.sp,
+                letterSpacing = 2.4.sp,
             ),
             color = Color.White,
         )

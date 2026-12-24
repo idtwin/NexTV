@@ -298,8 +298,15 @@ class LocalPairingServer internal constructor(
                 )
 
                 when {
-                    method == "GET" && path == "/favicon.ico" -> {
-                        writeResponse(output, 204, "No Content", "text/plain", "")
+                    method == "GET" && (path == "/favicon.ico" || path == "/brand/vigil-emblem.png") -> {
+                        writeBinaryResponse(
+                            output = output,
+                            statusCode = 200,
+                            statusText = "OK",
+                            contentType = "image/png",
+                            body = VigilWebBrandAsset.emblemPngBytes,
+                            extraHeaders = listOf("Cache-Control: public, max-age=3600"),
+                        )
                         false
                     }
 
@@ -1499,6 +1506,30 @@ class LocalPairingServer internal constructor(
         }
         output.write(headers.toByteArray(Charsets.US_ASCII))
         output.write(bodyBytes)
+        output.flush()
+    }
+
+    private fun writeBinaryResponse(
+        output: OutputStream,
+        statusCode: Int,
+        statusText: String,
+        contentType: String,
+        body: ByteArray,
+        extraHeaders: List<String> = emptyList(),
+    ) {
+        val headers = buildString {
+            append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
+            append("Content-Type: ").append(contentType).append("\r\n")
+            append("Content-Length: ").append(body.size).append("\r\n")
+            if (extraHeaders.none { it.startsWith("Cache-Control:", ignoreCase = true) }) {
+                append("Cache-Control: no-store\r\n")
+            }
+            extraHeaders.forEach { h -> append(h).append("\r\n") }
+            append("Connection: close\r\n")
+            append("\r\n")
+        }
+        output.write(headers.toByteArray(Charsets.US_ASCII))
+        output.write(body)
         output.flush()
     }
 

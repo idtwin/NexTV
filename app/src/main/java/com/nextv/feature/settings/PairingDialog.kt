@@ -1,6 +1,7 @@
 package com.nextv.feature.settings
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,6 +41,7 @@ import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.R
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.core.pairing.PairingSession
 import com.nextv.ui.components.QrCodeCanvas
@@ -131,6 +134,24 @@ fun PairingDialog(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Image(
+                            painter = painterResource(id = R.drawable.vigil_emblem),
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = "VIGIL COMPANION",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                letterSpacing = 1.8.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = NexTVAmber,
+                        )
+                    }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineSmall,

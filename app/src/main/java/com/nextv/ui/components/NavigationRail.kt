@@ -3,6 +3,7 @@ package com.nextv.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -41,7 +42,9 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -50,6 +53,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.R
 import com.nextv.ui.navigation.NexTVNavItem
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
@@ -104,29 +108,72 @@ fun NavigationRail(
             .padding(vertical = 14.dp),
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .focusRestorer(railFocusRequesters.getValue(activeRoute))
-                .focusGroup(),
-            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            NexTVNavItems.forEach { item ->
-                val isSelected = item.route == activeRoute
-                val requester = railFocusRequesters.getValue(item.route)
-                RailNavButton(
-                    item = item,
-                    isSelected = isSelected,
-                    showLabels = showLabels,
-                    focusEnabled = focusEnabled,
-                    focusRequester = requester,
-                    onFocused = { onSelectRoute(item.route) },
-                    onActivate = {
-                        onActivateRoute(item.route)
-                        onMoveFocusToContent()
-                    },
-                    onMoveRight = onMoveFocusToContent,
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = if (showLabels) 16.dp else 0.dp)
+                    .padding(bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showLabels) Arrangement.Start else Arrangement.Center,
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.vigil_emblem),
+                    contentDescription = null,
+                    modifier = Modifier.size(22.dp),
                 )
+                if (showLabels) {
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "VIGIL",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            letterSpacing = 2.2.sp,
+                        ),
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 8.dp)
+                    .height(1.dp)
+                    .background(Color.White.copy(alpha = 0.12f)),
+            )
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .focusRestorer(railFocusRequesters.getValue(activeRoute))
+                    .focusGroup(),
+                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                NexTVNavItems.forEach { item ->
+                    val isSelected = item.route == activeRoute
+                    val requester = railFocusRequesters.getValue(item.route)
+                    RailNavButton(
+                        item = item,
+                        isSelected = isSelected,
+                        showLabels = showLabels,
+                        focusEnabled = focusEnabled,
+                        focusRequester = requester,
+                        onFocused = { onSelectRoute(item.route) },
+                        onActivate = {
+                            onActivateRoute(item.route)
+                            onMoveFocusToContent()
+                        },
+                        onMoveRight = onMoveFocusToContent,
+                    )
+                }
             }
         }
     }

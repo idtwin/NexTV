@@ -683,7 +683,7 @@ private fun HomeHeroSpotlightBlock(
                 val heading = when {
                     uiState.tmdbError != null -> "TMDB FEED UNAVAILABLE"
                     uiState.hasTmdbKey && uiState.isTmdbLoading -> "LOADING TMDB CATALOG"
-                    else -> "NEXTV CINEMA"
+                    else -> "VIGIL CINEMA"
                 }
                 val description = when {
                     uiState.tmdbError != null -> uiState.tmdbError

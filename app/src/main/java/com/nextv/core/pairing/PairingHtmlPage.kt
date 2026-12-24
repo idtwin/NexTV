@@ -16,35 +16,36 @@ object PairingHtmlPage {
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>NexTV — Enter TV PIN</title>
+              <title>Vigil — Enter TV PIN</title>
+              <link rel="icon" type="image/png" href="/brand/vigil-emblem.png" />
               <style>
                 :root { color-scheme: dark; }
                 * { box-sizing: border-box; }
                 body {
                   margin: 0; padding: 24px; min-height: 100vh;
                   display: flex; align-items: center; justify-content: center;
-                  background: radial-gradient(circle at top, #172338 0%, #090D14 68%);
-                  color: #F8FAFC;
+                  background: radial-gradient(circle at top, #15181E 0%, #08090C 68%);
+                  color: #F2F4F7;
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 }
                 .card {
                   width: 100%; max-width: 440px; padding: 30px;
-                  background: rgba(15, 22, 34, 0.9);
-                  border: 1px solid rgba(255, 255, 255, 0.16);
+                  background: rgba(18, 20, 24, 0.92);
+                  border: 1px solid rgba(255, 255, 255, 0.12);
                   border-radius: 20px;
                   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
                   backdrop-filter: blur(20px);
                 }
                 .brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; }
-                .dot { width: 11px; height: 11px; border-radius: 50%; background: #F59E0B; box-shadow: 0 0 12px #F59E0B; }
-                .badge { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase; color: #FDE68A; }
+                .brand-icon { width: 24px; height: 24px; object-fit: contain; display: block; }
+                .badge { font-size: 11px; font-weight: 700; letter-spacing: 0.14em; text-transform: uppercase; color: #FDE68A; }
                 h1 { font-size: 22px; margin: 0 0 8px; }
                 p { font-size: 14px; color: #94A3B8; margin: 0 0 20px; line-height: 1.5; }
                 label { display: block; font-size: 12px; color: #CBD5E1; margin-bottom: 8px; font-weight: 600; }
                 input[type="text"] {
                   width: 100%; padding: 15px 16px; border-radius: 12px;
-                  border: 1px solid rgba(255, 255, 255, 0.22);
-                  background: rgba(7, 11, 17, 0.9); color: #FDE68A;
+                  border: 1px solid rgba(255, 255, 255, 0.18);
+                  background: #08090C; color: #FDE68A;
                   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
                   font-size: 28px; font-weight: 700; letter-spacing: 0.28em;
                   text-align: center; text-transform: uppercase; outline: none;
@@ -52,7 +53,7 @@ object PairingHtmlPage {
                 input[type="text"]:focus { border-color: #F59E0B; box-shadow: 0 0 0 3px rgba(245, 158, 11, 0.22); }
                 button {
                   width: 100%; margin-top: 16px; padding: 13px 16px; border-radius: 999px;
-                  border: none; background: #F59E0B; color: #090D14;
+                  border: none; background: #F59E0B; color: #08090C;
                   font-size: 15px; font-weight: 700; cursor: pointer;
                 }
                 button:hover { background: #FBBF24; }
@@ -69,8 +70,8 @@ object PairingHtmlPage {
             <body>
               <div class="card">
                 <div class="brand">
-                  <span class="dot"></span>
-                  <span class="badge">NexTV LAN Companion</span>
+                  <img src="/brand/vigil-emblem.png" alt="Vigil" class="brand-icon" />
+                  <span class="badge">Vigil LAN Companion</span>
                 </div>
                 <h1>Enter the 6-character PIN shown on your TV</h1>
                 <p>Pair your laptop or phone over local Wi-Fi to manage accounts, Stremio add-ons, Live TV profiles, and EPG channel edits.</p>
@@ -148,15 +149,16 @@ object PairingHtmlPage {
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>NexTV — Saved</title>
+              <title>Vigil — Saved</title>
+              <link rel="icon" type="image/png" href="/brand/vigil-emblem.png" />
               <style>
                 body {
-                  margin: 0; padding: 24px; background: #090D14; color: #FFFFFF;
+                  margin: 0; padding: 24px; background: #08090C; color: #FFFFFF;
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 }
                 .card {
                   max-width: 460px; margin: 48px auto; padding: 26px;
-                  background: #111827; border: 1px solid #22C55E; border-radius: 16px;
+                  background: #121418; border: 1px solid #22C55E; border-radius: 16px;
                 }
                 h1 { font-size: 20px; margin: 0 0 8px; color: #22C55E; }
                 p { font-size: 14px; color: #94A3B8; margin: 0; line-height: 1.5; }
@@ -164,7 +166,7 @@ object PairingHtmlPage {
             </head>
             <body>
               <div class="card">
-                <h1>Settings Sent to NexTV</h1>
+                <h1>Settings Sent to Vigil</h1>
                 <p>Your encrypted vault has been updated on the TV and this pairing session is now closed. You may close this browser tab.</p>
               </div>
             </body>
@@ -178,15 +180,16 @@ object PairingHtmlPage {
             <head>
               <meta charset="utf-8" />
               <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-              <title>NexTV — Unauthorized</title>
+              <title>Vigil — Unauthorized</title>
+              <link rel="icon" type="image/png" href="/brand/vigil-emblem.png" />
               <style>
                 body {
-                  margin: 0; padding: 24px; background: #090D14; color: #FFFFFF;
+                  margin: 0; padding: 24px; background: #08090C; color: #FFFFFF;
                   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
                 }
                 .card {
                   max-width: 460px; margin: 48px auto; padding: 26px;
-                  background: #111827; border: 1px solid #E53935; border-radius: 16px;
+                  background: #121418; border: 1px solid #E53935; border-radius: 16px;
                 }
                 h1 { font-size: 20px; margin: 0 0 8px; color: #F87171; }
                 p { font-size: 14px; color: #94A3B8; margin: 0 0 16px; line-height: 1.5; }

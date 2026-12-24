@@ -150,10 +150,23 @@ class LocalPairingServerTest {
             val cookieHeader = authRes.setCookie.substringBefore(';')
             assertTrue(cookieHeader.startsWith("nextv_session="))
 
+            // Brand emblem and favicon served with HTTP 200 image/png
+            val (emblemStatus, emblemBytes) = httpGetBytes("$base/brand/vigil-emblem.png")
+            assertEquals(200, emblemStatus)
+            assertTrue(emblemBytes.size > 8)
+            assertEquals(0x89.toByte(), emblemBytes[0])
+            assertEquals('P'.code.toByte(), emblemBytes[1])
+            assertEquals('N'.code.toByte(), emblemBytes[2])
+            assertEquals('G'.code.toByte(), emblemBytes[3])
+
+            val (faviconStatus, faviconBytes) = httpGetBytes("$base/favicon.ico")
+            assertEquals(200, faviconStatus)
+            assertTrue(faviconBytes.size > 8)
+
             // Unlocked GET / serves full 5-tab companion dashboard without leaking secrets
             val (dashCode, dashHtml) = httpGet("$base/", cookie = cookieHeader)
             assertEquals(200, dashCode)
-            assertTrue(dashHtml.contains("NexTV Companion Dashboard"))
+            assertTrue(dashHtml.contains("Vigil Companion Dashboard"))
             assertFalse(dashHtml.contains("existing_saved_password"))
             assertFalse(dashHtml.contains("EXISTING_RD_SECRET"))
 
@@ -323,6 +336,20 @@ class LocalPairingServerTest {
         val code = conn.responseCode
         val stream = if (code >= 400) conn.errorStream else conn.inputStream
         val body = stream?.bufferedReader()?.readText().orEmpty()
+        conn.disconnect()
+        return code to body
+    }
+
+    private fun httpGetBytes(url: String, cookie: String? = null): Pair<Int, ByteArray> {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            connectTimeout = 3_000
+            readTimeout = 3_000
+        }
+        val code = conn.responseCode
+        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+        val body = stream?.readBytes() ?: ByteArray(0)
         conn.disconnect()
         return code to body
     }
