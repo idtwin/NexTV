@@ -537,7 +537,7 @@ class HomeViewModel internal constructor(
             }
             smartPlayCurtainFlow.value = SmartPlayCurtainUi(
                 title = item.title,
-                backdropUrl = item.backdropUrl ?: item.posterUrl,
+                backdropUrl = item.backdropUrl,
                 stage = CurtainLoadStage.FINDING_BEST_SOURCE,
             )
             val outcome = resolver.resolveForSpotlight(
@@ -738,7 +738,7 @@ class HomeViewModel internal constructor(
                     isLoading = false,
                     errorMessage = null,
                     items = mergedItems,
-                    topMovieBackdropUrl = spotlightMovie?.backdropUrl ?: spotlightMovie?.posterUrl,
+                    topMovieBackdropUrl = spotlightMovie?.backdropUrl,
                     topMovieOverview = spotlightMovie?.overview,
                 )
             }
@@ -825,7 +825,7 @@ class HomeViewModel internal constructor(
                 title = entity.title,
                 streamUrl = "",
                 posterUrl = entity.posterUrl,
-                backdropUrl = entity.posterUrl,
+                backdropUrl = null,
                 resumePositionMs = entity.positionMs,
                 mediaType = entity.mediaType,
             ),
@@ -863,7 +863,7 @@ class HomeViewModel internal constructor(
                     title = recentProgress.title,
                     streamUrl = "",
                     posterUrl = recentProgress.posterUrl,
-                    backdropUrl = recentProgress.posterUrl,
+                    backdropUrl = null,
                     resumePositionMs = recentProgress.positionMs,
                 ),
             )

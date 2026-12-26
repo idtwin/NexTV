@@ -66,6 +66,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +89,7 @@ import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
@@ -163,9 +165,7 @@ fun HomeScreen(
         viewModel.cancelSmartPlay()
     }
 
-    val activeBackdropUrl = uiState.spotlightItem?.let { spotlight ->
-        spotlight.backdropUrl ?: spotlight.posterUrl
-    }
+    val activeBackdropUrl = uiState.spotlightItem?.backdropUrl
 
     Box(
         modifier = Modifier
@@ -390,11 +390,13 @@ private fun HomeBackdropLayer(
                     .fillMaxSize()
                     .background(CinematicGlass.AmbientObsidianBackdrop),
             ) {
-                if (!url.isNullOrBlank()) {
+                val backdropRequest = rememberHdBackdropImageRequest(url)
+                if (backdropRequest != null) {
                     AsyncImage(
-                        model = url,
+                        model = backdropRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {

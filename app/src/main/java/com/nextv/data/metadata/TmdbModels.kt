@@ -8,13 +8,26 @@ import kotlinx.serialization.Serializable
  */
 object TmdbImageUrls {
     private const val POSTER_BASE = "https://image.tmdb.org/t/p/w500"
-    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w780"
+    private const val BACKDROP_BASE = "https://image.tmdb.org/t/p/w1280"
+    private const val BACKDROP_ORIGINAL_BASE = "https://image.tmdb.org/t/p/original"
+    private const val STILL_BASE = "https://image.tmdb.org/t/p/w780"
 
     fun posterUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
 
     fun backdropUrl(path: String?): String? = formatUrl(BACKDROP_BASE, path)
 
-    fun stillUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
+    fun hdBackdropUrl(path: String?): String? = formatUrl(BACKDROP_ORIGINAL_BASE, path)
+
+    fun upgradeBackdropUrl(url: String?): String? {
+        val trimmed = url?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+        return trimmed
+            .replace("image.tmdb.org/t/p/w300/", "image.tmdb.org/t/p/original/")
+            .replace("image.tmdb.org/t/p/w780/", "image.tmdb.org/t/p/original/")
+            .replace("image.tmdb.org/t/p/w1280/", "image.tmdb.org/t/p/original/")
+    }
+
+    fun stillUrl(path: String?): String? = formatUrl(STILL_BASE, path)
 
     fun logoUrl(path: String?): String? = formatUrl(POSTER_BASE, path)
 

@@ -10,7 +10,6 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -42,10 +41,10 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -56,7 +55,8 @@ import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.request.crossfade
-import com.nextv.R
+import com.nextv.ui.components.VigilEmblemImage
+import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.theme.NexTVAmber
 
 enum class CurtainLoadStage(val label: String, val progressFraction: Float) {
@@ -136,18 +136,13 @@ fun NexTVCinemaCurtain(
                 .fillMaxSize()
                 .background(Color(0xFF08090C)),
         ) {
-            if (!backdropUrl.isNullOrBlank()) {
-                val backdropRequest = remember(backdropUrl) {
-                    ImageRequest.Builder(context)
-                        .data(backdropUrl)
-                        .crossfade(true)
-                        .size(1280, 720)
-                        .build()
-                }
+            val backdropRequest = rememberHdBackdropImageRequest(backdropUrl)
+            if (backdropRequest != null) {
                 AsyncImage(
                     model = backdropRequest,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.High,
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
@@ -228,6 +223,7 @@ fun NexTVCinemaCurtain(
                             model = logoRequest,
                             contentDescription = title,
                             contentScale = ContentScale.Fit,
+                            filterQuality = FilterQuality.High,
                             onError = { logoLoadFailed = true },
                             modifier = Modifier
                                 .height(112.dp)
@@ -316,11 +312,9 @@ fun NexTVCinemaCurtain(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.vigil_emblem),
-                    contentDescription = null,
-                    alpha = 0.65f,
-                    modifier = Modifier.size(18.dp),
+                VigilEmblemImage(
+                    alpha = 0.72f,
+                    modifier = Modifier.size(22.dp),
                 )
                 Text(
                     text = "VIGIL",

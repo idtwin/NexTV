@@ -3,7 +3,6 @@ package com.nextv.ui.components
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
@@ -42,7 +41,6 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Border
@@ -53,7 +51,6 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import com.nextv.R
 import com.nextv.ui.navigation.NexTVNavItem
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
@@ -119,10 +116,8 @@ fun NavigationRail(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (showLabels) Arrangement.Start else Arrangement.Center,
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.vigil_emblem),
-                    contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                VigilEmblemImage(
+                    modifier = Modifier.size(26.dp),
                 )
                 if (showLabels) {
                     Spacer(modifier = Modifier.width(10.dp))

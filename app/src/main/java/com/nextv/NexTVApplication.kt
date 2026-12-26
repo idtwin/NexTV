@@ -8,6 +8,7 @@ import coil3.disk.DiskCache
 import coil3.disk.directory
 import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
+import coil3.request.allowRgb565
 import coil3.request.crossfade
 import dagger.hilt.android.HiltAndroidApp
 
@@ -33,12 +34,13 @@ class NexTVApplication : Application(), SingletonImageLoader.Factory {
                     .maxSizeBytes(MAX_DISK_CACHE_BYTES)
                     .build()
             }
+            .allowRgb565(false)
             .crossfade(true)
             .build()
 
     private companion object {
-        const val MAX_MEMORY_CACHE_PERCENT = 0.15
-        const val MAX_DISK_CACHE_BYTES = 100L * 1024L * 1024L
+        const val MAX_MEMORY_CACHE_PERCENT = 0.20
+        const val MAX_DISK_CACHE_BYTES = 150L * 1024L * 1024L
         const val DISK_CACHE_DIR = "nextv_image_cache"
     }
 }

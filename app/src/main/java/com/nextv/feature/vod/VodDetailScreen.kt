@@ -55,6 +55,7 @@ import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -83,6 +84,7 @@ import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.EditorialUnderlineTabs
+import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
@@ -219,11 +221,13 @@ fun VodDetailScreen(
 
                 // 1. Edge-to-edge Backdrop Layer (zero boxing, 100% full-bleed)
                 Box(modifier = Modifier.fillMaxSize()) {
-                    if (!detail.backdropUrl.isNullOrBlank()) {
+                    val backdropRequest = rememberHdBackdropImageRequest(detail.backdropUrl)
+                    if (backdropRequest != null) {
                         AsyncImage(
-                            model = detail.backdropUrl,
+                            model = backdropRequest,
                             contentDescription = detail.title,
                             contentScale = ContentScale.Crop,
+                            filterQuality = FilterQuality.High,
                             alignment = Alignment.TopEnd,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -572,6 +576,7 @@ private fun DetailTitleOrClearLogo(
             model = clearLogoUrl,
             contentDescription = title,
             contentScale = ContentScale.Fit,
+            filterQuality = FilterQuality.High,
             alignment = Alignment.CenterStart,
             onError = { logoFailed = true },
             modifier = Modifier

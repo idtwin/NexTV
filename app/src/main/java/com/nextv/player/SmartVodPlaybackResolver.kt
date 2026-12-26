@@ -106,7 +106,7 @@ class SmartVodPlaybackResolver @Inject constructor(
                     }
                     resolvedImdbId = tvDetail.imdbId?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedImdbId
                     resolvedClearLogo = logo
-                    resolvedBackdrop = tvDetail.backdropUrl ?: tvDetail.posterUrl ?: resolvedBackdrop
+                    resolvedBackdrop = tvDetail.backdropUrl ?: resolvedBackdrop
                     resolvedPoster = tvDetail.posterUrl ?: resolvedPoster
 
                     val recentProgress = runCatching { watchProgressDao.getRecent(50).first() }.getOrDefault(emptyList())
@@ -162,7 +162,7 @@ class SmartVodPlaybackResolver @Inject constructor(
                             seasonNumber = ep.seasonNumber,
                             episodeNumber = ep.episodeNumber,
                             episodeTitle = fName,
-                            backdropUrl = ep.stillUrl ?: resolvedBackdrop,
+                            backdropUrl = resolvedBackdrop ?: ep.stillUrl,
                             streamTitle = "${tvDetail.name} • $fTag • $fName",
                             seriesTitle = tvDetail.name,
                             posterUrl = resolvedPoster,
@@ -182,7 +182,7 @@ class SmartVodPlaybackResolver @Inject constructor(
                     }
                     resolvedImdbId = movieDetail.imdbId?.trim()?.takeIf { it.isNotEmpty() } ?: resolvedImdbId
                     resolvedClearLogo = logo
-                    resolvedBackdrop = movieDetail.backdropUrl ?: movieDetail.posterUrl ?: resolvedBackdrop
+                    resolvedBackdrop = movieDetail.backdropUrl ?: resolvedBackdrop
                     resolvedPoster = movieDetail.posterUrl ?: resolvedPoster
                     playbackTitle = movieDetail.title.ifBlank { title }
                     playbackMediaKey = "movie:$tmdbId"

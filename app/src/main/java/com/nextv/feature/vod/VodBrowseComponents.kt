@@ -55,6 +55,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +82,7 @@ import com.nextv.ui.components.HairlineFilterStrip
 import com.nextv.ui.components.MinimalFilterMenuDialog
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.MinimalUnderlineSearchBar
+import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicMicroBadge
@@ -182,9 +184,7 @@ fun VodBrowseScreen(
         wasFilterMenuOpen = isOpen
     }
 
-    val activeBackdropUrl = uiState.focusedItem?.let { item ->
-        item.backdropUrl ?: item.posterUrl
-    }
+    val activeBackdropUrl = uiState.focusedItem?.backdropUrl
     val hasActiveFilterOrSearch = !uiState.filterState.isDefault || uiState.searchQuery.isNotBlank()
     val headerSubtitle = remember(uiState.totalResults, uiState.items.size, uiState.filterState, uiState.searchQuery) {
         buildVodHeaderSubtitle(
@@ -265,11 +265,13 @@ fun VodBrowseScreen(
                     .fillMaxSize()
                     .background(CinematicGlass.AmbientObsidianBackdrop),
             ) {
-                if (!url.isNullOrBlank()) {
+                val backdropRequest = rememberHdBackdropImageRequest(url)
+                if (backdropRequest != null) {
                     AsyncImage(
-                        model = url,
+                        model = backdropRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.High,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }

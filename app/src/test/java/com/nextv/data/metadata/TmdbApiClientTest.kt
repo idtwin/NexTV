@@ -91,16 +91,25 @@ class TmdbApiClientTest {
         val movie = client.getMovieDetail("v3_key", 101L)
         assertEquals("tt1234567", movie.imdbId)
         assertEquals("https://image.tmdb.org/t/p/w500/poster101.jpg", movie.posterUrl)
-        assertEquals("https://image.tmdb.org/t/p/w780/backdrop101.jpg", movie.backdropUrl)
+        assertEquals("https://image.tmdb.org/t/p/w1280/backdrop101.jpg", movie.backdropUrl)
 
         val tv = client.getTvDetail("v3_key", 202L)
         assertEquals("tt7654321", tv.imdbId)
         assertEquals("https://image.tmdb.org/t/p/w500/tvposter.jpg", tv.posterUrl)
-        assertEquals("https://image.tmdb.org/t/p/w780/tvbackdrop.jpg", tv.backdropUrl)
+        assertEquals("https://image.tmdb.org/t/p/w1280/tvbackdrop.jpg", tv.backdropUrl)
 
         val season = client.getSeasonDetail("v3_key", 202L, 1)
         assertEquals("Pilot", season.episodes.single().name)
-        assertEquals("https://image.tmdb.org/t/p/w500/ep1.jpg", season.episodes.single().stillUrl)
+        assertEquals("https://image.tmdb.org/t/p/w780/ep1.jpg", season.episodes.single().stillUrl)
+        assertEquals("https://image.tmdb.org/t/p/original/bg.jpg", TmdbImageUrls.hdBackdropUrl("/bg.jpg"))
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/bg.jpg",
+            TmdbImageUrls.upgradeBackdropUrl("https://image.tmdb.org/t/p/w780/bg.jpg"),
+        )
+        assertEquals(
+            "https://image.tmdb.org/t/p/original/bg.jpg",
+            TmdbImageUrls.upgradeBackdropUrl("https://image.tmdb.org/t/p/w1280/bg.jpg"),
+        )
         assertTrue(TmdbImageUrls.posterUrl(null) == null)
     }
 

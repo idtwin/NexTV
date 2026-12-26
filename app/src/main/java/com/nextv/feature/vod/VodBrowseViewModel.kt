@@ -559,7 +559,7 @@ class VodBrowseViewModel internal constructor(
                 it.copy(
                     smartPlayCurtain = SmartPlayCurtainUi(
                         title = item.title,
-                        backdropUrl = item.backdropUrl ?: item.posterUrl,
+                        backdropUrl = item.backdropUrl,
                         stage = CurtainLoadStage.FINDING_BEST_SOURCE,
                     ),
                 )
