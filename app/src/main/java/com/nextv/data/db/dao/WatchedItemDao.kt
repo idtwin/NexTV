@@ -12,6 +12,9 @@ interface WatchedItemDao {
     @Query("SELECT * FROM watched_items ORDER BY watchedAtEpoch DESC")
     fun observeAll(): Flow<List<WatchedItemEntity>>
 
+    @Query("SELECT * FROM watched_items ORDER BY watchedAtEpoch DESC")
+    suspend fun getAllOnce(): List<WatchedItemEntity>
+
     @Query("SELECT mediaKey FROM watched_items")
     fun observeAllKeys(): Flow<List<String>>
 

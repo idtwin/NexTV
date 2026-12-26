@@ -12,6 +12,8 @@ import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.StremioAccountImporter
+import com.nextv.data.backup.InvalidBackupException
+import com.nextv.data.backup.VigilBackupManager
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
@@ -54,12 +56,16 @@ import java.net.SocketException
 import java.net.URLDecoder
 import java.security.MessageDigest
 import java.security.SecureRandom
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import javax.inject.Inject
 import javax.inject.Singleton
 
 enum class PairingFocusSection {
     ALL,
     ADDONS,
+    BACKUP,
 }
 
 data class PairingSession(
@@ -107,6 +113,7 @@ class LocalPairingServer internal constructor(
     private val realDebridAccountManager: RealDebridAccountManager? = null,
     private val tmdbApiClient: TmdbApiClient? = null,
     private val stremioAccountImporter: StremioAccountImporter? = null,
+    private val backupManager: VigilBackupManager? = null,
 ) {
     @Inject
     constructor(
@@ -120,6 +127,7 @@ class LocalPairingServer internal constructor(
         realDebridAccountManager: RealDebridAccountManager,
         tmdbApiClient: TmdbApiClient,
         stremioAccountImporter: StremioAccountImporter,
+        backupManager: VigilBackupManager,
     ) : this(
         vaultRepository = vaultRepository,
         lanAddressResolver = LanAddressResolver,
@@ -133,6 +141,7 @@ class LocalPairingServer internal constructor(
         realDebridAccountManager = realDebridAccountManager,
         tmdbApiClient = tmdbApiClient,
         stremioAccountImporter = stremioAccountImporter,
+        backupManager = backupManager,
     )
 
     private val _state = MutableStateFlow<PairingServerState>(PairingServerState.Idle)
@@ -167,7 +176,11 @@ class LocalPairingServer internal constructor(
         val pin = PairingPinGenerator.generatePin()
         val port = serverSocket.localPort
         val baseUrl = "http://$displayHost:$port"
-        val tabQuery = if (focusSection == PairingFocusSection.ADDONS) "&tab=addons" else ""
+        val tabQuery = when (focusSection) {
+            PairingFocusSection.ADDONS -> "&tab=addons"
+            PairingFocusSection.BACKUP -> "&tab=backup"
+            PairingFocusSection.ALL -> ""
+        }
         val session = PairingSession(
             host = displayHost,
             port = port,
@@ -262,8 +275,21 @@ class LocalPairingServer internal constructor(
                     }
                 }
 
-                val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_BODY_BYTES) ?: 0
-                val bodyBytes = if (contentLength > 0) readExactBytes(input, contentLength) else ByteArray(0)
+                val maxBodyBytes = if (path == "/api/backup/import") MAX_BACKUP_BODY_BYTES else MAX_BODY_BYTES
+                val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
+                if (rawContentLength < 0 || rawContentLength > maxBodyBytes) {
+                    writeJson(
+                        output = output,
+                        statusCode = 413,
+                        statusText = "Payload Too Large",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Payload exceeds maximum allowed size.")
+                        },
+                    )
+                    return@withContext false
+                }
+                val bodyBytes = if (rawContentLength > 0) readExactBytes(input, rawContentLength) else ByteArray(0)
                 val bodyText = bodyBytes.toString(Charsets.UTF_8)
                 val contentType = headers["content-type"].orEmpty().lowercase()
 
@@ -287,6 +313,12 @@ class LocalPairingServer internal constructor(
                     .orEmpty()
                 val explicitQueryOrFormToken = req.string("token").orEmpty()
                 val headerToken = headers["x-pairing-token"].orEmpty()
+                val sessionHeaderToken = headers["x-session-token"].orEmpty()
+
+                val sessionAuthorized =
+                    (cookieToken.isNotEmpty() && isConstantTimeEqual(sessionToken, cookieToken)) ||
+                        (sessionHeaderToken.isNotEmpty() && isConstantTimeEqual(sessionToken, sessionHeaderToken)) ||
+                        (bearerToken.isNotEmpty() && isConstantTimeEqual(sessionToken, bearerToken))
 
                 val authorized = isAuthorized(
                     expectedPin = session.pin,
@@ -294,6 +326,7 @@ class LocalPairingServer internal constructor(
                     cookieToken = cookieToken,
                     bearerToken = bearerToken,
                     headerToken = headerToken,
+                    sessionHeaderToken = sessionHeaderToken,
                     providedToken = explicitQueryOrFormToken,
                 )
 
@@ -334,6 +367,7 @@ class LocalPairingServer internal constructor(
                                         pin = session.pin,
                                         currentSecrets = currentSecrets,
                                         initialTab = queryParams["tab"],
+                                        sessionToken = sessionToken,
                                     ),
                                     extraHeaders = listOf(buildSessionCookieHeader(sessionToken)),
                                 )
@@ -350,6 +384,7 @@ class LocalPairingServer internal constructor(
                                         pin = session.pin,
                                         currentSecrets = currentSecrets,
                                         initialTab = queryParams["tab"],
+                                        sessionToken = sessionToken,
                                     ),
                                 )
                             }
@@ -443,7 +478,9 @@ class LocalPairingServer internal constructor(
                         method = method,
                         path = path,
                         authorized = authorized,
+                        sessionAuthorized = sessionAuthorized,
                         req = req,
+                        rawBodyText = bodyText,
                         session = session,
                         output = output,
                     )
@@ -465,7 +502,9 @@ class LocalPairingServer internal constructor(
         method: String,
         path: String,
         authorized: Boolean,
+        sessionAuthorized: Boolean,
         req: RequestPayload,
+        rawBodyText: String,
         session: PairingSession,
         output: OutputStream,
     ): Boolean {
@@ -1216,6 +1255,118 @@ class LocalPairingServer internal constructor(
                 false
             }
 
+            // ---- TAB 6: BACKUP & RESTORE ----
+            method == "GET" && path == "/api/backup/export" -> {
+                if (!sessionAuthorized) {
+                    writeJson(
+                        output = output,
+                        statusCode = 401,
+                        statusText = "Unauthorized",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Valid X-Session-Token or active session required.")
+                        },
+                    )
+                    return false
+                }
+                val manager = backupManager
+                if (manager == null) {
+                    writeJson(
+                        output = output,
+                        statusCode = 503,
+                        statusText = "Service Unavailable",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Backup manager unavailable.")
+                        },
+                    )
+                    return false
+                }
+                val includeSecrets = req.boolean("includeSecrets") ?: false
+                val jsonText = manager.exportBackupJson(includeSecrets = includeSecrets)
+                val dateStamp = LocalDate.now(ZoneId.systemDefault()).format(DateTimeFormatter.BASIC_ISO_DATE)
+                val filename = "vigil-backup-$dateStamp.json"
+                writeResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json",
+                    body = jsonText,
+                    extraHeaders = listOf("Content-Disposition: attachment; filename=\"$filename\""),
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/backup/import" -> {
+                if (!sessionAuthorized) {
+                    writeJson(
+                        output = output,
+                        statusCode = 401,
+                        statusText = "Unauthorized",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Valid X-Session-Token or active session required.")
+                        },
+                    )
+                    return false
+                }
+                val manager = backupManager
+                if (manager == null) {
+                    writeJson(
+                        output = output,
+                        statusCode = 503,
+                        statusText = "Service Unavailable",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Backup manager unavailable.")
+                        },
+                    )
+                    return false
+                }
+                try {
+                    val summary = manager.importBackupJson(rawBodyText)
+                    recordWaitingMutation(session, "Restored Vigil backup")
+                    writeJson(
+                        output = output,
+                        statusCode = 200,
+                        statusText = "OK",
+                        payload = buildJsonObject {
+                            put("ok", true)
+                            put("profilesRestored", summary.profilesRestored)
+                            put("addonsRestored", summary.addonsRestored)
+                            put("favoritesRestored", summary.favoritesRestored)
+                            put("watchedRestored", summary.watchedRestored)
+                            put("channelOverridesRestored", summary.channelOverridesRestored)
+                            put("playbackPrefsRestored", summary.playbackPrefsRestored)
+                            put("secretsRestored", summary.secretsRestored)
+                        },
+                    )
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (ex: InvalidBackupException) {
+                    writeJson(
+                        output = output,
+                        statusCode = 400,
+                        statusText = "Bad Request",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", ex.message ?: "Invalid backup JSON.")
+                        },
+                    )
+                } catch (_: Throwable) {
+                    writeJson(
+                        output = output,
+                        statusCode = 500,
+                        statusText = "Internal Server Error",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", "Failed to restore backup.")
+                        },
+                    )
+                }
+                false
+            }
+
             // ---- FINISH ----
             method == "POST" && path == "/api/finish" -> {
                 val current = synchronized(stateLock) { _state.value }
@@ -1389,9 +1540,11 @@ class LocalPairingServer internal constructor(
         cookieToken: String,
         bearerToken: String,
         headerToken: String,
+        sessionHeaderToken: String,
         providedToken: String,
     ): Boolean =
         (cookieToken.isNotEmpty() && isConstantTimeEqual(expectedSessionToken, cookieToken)) ||
+            (sessionHeaderToken.isNotEmpty() && isConstantTimeEqual(expectedSessionToken, sessionHeaderToken)) ||
             (bearerToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, bearerToken) || isPinValid(expectedPin, bearerToken))) ||
             (headerToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, headerToken) || isPinValid(expectedPin, headerToken))) ||
             (providedToken.isNotEmpty() && (isConstantTimeEqual(expectedSessionToken, providedToken) || isPinValid(expectedPin, providedToken)))
@@ -1594,6 +1747,7 @@ class LocalPairingServer internal constructor(
         const val SESSION_COOKIE_NAME = "nextv_session"
         const val SOCKET_TIMEOUT_MS = 10_000
         const val MAX_BODY_BYTES = 512 * 1024
+        const val MAX_BACKUP_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_HEADER_LINE_BYTES = 8 * 1024
     }
 }

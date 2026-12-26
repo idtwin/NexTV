@@ -15,10 +15,13 @@ import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.data.backup.VigilBackupManager
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.IptvSourceEntity
+import com.nextv.data.db.entity.VodFavoriteEntity
+import com.nextv.data.db.entity.WatchedItemEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +77,7 @@ class LocalPairingServerTest {
             ),
         )
 
+        val backupManager = VigilBackupManager(fakeRepo, database)
         server = LocalPairingServer(
             vaultRepository = fakeRepo,
             lanAddressResolver = LanAddressResolver,
@@ -81,6 +85,7 @@ class LocalPairingServerTest {
             iptvSourceDao = database.iptvSourceDao(),
             categoryDao = database.categoryDao(),
             channelDao = database.channelDao(),
+            backupManager = backupManager,
         )
     }
 
@@ -324,20 +329,131 @@ class LocalPairingServerTest {
         }
     }
 
-    private data class HttpResponse(val code: Int, val body: String, val setCookie: String)
+    @Test
+    fun backupExportAndImportEndpoints_enforceAuthAndRoundTripViaSessionToken() = runBlocking {
+        database.vodFavoriteDao().upsert(
+            VodFavoriteEntity(
+                mediaKey = "movie:42",
+                tmdbId = 42L,
+                mediaType = "movie",
+                title = "Interstellar Fixture",
+                addedAtEpoch = 500L,
+            ),
+        )
+        database.watchedItemDao().upsert(
+            WatchedItemEntity(
+                mediaKey = "movie:42",
+                tmdbId = 42,
+                mediaType = "movie",
+                watchedAtEpoch = 600L,
+            ),
+        )
+        fakeRepo.addAddonManifestUrl("https://fixture-addon.example.invalid/manifest.json")
+
+        val session = server.start(scope = this, focusSection = PairingFocusSection.BACKUP, bindHost = "127.0.0.1")
+        try {
+            val base = session.baseUrl
+
+            // Unauthenticated export/import and bare query PIN must return 401
+            assertEquals(401, httpGet("$base/api/backup/export?includeSecrets=false").first)
+            assertEquals(401, httpGet("$base/api/backup/export?includeSecrets=false&token=${session.pin}").first)
+            assertEquals(401, httpPostJson("$base/api/backup/import", """{"version":1}""").first)
+
+            // Authenticate via /api/auth/login and extract sessionToken
+            val authRes = httpPostJsonFull("$base/api/auth/login", """{"pin":"${session.pin}"}""")
+            assertEquals(200, authRes.code)
+            val tokenMatch = Regex("\"sessionToken\":\"([^\"]+)\"").find(authRes.body)
+            val sessionToken = tokenMatch?.groupValues?.get(1).orEmpty()
+            assertTrue(sessionToken.isNotEmpty())
+
+            // Export redacted backup with X-Session-Token
+            val redacted = httpGetFull(
+                "$base/api/backup/export?includeSecrets=false",
+                headers = mapOf("X-Session-Token" to sessionToken),
+            )
+            assertEquals(200, redacted.code)
+            assertTrue(redacted.contentDisposition.startsWith("attachment; filename=\"vigil-backup-"))
+            assertFalse(redacted.body.contains("EXISTING_RD_SECRET"))
+            assertFalse(redacted.body.contains("existing_saved_password"))
+            assertTrue(redacted.body.contains("Interstellar Fixture"))
+
+            // Export full backup including secrets
+            val full = httpGetFull(
+                "$base/api/backup/export?includeSecrets=true",
+                headers = mapOf("X-Session-Token" to sessionToken),
+            )
+            assertEquals(200, full.code)
+            assertTrue(full.body.contains("EXISTING_RD_SECRET"))
+            assertTrue(full.body.contains("existing_saved_password"))
+
+            // Malformed and future-version imports -> 400
+            assertEquals(
+                400,
+                httpPostJson(
+                    "$base/api/backup/import",
+                    """{"version":99}""",
+                    headers = mapOf("X-Session-Token" to sessionToken),
+                ).first,
+            )
+            assertEquals(
+                400,
+                httpPostJson(
+                    "$base/api/backup/import",
+                    """{broken""",
+                    headers = mapOf("X-Session-Token" to sessionToken),
+                ).first,
+            )
+
+            // Clear secrets/favorites then restore from full backup JSON
+            database.vodFavoriteDao().deleteByMediaKey("movie:42")
+            database.watchedItemDao().deleteByMediaKey("movie:42")
+            fakeRepo.clearRealDebridToken()
+            val importRes = httpPostJson(
+                "$base/api/backup/import",
+                full.body,
+                headers = mapOf("X-Session-Token" to sessionToken),
+            )
+            assertEquals(200, importRes.first)
+            assertTrue(importRes.second.contains("\"ok\":true"))
+            assertTrue(importRes.second.contains("\"profilesRestored\":1"))
+            assertTrue(importRes.second.contains("\"addonsRestored\":1"))
+            assertTrue(importRes.second.contains("\"favoritesRestored\":1"))
+            assertTrue(importRes.second.contains("\"watchedRestored\":1"))
+            assertEquals("EXISTING_RD_SECRET", fakeRepo.currentSecrets().realDebridToken)
+            assertEquals(1, database.vodFavoriteDao().getAllOnce().size)
+            assertEquals(1, database.watchedItemDao().getAllOnce().size)
+        } finally {
+            server.stop()
+        }
+    }
+
+    private data class HttpResponse(
+        val code: Int,
+        val body: String,
+        val setCookie: String,
+        val contentDisposition: String = "",
+    )
 
     private fun httpGet(url: String, cookie: String? = null): Pair<Int, String> {
+        val headers = if (!cookie.isNullOrBlank()) mapOf("Cookie" to cookie) else emptyMap()
+        val res = httpGetFull(url, headers)
+        return res.code to res.body
+    }
+
+    private fun httpGetFull(url: String, headers: Map<String, String> = emptyMap()): HttpResponse {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "GET"
-            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
             connectTimeout = 3_000
             readTimeout = 3_000
         }
         val code = conn.responseCode
+        val setCookie = conn.getHeaderField("Set-Cookie").orEmpty()
+        val disposition = conn.getHeaderField("Content-Disposition").orEmpty()
         val stream = if (code >= 400) conn.errorStream else conn.inputStream
         val body = stream?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
-        return code to body
+        return HttpResponse(code, body, setCookie, disposition)
     }
 
     private fun httpGetBytes(url: String, cookie: String? = null): Pair<Int, ByteArray> {
@@ -373,27 +489,39 @@ class LocalPairingServerTest {
         return code to body
     }
 
-    private fun httpPostJson(url: String, jsonBody: String, cookie: String? = null): Pair<Int, String> {
-        val res = httpPostJsonFull(url, jsonBody, cookie)
+    private fun httpPostJson(
+        url: String,
+        jsonBody: String,
+        cookie: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): Pair<Int, String> {
+        val res = httpPostJsonFull(url, jsonBody, cookie, headers)
         return res.code to res.body
     }
 
-    private fun httpPostJsonFull(url: String, jsonBody: String, cookie: String? = null): HttpResponse {
+    private fun httpPostJsonFull(
+        url: String,
+        jsonBody: String,
+        cookie: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ): HttpResponse {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
             connectTimeout = 3_000
             readTimeout = 3_000
         }
         conn.outputStream.use { it.write(jsonBody.toByteArray(Charsets.UTF_8)) }
         val code = conn.responseCode
         val setCookie = conn.getHeaderField("Set-Cookie").orEmpty()
+        val disposition = conn.getHeaderField("Content-Disposition").orEmpty()
         val stream = if (code >= 400) conn.errorStream else conn.inputStream
         val body = stream?.bufferedReader()?.readText().orEmpty()
         conn.disconnect()
-        return HttpResponse(code, body, setCookie)
+        return HttpResponse(code, body, setCookie, disposition)
     }
 }
 
@@ -468,10 +596,21 @@ private class FakeVaultRepository(
     override suspend fun updateXtreamSource(serverUrl: String, username: String, password: String) = Unit
     override suspend fun updateM3uSource(m3uUrl: String, xmltvUrl: String) = Unit
     override suspend fun clearIptvConfig() = Unit
-    override suspend fun updateRealDebridToken(token: String) = Unit
-    override suspend fun clearRealDebridToken() = Unit
-    override suspend fun updateTmdbApiKey(apiKey: String) = Unit
-    override suspend fun clearTmdbApiKey() = Unit
+    override suspend fun updateRealDebridToken(token: String) {
+        _secrets.value = _secrets.value.copy(realDebridToken = token.trim())
+    }
+
+    override suspend fun clearRealDebridToken() {
+        _secrets.value = _secrets.value.copy(realDebridToken = "")
+    }
+
+    override suspend fun updateTmdbApiKey(apiKey: String) {
+        _secrets.value = _secrets.value.copy(tmdbApiKey = apiKey.trim())
+    }
+
+    override suspend fun clearTmdbApiKey() {
+        _secrets.value = _secrets.value.copy(tmdbApiKey = "")
+    }
 
     override suspend fun addAddonManifestUrl(rawUrl: String) {
         val norm = SecretMasker.normalizeAddonUrl(rawUrl)

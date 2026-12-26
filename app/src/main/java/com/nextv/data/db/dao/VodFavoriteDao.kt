@@ -11,8 +11,14 @@ interface VodFavoriteDao {
     @Upsert
     suspend fun upsert(item: VodFavoriteEntity)
 
+    @Upsert
+    suspend fun upsertAll(items: List<VodFavoriteEntity>)
+
     @Query("SELECT * FROM vod_favorites ORDER BY addedAtEpoch DESC")
     fun getAll(): Flow<List<VodFavoriteEntity>>
+
+    @Query("SELECT * FROM vod_favorites ORDER BY addedAtEpoch DESC")
+    suspend fun getAllOnce(): List<VodFavoriteEntity>
 
     @Query("SELECT EXISTS(SELECT 1 FROM vod_favorites WHERE mediaKey = :mediaKey)")
     fun observeIsFavorite(mediaKey: String): Flow<Boolean>

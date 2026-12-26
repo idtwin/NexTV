@@ -1,5 +1,6 @@
 package com.nextv.feature.settings
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.AutoPlayNextMode
@@ -23,6 +24,9 @@ import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
+import com.nextv.data.db.dao.VodFavoriteDao
+import com.nextv.data.db.dao.WatchProgressDao
+import com.nextv.data.db.dao.WatchedItemDao
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
@@ -32,13 +36,18 @@ import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.data.metadata.TmdbApiClient
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 import javax.inject.Inject
 
 sealed interface TmdbVerifyState {
@@ -93,6 +102,11 @@ private data class AddonHealthSummary(
     val busyIds: Set<String> = emptySet(),
 )
 
+private data class MaintenanceSummary(
+    val cacheSizeBytes: Long = 0L,
+    val statusMessage: String? = null,
+)
+
 private data class BackendStatusSummary(
     val iptv: IptvSyncSummary = IptvSyncSummary(),
     val realDebridState: RealDebridAccountState = RealDebridAccountState.NotConfigured,
@@ -100,6 +114,9 @@ private data class BackendStatusSummary(
     val addonRefreshState: AddonRefreshState = AddonRefreshState.Idle,
     val addonHealth: AddonHealthSummary = AddonHealthSummary(),
     val editorSelection: Pair<String?, Long?> = null to null,
+    val favoriteCount: Int = 0,
+    val watchedCount: Int = 0,
+    val maintenance: MaintenanceSummary = MaintenanceSummary(),
 )
 
 data class SettingsUiState(
@@ -121,10 +138,14 @@ data class SettingsUiState(
     val realDebridState: RealDebridAccountState = RealDebridAccountState.NotConfigured,
     val tmdbVerifyState: TmdbVerifyState = TmdbVerifyState.Idle,
     val addonRefreshState: AddonRefreshState = AddonRefreshState.Idle,
+    val appVersionLabel: String = "0.1.0",
+    val storageSummary: String = "",
+    val maintenanceStatus: String? = null,
 )
 
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
+    @ApplicationContext private val appContext: Context,
     private val vaultRepository: VaultRepository,
     private val addonDao: AddonDao,
     private val localPairingServer: LocalPairingServer,
@@ -136,14 +157,20 @@ class SettingsViewModel @Inject constructor(
     private val categoryDao: CategoryDao,
     private val channelDao: ChannelDao,
     epgProgramDao: EpgProgramDao,
+    private val watchProgressDao: WatchProgressDao,
+    vodFavoriteDao: VodFavoriteDao,
+    watchedItemDao: WatchedItemDao,
 ) : ViewModel() {
 
     private val _tmdbVerifyState = MutableStateFlow<TmdbVerifyState>(TmdbVerifyState.Idle)
     private val _addonRefreshState = MutableStateFlow<AddonRefreshState>(AddonRefreshState.Idle)
     private val _addonHealthState = MutableStateFlow(AddonHealthSummary())
     private val _editorSelection = MutableStateFlow<Pair<String?, Long?>>(null to null)
+    private val _maintenanceState = MutableStateFlow(MaintenanceSummary())
+    private val appVersionLabel: String = readAppVersionName(appContext)
 
     init {
+        refreshStorageMetrics()
         viewModelScope.launch {
             var prevWasReceived = false
             localPairingServer.state.collect { state ->
@@ -190,13 +217,27 @@ class SettingsViewModel @Inject constructor(
         )
     }
 
+    private val maintenanceStatsFlow = combine(
+        vodFavoriteDao.getAll(),
+        watchedItemDao.observeAllKeys(),
+        _maintenanceState,
+    ) { favorites, watchedKeys, maintenance ->
+        Triple(favorites.size, watchedKeys.size, maintenance)
+    }
+
     private val backendStatusFlow = combine(
         iptvSummaryFlow,
         realDebridAccountManager.accountState,
         _tmdbVerifyState,
         _addonRefreshState,
-        combine(_addonHealthState, _editorSelection) { health, editor -> health to editor },
-    ) { iptvSummary, rdState, tmdbState, addonState, (addonHealth, editorSelection) ->
+        combine(
+            _addonHealthState,
+            _editorSelection,
+            maintenanceStatsFlow,
+        ) { health, editor, stats ->
+            Triple(health, editor, stats)
+        },
+    ) { iptvSummary, rdState, tmdbState, addonState, (addonHealth, editorSelection, stats) ->
         BackendStatusSummary(
             iptv = iptvSummary,
             realDebridState = rdState,
@@ -204,6 +245,9 @@ class SettingsViewModel @Inject constructor(
             addonRefreshState = addonState,
             addonHealth = addonHealth,
             editorSelection = editorSelection,
+            favoriteCount = stats.first,
+            watchedCount = stats.second,
+            maintenance = stats.third,
         )
     }
 
@@ -286,6 +330,13 @@ class SettingsViewModel @Inject constructor(
             realDebridState = backend.realDebridState,
             tmdbVerifyState = backend.tmdbVerifyState,
             addonRefreshState = backend.addonRefreshState,
+            appVersionLabel = appVersionLabel,
+            storageSummary = formatStorageSummary(
+                bytes = backend.maintenance.cacheSizeBytes,
+                favCount = backend.favoriteCount,
+                watchedCount = backend.watchedCount,
+            ),
+            maintenanceStatus = backend.maintenance.statusMessage,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -633,6 +684,60 @@ class SettingsViewModel @Inject constructor(
             vaultRepository.updatePlaybackPrefs { it.copy(excludeCamRips = enabled) }
         }
     }
+
+    fun resetWatchProgress() {
+        viewModelScope.launch {
+            watchProgressDao.deleteAll()
+            _maintenanceState.value = _maintenanceState.value.copy(
+                statusMessage = "Watch progress cleared.",
+            )
+            refreshStorageMetrics()
+        }
+    }
+
+    fun clearEpgCache() {
+        viewModelScope.launch {
+            iptvSyncManager.clearEpgAndReset()
+            _maintenanceState.value = _maintenanceState.value.copy(
+                statusMessage = "EPG cache cleared.",
+            )
+            refreshStorageMetrics()
+        }
+    }
+
+    fun refreshStorageMetrics() {
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                val cacheBytes = directorySizeBytes(appContext.cacheDir)
+                val dbFile = appContext.getDatabasePath("nextv.db")
+                val dbWal = File(dbFile.path + "-wal")
+                val dbShm = File(dbFile.path + "-shm")
+                cacheBytes + dbFile.length() + dbWal.length() + dbShm.length()
+            }
+            _maintenanceState.value = _maintenanceState.value.copy(cacheSizeBytes = bytes)
+        }
+    }
+
+    private fun directorySizeBytes(dir: File?): Long {
+        if (dir == null || !dir.exists()) return 0L
+        if (dir.isFile) return dir.length()
+        return dir.listFiles()?.sumOf { child -> directorySizeBytes(child) } ?: 0L
+    }
+
+    private fun formatStorageSummary(bytes: Long, favCount: Int, watchedCount: Int): String {
+        val sizeText = when {
+            bytes >= 1_048_576L -> String.format(Locale.US, "%.1f MB", bytes / 1_048_576.0)
+            bytes >= 1_024L -> "${bytes / 1_024L} KB"
+            else -> "$bytes B"
+        }
+        return "$sizeText • $favCount favs • $watchedCount watched"
+    }
+
+    private fun readAppVersionName(context: Context): String =
+        runCatching {
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.versionName?.takeIf { it.isNotBlank() } ?: "0.1.0"
+        }.getOrDefault("0.1.0")
 
     override fun onCleared() {
         localPairingServer.stop()

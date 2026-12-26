@@ -80,6 +80,22 @@ interface ChannelDao {
         isHidden: Boolean,
     )
 
+    @Query(
+        "UPDATE channels SET isFavorite = :isFavorite, isHidden = :isHidden, " +
+            "customName = :customName, customNumber = :customNumber, " +
+            "customEpgChannelId = :customEpgChannelId, sortOrder = :sortOrder " +
+            "WHERE id = :channelId",
+    )
+    suspend fun applyBackupOverride(
+        channelId: Long,
+        isFavorite: Boolean,
+        isHidden: Boolean,
+        customName: String?,
+        customNumber: Int?,
+        customEpgChannelId: String?,
+        sortOrder: Int,
+    )
+
     @Query("SELECT externalId FROM channels WHERE sourceId = :sourceId AND isFavorite = 1")
     suspend fun getFavoriteExternalIds(sourceId: Long): List<String>
 

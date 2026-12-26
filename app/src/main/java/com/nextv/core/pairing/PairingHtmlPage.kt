@@ -136,10 +136,12 @@ object PairingHtmlPage {
         pin: String,
         currentSecrets: VaultSecrets,
         initialTab: String? = null,
+        sessionToken: String = "",
     ): String = PairingDashboardHtml.render(
         pinLabel = escapeHtml(pin),
         currentSecrets = currentSecrets,
         initialTab = initialTab,
+        sessionToken = escapeHtml(sessionToken),
     )
 
     fun renderSavedConfirmation(): String =

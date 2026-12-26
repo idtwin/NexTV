@@ -12,12 +12,14 @@ internal object PairingDashboardHtml {
         pinLabel: String,
         currentSecrets: VaultSecrets,
         initialTab: String?,
+        sessionToken: String = "",
     ): String {
         val defaultTab = when (initialTab?.trim()?.lowercase()) {
             "addons" -> "addons"
             "iptv", "profiles" -> "iptv"
             "editor", "epg" -> "editor"
             "playback" -> "playback"
+            "backup", "restore" -> "backup"
             "accounts", "debrid" -> "accounts"
             else -> "accounts"
         }
@@ -102,11 +104,18 @@ internal object PairingDashboardHtml {
                 h3 { font-size: 14px; margin: 0 0 6px; color: #E2E8F0; }
                 p { font-size: 13px; color: #94A3B8; margin: 0 0 10px; line-height: 1.45; }
                 label { display: block; font-size: 12px; color: #CBD5E1; margin: 10px 0 5px; font-weight: 600; }
-                input[type="text"], input[type="url"], input[type="password"], input[type="number"], input[type="email"], input[type="search"], select, textarea {
+                input[type="text"], input[type="url"], input[type="password"], input[type="number"], input[type="email"], input[type="search"], input[type="file"], select, textarea {
                   width: 100%; padding: 10px 12px; border-radius: 10px;
                   border: 1px solid rgba(255, 255, 255, 0.14);
                   background: #08090C; color: #F2F4F7;
                   font-size: 14px; outline: none;
+                }
+                .check-row {
+                  display: flex; align-items: center; gap: 10px;
+                  margin-top: 12px; font-size: 13px; color: #E2E8F0; cursor: pointer;
+                }
+                .check-row input[type="checkbox"] {
+                  width: 16px; height: 16px; accent-color: #E5A93C; cursor: pointer;
                 }
                 input:focus, select:focus, textarea:focus { border-color: #F59E0B; box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.18); }
                 textarea { min-height: 82px; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -194,6 +203,7 @@ internal object PairingDashboardHtml {
                   <button type="button" class="tab-btn" data-tab="iptv" onclick="switchTab('iptv')">3. Live TV Profiles</button>
                   <button type="button" class="tab-btn" data-tab="editor" onclick="switchTab('editor')">4. EPG &amp; Channel Editor</button>
                   <button type="button" class="tab-btn" data-tab="playback" onclick="switchTab('playback')">5. Playback Settings</button>
+                  <button type="button" class="tab-btn" data-tab="backup" onclick="switchTab('backup')">6. Backup &amp; Restore</button>
                 </div>
 
                 <!-- TAB 1: ACCOUNTS & KEYS -->
@@ -469,10 +479,41 @@ internal object PairingDashboardHtml {
                     <div id="playbackBanner" class="status-banner"></div>
                   </div>
                 </div>
+
+                <!-- TAB 6: BACKUP & RESTORE -->
+                <div class="tab-panel" id="panel-backup">
+                  <div class="grid-2">
+                    <div class="card">
+                      <h2>Export Backup</h2>
+                      <p>Download a versioned JSON snapshot of your playback preferences, IPTV profiles, Stremio add-ons, favorites, watched history, and channel customizations.</p>
+                      <label class="check-row" for="backupIncludeSecrets">
+                        <input type="checkbox" id="backupIncludeSecrets" />
+                        <span>Include API keys &amp; passwords</span>
+                      </label>
+                      <div class="note">When unchecked, Real-Debrid/TMDB tokens, Xtream passwords, and raw stream URLs are stripped for safe sharing. Check this only for full device migration.</div>
+                      <div class="btn-row">
+                        <button type="button" class="btn btn-primary" onclick="downloadBackup()">Download Backup (.json)</button>
+                      </div>
+                      <div id="backupExportBanner" class="status-banner"></div>
+                    </div>
+
+                    <div class="card">
+                      <h2>Restore from Backup</h2>
+                      <p>Select a previously exported <code>vigil-backup-*.json</code> file. Existing saved secrets are kept when restoring a redacted backup.</p>
+                      <label for="backupFileInput">Backup JSON File</label>
+                      <input id="backupFileInput" type="file" accept=".json,application/json" />
+                      <div class="btn-row">
+                        <button type="button" class="btn btn-accent" onclick="restoreBackup()">Restore from Backup (.json)</button>
+                      </div>
+                      <div id="backupImportBanner" class="status-banner"></div>
+                    </div>
+                  </div>
+                </div>
               </div>
 
               <script>
                 var INITIAL_TAB = '$defaultTab';
+                var SESSION_TOKEN = '$sessionToken';
                 var profilesCache = [];
                 var activeProfileId = '';
                 var selectedEditorCategoryId = '';
@@ -1051,6 +1092,86 @@ internal object PairingDashboardHtml {
                       applyPlaybackChips(d);
                       showBanner('playbackBanner', true, 'Playback preference saved to TV.');
                     }
+                  });
+                }
+
+                // ---- TAB 6: BACKUP & RESTORE ----
+                function backupAuthHeaders(extra) {
+                  var h = extra ? Object.assign({}, extra) : {};
+                  if (SESSION_TOKEN) h['X-Session-Token'] = SESSION_TOKEN;
+                  return h;
+                }
+
+                function downloadBackup() {
+                  var includeSecrets = !!document.getElementById('backupIncludeSecrets').checked;
+                  showBanner('backupExportBanner', true, 'Preparing backup JSON...');
+                  fetch('/api/backup/export?includeSecrets=' + (includeSecrets ? 'true' : 'false'), {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    headers: backupAuthHeaders()
+                  }).then(function(r) {
+                    if (r.status === 401) { window.location.replace('/'); throw new Error('Unauthorized'); }
+                    if (!r.ok) {
+                      return r.json().then(function(d) {
+                        throw new Error((d && d.error) || ('Export failed (HTTP ' + r.status + ').'));
+                      });
+                    }
+                    var disp = r.headers.get('Content-Disposition') || '';
+                    var match = disp.match(/filename="?([^";]+)"?/i);
+                    var filename = match ? match[1] : 'vigil-backup.json';
+                    return r.blob().then(function(blob) { return { blob: blob, filename: filename }; });
+                  }).then(function(res) {
+                    var url = URL.createObjectURL(res.blob);
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+                    showBanner('backupExportBanner', true, 'Downloaded <strong>' + esc(res.filename) + '</strong>' + (includeSecrets ? ' (includes API keys &amp; passwords).' : ' (secrets redacted).'));
+                  }).catch(function(err) {
+                    showBanner('backupExportBanner', false, esc((err && err.message) || 'Backup export failed.'));
+                  });
+                }
+
+                function restoreBackup() {
+                  var input = document.getElementById('backupFileInput');
+                  var file = input && input.files && input.files[0];
+                  if (!file) {
+                    showBanner('backupImportBanner', false, 'Choose a .json backup file first.');
+                    return;
+                  }
+                  showBanner('backupImportBanner', true, 'Validating and restoring backup...');
+                  file.text().then(function(rawText) {
+                    return fetch('/api/backup/import', {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: backupAuthHeaders({ 'Content-Type': 'application/json' }),
+                      body: rawText
+                    });
+                  }).then(function(r) {
+                    if (r.status === 401) { window.location.replace('/'); throw new Error('Unauthorized'); }
+                    return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+                  }).then(function(res) {
+                    if (res.ok && res.data && res.data.ok) {
+                      var d = res.data;
+                      showBanner('backupImportBanner', true,
+                        'Restore complete: ' + esc(d.profilesRestored) + ' profile(s), ' +
+                        esc(d.addonsRestored) + ' add-on(s), ' +
+                        esc(d.favoritesRestored) + ' favorite(s), ' +
+                        esc(d.watchedRestored) + ' watched item(s), ' +
+                        esc(d.channelOverridesRestored) + ' channel override(s).');
+                      input.value = '';
+                      loadAccounts();
+                      loadAddons();
+                      loadProfiles();
+                      loadPlayback();
+                    } else {
+                      showBanner('backupImportBanner', false, esc((res.data && res.data.error) || 'Invalid backup file.'));
+                    }
+                  }).catch(function(err) {
+                    showBanner('backupImportBanner', false, esc((err && err.message) || 'Restore failed.'));
                   });
                 }
 

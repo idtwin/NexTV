@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -24,21 +26,33 @@ android {
     }
 
     signingConfigs {
-        val keystorePath = (providers.gradleProperty("NEXTV_KEYSTORE_PATH").orNull
-            ?: System.getenv("NEXTV_KEYSTORE_PATH"))?.trim().orEmpty()
-        val keystorePassword = (providers.gradleProperty("NEXTV_KEYSTORE_PASSWORD").orNull
-            ?: System.getenv("NEXTV_KEYSTORE_PASSWORD")).orEmpty()
-        val keyAlias = (providers.gradleProperty("NEXTV_KEY_ALIAS").orNull
-            ?: System.getenv("NEXTV_KEY_ALIAS"))?.trim().orEmpty()
-        val keyPassword = (providers.gradleProperty("NEXTV_KEY_PASSWORD").orNull
-            ?: System.getenv("NEXTV_KEY_PASSWORD")).orEmpty()
+        val keystorePropsFile = rootProject.file("keystore.properties")
+        val keystoreProps = Properties().apply {
+            if (keystorePropsFile.exists()) {
+                keystorePropsFile.inputStream().use { load(it) }
+            }
+        }
 
-        if (keystorePath.isNotEmpty() && keystorePassword.isNotEmpty() && keyAlias.isNotEmpty() && file(keystorePath).exists()) {
+        val rawStoreFile = (keystoreProps.getProperty("storeFile")
+            ?: providers.gradleProperty("NEXTV_KEYSTORE_PATH").orNull
+            ?: System.getenv("NEXTV_KEYSTORE_PATH"))?.trim().orEmpty()
+        val storePassword = keystoreProps.getProperty("storePassword")
+            ?: providers.gradleProperty("NEXTV_KEYSTORE_PASSWORD").orNull
+            ?: System.getenv("NEXTV_KEYSTORE_PASSWORD").orEmpty()
+        val keyAlias = (keystoreProps.getProperty("keyAlias")
+            ?: providers.gradleProperty("NEXTV_KEY_ALIAS").orNull
+            ?: System.getenv("NEXTV_KEY_ALIAS"))?.trim().orEmpty()
+        val keyPassword = keystoreProps.getProperty("keyPassword")
+            ?: providers.gradleProperty("NEXTV_KEY_PASSWORD").orNull
+            ?: System.getenv("NEXTV_KEY_PASSWORD").orEmpty()
+        val resolvedStoreFile = rawStoreFile.takeIf { it.isNotEmpty() }?.let { rootProject.file(it) }
+
+        if (resolvedStoreFile != null && resolvedStoreFile.exists() && storePassword.isNotEmpty() && keyAlias.isNotEmpty()) {
             create("release") {
-                storeFile = file(keystorePath)
-                storePassword = keystorePassword
+                storeFile = resolvedStoreFile
+                this.storePassword = storePassword
                 this.keyAlias = keyAlias
-                this.keyPassword = keyPassword.ifEmpty { keystorePassword }
+                this.keyPassword = keyPassword.ifEmpty { storePassword }
             }
         }
     }
