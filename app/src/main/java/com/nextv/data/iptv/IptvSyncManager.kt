@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import java.io.InputStream
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -66,6 +67,7 @@ class IptvSyncManager internal constructor(
     private val m3uParser: M3uStreamingParser,
     private val xmltvParser: XmltvStreamingParser,
     private val nowProvider: () -> Long,
+    private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
 ) : IptvRepositoryContract {
 
     @Inject
@@ -79,6 +81,7 @@ class IptvSyncManager internal constructor(
         streamingHttpFetcher: StreamingHttpFetcher,
         m3uParser: M3uStreamingParser,
         xmltvParser: XmltvStreamingParser,
+        localM3uPlaylistStore: LocalM3uPlaylistStore,
     ) : this(
         vaultRepository = vaultRepository,
         iptvSourceDao = iptvSourceDao,
@@ -90,6 +93,7 @@ class IptvSyncManager internal constructor(
         m3uParser = m3uParser,
         xmltvParser = xmltvParser,
         nowProvider = System::currentTimeMillis,
+        localM3uPlaylistStore = localM3uPlaylistStore,
     )
 
     private val syncMutex = Mutex()
@@ -417,6 +421,11 @@ class IptvSyncManager internal constructor(
         )
     }
 
+    private data class M3uImportOutcome(
+        val channelCount: Int,
+        val headerEpgUrls: List<String>,
+    )
+
     private suspend fun syncM3uProfile(
         sourceId: Long,
         profile: IptvProfileSecret,
@@ -424,87 +433,41 @@ class IptvSyncManager internal constructor(
         channelSnapshot: ChannelSnapshot,
         epgCoordinator: EpgClearCoordinator,
     ): IptvSyncState.Success {
-        val m3uUrl = profile.m3uUrl.trim()
-        require(m3uUrl.isNotBlank()) { "M3U playlist URL is empty." }
-
-        val syncedChannelCount = streamingHttpFetcher.getStream(m3uUrl) { statusCode, stream ->
-            if (statusCode !in 200..299) {
-                throw IllegalStateException("M3U download failed (HTTP $statusCode).")
+        val importOutcome = if (profile.hasLocalM3u) {
+            val localStream = localM3uPlaylistStore?.openInputStream(profile.id)
+                ?: throw IllegalStateException("Uploaded M3U playlist file is missing. Re-upload it in the Web Companion.")
+            localStream.use { stream ->
+                parseAndPersistM3uStream(
+                    sourceId = sourceId,
+                    stream = stream,
+                    categorySnapshot = categorySnapshot,
+                    channelSnapshot = channelSnapshot,
+                )
             }
+        } else {
+            val m3uUrl = profile.m3uUrl.trim()
+            require(m3uUrl.isNotBlank()) { "M3U playlist URL is empty." }
 
-            channelDao.deleteBySource(sourceId)
-            categoryDao.deleteBySource(sourceId)
-
-            val categoryIdByKey = HashMap<String, Long>()
-            val usedChannelNumbers = HashSet<Int>()
-            var nextChannelOrder = 0
-            var nextFallbackNumber = 1
-
-            m3uParser.parse(stream, batchSize = CHANNEL_BATCH_SIZE) { parsedBatch ->
-                val entities = ArrayList<ChannelEntity>(parsedBatch.size)
-                for (parsed in parsedBatch) {
-                    val categoryId = parsed.groupTitle
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                        ?.let { groupName ->
-                            val key = groupName.lowercase()
-                            categoryIdByKey[key] ?: run {
-                                val externalCatId = "m3u_$key"
-                                val preservedCat = categorySnapshot.find(externalCatId, groupName)
-                                val insertedId = categoryDao.insert(
-                                    CategoryEntity(
-                                        sourceId = sourceId,
-                                        externalId = externalCatId,
-                                        name = groupName,
-                                        type = CATEGORY_TYPE_LIVE,
-                                        sortOrder = preservedCat?.sortOrder ?: categoryIdByKey.size,
-                                        isHidden = preservedCat?.isHidden ?: false,
-                                    ),
-                                )
-                                categoryIdByKey[key] = insertedId
-                                insertedId
-                            }
-                        }
-
-                    val externalId = parsed.tvgId?.takeIf { it.isNotBlank() }
-                        ?: stableM3uKey(parsed.streamUrl)
-                    val preserved = channelSnapshot.find(externalId, parsed.streamUrl)
-                    val order = nextChannelOrder++
-                    val candidateNumber = parsed.channelNumber?.takeIf { it > 0 }
-                    val resolvedChannelNumber = if (candidateNumber != null && usedChannelNumbers.add(candidateNumber)) {
-                        candidateNumber
-                    } else {
-                        while (!usedChannelNumbers.add(nextFallbackNumber)) {
-                            nextFallbackNumber++
-                        }
-                        nextFallbackNumber++
-                    }
-
-                    entities.add(
-                        ChannelEntity(
-                            sourceId = sourceId,
-                            categoryId = categoryId,
-                            externalId = externalId,
-                            epgChannelId = parsed.tvgId,
-                            name = parsed.name,
-                            streamUrl = parsed.streamUrl,
-                            logoUrl = parsed.logoUrl,
-                            channelNumber = resolvedChannelNumber,
-                            isFavorite = preserved?.isFavorite ?: false,
-                            isHidden = preserved?.isHidden ?: false,
-                            customName = preserved?.customName,
-                            customNumber = preserved?.customNumber,
-                            customEpgChannelId = preserved?.customEpgChannelId,
-                            sortOrder = preserved?.sortOrder ?: order,
-                        ),
-                    )
+            streamingHttpFetcher.getStream(m3uUrl) { statusCode, stream ->
+                if (statusCode !in 200..299) {
+                    throw IllegalStateException("M3U download failed (HTTP $statusCode).")
                 }
-                channelDao.insertAll(entities)
+                parseAndPersistM3uStream(
+                    sourceId = sourceId,
+                    stream = stream,
+                    categorySnapshot = categorySnapshot,
+                    channelSnapshot = channelSnapshot,
+                )
             }
         }
 
         val nowMillis = nowProvider()
-        val epgUrls = buildXmltvUrlList(profile.xmltvUrl, profile.extraXmltvUrls)
+        val explicitEpgUrls = buildXmltvUrlList(profile.xmltvUrl, profile.extraXmltvUrls)
+        val epgUrls = if (explicitEpgUrls.isNotEmpty()) {
+            explicitEpgUrls
+        } else {
+            importOutcome.headerEpgUrls.distinct()
+        }
         val epgOutcome = if (epgUrls.isNotEmpty()) {
             _syncState.value = IptvSyncState.SyncingEpg
             syncXmltvUrlsNonFatal(
@@ -518,11 +481,98 @@ class IptvSyncManager internal constructor(
         }
 
         return IptvSyncState.Success(
-            channelCount = syncedChannelCount,
+            channelCount = importOutcome.channelCount,
             programCount = epgOutcome.programCount,
             syncedAtEpochMillis = nowMillis,
             warning = epgOutcome.warning,
             profileId = profile.id,
+        )
+    }
+
+    private suspend fun parseAndPersistM3uStream(
+        sourceId: Long,
+        stream: InputStream,
+        categorySnapshot: CategorySnapshot,
+        channelSnapshot: ChannelSnapshot,
+    ): M3uImportOutcome {
+        channelDao.deleteBySource(sourceId)
+        categoryDao.deleteBySource(sourceId)
+
+        val categoryIdByKey = HashMap<String, Long>()
+        val usedChannelNumbers = HashSet<Int>()
+        val headerEpgUrls = LinkedHashSet<String>()
+        var nextChannelOrder = 0
+        var nextFallbackNumber = 1
+
+        val channelCount = m3uParser.parse(
+            inputStream = stream,
+            batchSize = CHANNEL_BATCH_SIZE,
+            onHeaderEpgUrls = { detected -> headerEpgUrls.addAll(detected) },
+        ) { parsedBatch ->
+            val entities = ArrayList<ChannelEntity>(parsedBatch.size)
+            for (parsed in parsedBatch) {
+                val categoryId = parsed.groupTitle
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.let { groupName ->
+                        val key = groupName.lowercase()
+                        categoryIdByKey[key] ?: run {
+                            val externalCatId = "m3u_$key"
+                            val preservedCat = categorySnapshot.find(externalCatId, groupName)
+                            val insertedId = categoryDao.insert(
+                                CategoryEntity(
+                                    sourceId = sourceId,
+                                    externalId = externalCatId,
+                                    name = groupName,
+                                    type = CATEGORY_TYPE_LIVE,
+                                    sortOrder = preservedCat?.sortOrder ?: categoryIdByKey.size,
+                                    isHidden = preservedCat?.isHidden ?: false,
+                                ),
+                            )
+                            categoryIdByKey[key] = insertedId
+                            insertedId
+                        }
+                    }
+
+                val externalId = parsed.tvgId?.takeIf { it.isNotBlank() }
+                    ?: stableM3uKey(parsed.streamUrl)
+                val preserved = channelSnapshot.find(externalId, parsed.streamUrl)
+                val order = nextChannelOrder++
+                val candidateNumber = parsed.channelNumber?.takeIf { it > 0 }
+                val resolvedChannelNumber = if (candidateNumber != null && usedChannelNumbers.add(candidateNumber)) {
+                    candidateNumber
+                } else {
+                    while (!usedChannelNumbers.add(nextFallbackNumber)) {
+                        nextFallbackNumber++
+                    }
+                    nextFallbackNumber++
+                }
+
+                entities.add(
+                    ChannelEntity(
+                        sourceId = sourceId,
+                        categoryId = categoryId,
+                        externalId = externalId,
+                        epgChannelId = parsed.tvgId,
+                        name = parsed.name,
+                        streamUrl = parsed.streamUrl,
+                        logoUrl = parsed.logoUrl,
+                        channelNumber = resolvedChannelNumber,
+                        isFavorite = preserved?.isFavorite ?: false,
+                        isHidden = preserved?.isHidden ?: false,
+                        customName = preserved?.customName,
+                        customNumber = preserved?.customNumber,
+                        customEpgChannelId = preserved?.customEpgChannelId,
+                        sortOrder = preserved?.sortOrder ?: order,
+                    ),
+                )
+            }
+            channelDao.insertAll(entities)
+        }
+
+        return M3uImportOutcome(
+            channelCount = channelCount,
+            headerEpgUrls = headerEpgUrls.toList(),
         )
     }
 

@@ -36,6 +36,8 @@ import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.nextv.core.model.SystemStatus
+import com.nextv.core.update.AppUpdateRelease
+import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
@@ -52,6 +54,13 @@ fun NexTVShell(
     livePiPState: LivePiPState = LivePiPState(),
     onStopLivePiP: () -> Unit = {},
     onVodPlaybackStarting: () -> Unit = {},
+    updateState: AppUpdateState = AppUpdateState.Idle,
+    showUpdatePrompt: Boolean = false,
+    currentVersionName: String = "0.1.0",
+    onStartUpdateDownload: (AppUpdateRelease) -> Unit = {},
+    onCancelUpdateDownload: () -> Unit = {},
+    onDismissUpdatePrompt: (Boolean) -> Unit = {},
+    onRefreshInstallPermission: () -> Unit = {},
 ) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
@@ -303,8 +312,14 @@ fun NexTVShell(
                 )
             }
 
+            val updateVersionLabel = when (updateState) {
+                is AppUpdateState.Available -> updateState.release.versionName
+                is AppUpdateState.ReadyToInstall -> updateState.release.versionName
+                else -> null
+            }
             TopStatusBar(
                 status = status,
+                updateVersionLabel = updateVersionLabel,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 14.dp),
@@ -359,6 +374,17 @@ fun NexTVShell(
                     navigateToRoute(NexTVRoute.Epg)
                     focusContentTrigger++
                 },
+            )
+        }
+
+        if (showUpdatePrompt && activePlaybackRequest == null) {
+            AppUpdateDialog(
+                state = updateState,
+                currentVersion = currentVersionName,
+                onStartDownload = onStartUpdateDownload,
+                onCancelDownload = onCancelUpdateDownload,
+                onDismiss = onDismissUpdatePrompt,
+                onRefreshInstallPermission = onRefreshInstallPermission,
             )
         }
     }

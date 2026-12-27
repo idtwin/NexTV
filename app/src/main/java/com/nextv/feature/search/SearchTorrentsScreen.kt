@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
@@ -28,12 +29,15 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -100,13 +104,22 @@ fun SearchTorrentsScreen(
     viewModel: SearchViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
     var torrentPendingDelete by remember { mutableStateOf<RdTorrentItemUi?>(null) }
     var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
     var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
     var wasFilterMenuOpen by remember { mutableStateOf(false) }
+    var wasDeleteDialogOpen by remember { mutableStateOf(false) }
 
     val tabRequesters = remember { SearchFilterTab.entries.associateWith { FocusRequester() } }
     val activeTabRequester = tabRequesters.getValue(uiState.selectedFilter)
+    val torrentRefreshRequester = remember { FocusRequester() }
+    val torrentFirstRowRequester = remember { FocusRequester() }
+    val torrentSetupRequester = remember { FocusRequester() }
+    var isTorrentRefreshAttached by remember { mutableStateOf(false) }
+    var isTorrentFirstRowAttached by remember { mutableStateOf(false) }
+    var isTorrentSetupAttached by remember { mutableStateOf(false) }
     val filterItemRequesters = remember {
         mapOf(
             "collection" to FocusRequester(),
@@ -117,6 +130,24 @@ fun SearchTorrentsScreen(
             "category" to FocusRequester(),
             "liveSort" to FocusRequester(),
         )
+    }
+
+    LaunchedEffect(uiState.selectedFilter) {
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(torrentPendingDelete) {
+        val isOpen = torrentPendingDelete != null
+        if (wasDeleteDialogOpen && !isOpen) {
+            withFrameNanos { }
+            val target = when {
+                uiState.filteredTorrents.isNotEmpty() && isTorrentFirstRowAttached -> torrentFirstRowRequester
+                uiState.hasRealDebridToken && isTorrentRefreshAttached -> torrentRefreshRequester
+                else -> activeTabRequester
+            }
+            runCatching { target.requestFocus() }
+        }
+        wasDeleteDialogOpen = isOpen
     }
 
     LaunchedEffect(uiState.pendingPlaybackRequest) {
@@ -157,9 +188,25 @@ fun SearchTorrentsScreen(
 
     val showVodFilterStrip = uiState.selectedFilter == SearchFilterTab.MOVIES || uiState.selectedFilter == SearchFilterTab.SERIES
     val showLiveFilterStrip = uiState.selectedFilter == SearchFilterTab.LIVE_TV
-    val firstStripRequester = when {
+    val torrentsSectionDirectlyBelowTabs = uiState.selectedFilter == SearchFilterTab.TORRENTS ||
+        (uiState.selectedFilter == SearchFilterTab.ALL && uiState.query.isBlank()) ||
+        (
+            uiState.selectedFilter == SearchFilterTab.ALL &&
+                uiState.query.isNotBlank() &&
+                uiState.channelMatches.isEmpty() &&
+                (!isSearchingVod || uiState.vodMatches.isEmpty()) &&
+                uiState.hasTmdbKey
+            )
+    val torrentsEntryRequester: FocusRequester? = when {
+        uiState.filteredTorrents.isNotEmpty() && isTorrentFirstRowAttached -> torrentFirstRowRequester
+        uiState.hasRealDebridToken && isTorrentRefreshAttached -> torrentRefreshRequester
+        !uiState.hasRealDebridToken && isTorrentSetupAttached -> torrentSetupRequester
+        else -> null
+    }
+    val tabsDownFocusRequester: FocusRequester? = when {
         showVodFilterStrip -> filterItemRequesters.getValue("collection")
         showLiveFilterStrip -> filterItemRequesters.getValue("profile")
+        torrentsSectionDirectlyBelowTabs -> torrentsEntryRequester
         else -> null
     }
 
@@ -167,7 +214,7 @@ fun SearchTorrentsScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(CinematicGlass.ObsidianGround)
-            .focusProperties { canFocus = activeFilterMenuId == null }
+            .focusProperties { canFocus = activeFilterMenuId == null && torrentPendingDelete == null }
             .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
@@ -193,7 +240,12 @@ fun SearchTorrentsScreen(
             tabRequesters = tabRequesters,
             leftFocusRequester = railFocusRequester,
             upFocusRequester = contentFocusRequester,
-            downFocusRequester = firstStripRequester,
+            downFocusRequester = tabsDownFocusRequester,
+            modifier = Modifier.onFocusChanged { focusState ->
+                if (focusState.hasFocus && torrentsSectionDirectlyBelowTabs && listState.firstVisibleItemIndex > 0) {
+                    coroutineScope.launch { listState.scrollToItem(0) }
+                }
+            },
         )
 
         // 3. Contextual flat hairline filter strip
@@ -298,6 +350,7 @@ fun SearchTorrentsScreen(
 
         // 4. Main Results Area
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
@@ -442,6 +495,15 @@ fun SearchTorrentsScreen(
                     renderTorrentsSection(
                         uiState = uiState,
                         railFocusRequester = railFocusRequester,
+                        refreshFocusRequester = torrentRefreshRequester,
+                        firstRowFocusRequester = torrentFirstRowRequester,
+                        setupFocusRequester = torrentSetupRequester,
+                        upFromTopFocusRequester = activeTabRequester,
+                        isFirstRowAttached = isTorrentFirstRowAttached,
+                        isRefreshAttached = isTorrentRefreshAttached,
+                        onRefreshAttachedChange = { isTorrentRefreshAttached = it },
+                        onFirstRowAttachedChange = { isTorrentFirstRowAttached = it },
+                        onSetupAttachedChange = { isTorrentSetupAttached = it },
                         onOpenSettings = onOpenSettings,
                         onRefresh = viewModel::refreshTorrents,
                         onPlay = viewModel::playTorrent,
@@ -567,6 +629,15 @@ fun SearchTorrentsScreen(
                     renderTorrentsSection(
                         uiState = uiState,
                         railFocusRequester = railFocusRequester,
+                        refreshFocusRequester = torrentRefreshRequester,
+                        firstRowFocusRequester = torrentFirstRowRequester,
+                        setupFocusRequester = torrentSetupRequester,
+                        upFromTopFocusRequester = if (torrentsSectionDirectlyBelowTabs) activeTabRequester else null,
+                        isFirstRowAttached = isTorrentFirstRowAttached,
+                        isRefreshAttached = isTorrentRefreshAttached,
+                        onRefreshAttachedChange = { isTorrentRefreshAttached = it },
+                        onFirstRowAttachedChange = { isTorrentFirstRowAttached = it },
+                        onSetupAttachedChange = { isTorrentSetupAttached = it },
                         onOpenSettings = onOpenSettings,
                         onRefresh = viewModel::refreshTorrents,
                         onPlay = viewModel::playTorrent,
@@ -769,6 +840,15 @@ private fun SearchPosterGridRow(
 private fun androidx.compose.foundation.lazy.LazyListScope.renderTorrentsSection(
     uiState: SearchUiState,
     railFocusRequester: FocusRequester,
+    refreshFocusRequester: FocusRequester,
+    firstRowFocusRequester: FocusRequester,
+    setupFocusRequester: FocusRequester,
+    upFromTopFocusRequester: FocusRequester?,
+    isFirstRowAttached: Boolean,
+    isRefreshAttached: Boolean,
+    onRefreshAttachedChange: (Boolean) -> Unit,
+    onFirstRowAttachedChange: (Boolean) -> Unit,
+    onSetupAttachedChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onRefresh: () -> Unit,
     onPlay: (RdTorrentItemUi) -> Unit,
@@ -795,10 +875,23 @@ private fun androidx.compose.foundation.lazy.LazyListScope.renderTorrentsSection
             )
 
             if (uiState.hasRealDebridToken) {
+                DisposableEffect(Unit) {
+                    onRefreshAttachedChange(true)
+                    onDispose { onRefreshAttachedChange(false) }
+                }
                 CompactSearchActionButton(
                     label = if (uiState.isLoadingTorrents) "Refreshing..." else "Refresh",
                     icon = Icons.Rounded.Refresh,
                     accentColor = NexTVAmber,
+                    modifier = Modifier
+                        .focusRequester(refreshFocusRequester)
+                        .focusProperties {
+                            left = railFocusRequester
+                            if (upFromTopFocusRequester != null) up = upFromTopFocusRequester
+                            if (uiState.filteredTorrents.isNotEmpty() && isFirstRowAttached) {
+                                down = firstRowFocusRequester
+                            }
+                        },
                     onClick = onRefresh,
                 )
             }
@@ -808,11 +901,20 @@ private fun androidx.compose.foundation.lazy.LazyListScope.renderTorrentsSection
     when {
         !uiState.hasRealDebridToken -> {
             item(key = "rd_unconfigured") {
+                DisposableEffect(Unit) {
+                    onSetupAttachedChange(true)
+                    onDispose { onSetupAttachedChange(false) }
+                }
                 ClickableSetupBanner(
                     title = "Real-Debrid Cloud Disconnected",
                     subtitle = "Link your Real-Debrid API token in Settings to list, unrestrict, and manage your cloud torrents.",
                     actionLabel = "Open Settings",
-                    modifier = Modifier.focusProperties { left = railFocusRequester },
+                    modifier = Modifier
+                        .focusRequester(setupFocusRequester)
+                        .focusProperties {
+                            left = railFocusRequester
+                            if (upFromTopFocusRequester != null) up = upFromTopFocusRequester
+                        },
                     onClick = onOpenSettings,
                 )
             }
@@ -842,11 +944,26 @@ private fun androidx.compose.foundation.lazy.LazyListScope.renderTorrentsSection
             itemsIndexed(
                 items = uiState.filteredTorrents,
                 key = { _, torrent -> torrent.id },
-            ) { _, torrent ->
+            ) { index, torrent ->
+                if (index == 0) {
+                    DisposableEffect(Unit) {
+                        onFirstRowAttachedChange(true)
+                        onDispose { onFirstRowAttachedChange(false) }
+                    }
+                }
+                val rowUpRequester = if (index == 0 && uiState.hasRealDebridToken && isRefreshAttached) {
+                    refreshFocusRequester
+                } else if (index == 0) {
+                    upFromTopFocusRequester
+                } else {
+                    null
+                }
                 RdTorrentRow(
                     torrent = torrent,
                     isBusy = uiState.actionTorrentId == torrent.id,
                     railFocusRequester = railFocusRequester,
+                    primaryFocusRequester = if (index == 0) firstRowFocusRequester else null,
+                    upFocusRequester = rowUpRequester,
                     onPlay = { onPlay(torrent) },
                     onRequestDelete = { onRequestDelete(torrent) },
                 )
@@ -944,6 +1061,8 @@ private fun RdTorrentRow(
     torrent: RdTorrentItemUi,
     isBusy: Boolean,
     railFocusRequester: FocusRequester,
+    primaryFocusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = null,
     onPlay: () -> Unit,
     onRequestDelete: () -> Unit,
 ) {
@@ -956,16 +1075,27 @@ private fun RdTorrentRow(
     val playButtonShape = RoundedCornerShape(10.dp)
     var isPlayFocused by remember { mutableStateOf(false) }
     var isDeleteFocused by remember { mutableStateOf(false) }
+    val isRowActive = isPlayFocused || isDeleteFocused
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(Color(0xFF111318))
-            .border(
-                CinematicGlass.TopLitGlassStrokeWidth,
-                CinematicGlass.TopLitGlassBorderBrush,
-                RoundedCornerShape(10.dp),
+            .background(if (isRowActive) Color(0xFF161920) else Color(0xFF111318))
+            .then(
+                if (isRowActive) {
+                    Modifier.border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        Color.White.copy(alpha = 0.24f),
+                        RoundedCornerShape(10.dp),
+                    )
+                } else {
+                    Modifier.border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        RoundedCornerShape(10.dp),
+                    )
+                },
             )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1033,7 +1163,17 @@ private fun RdTorrentRow(
                         spread = 8.dp,
                     )
                     .height(38.dp)
-                    .focusProperties { left = railFocusRequester }
+                    .then(
+                        if (primaryFocusRequester != null) {
+                            Modifier.focusRequester(primaryFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .focusProperties {
+                        left = railFocusRequester
+                        if (upFocusRequester != null) up = upFocusRequester
+                    }
                     .onFocusChanged { isPlayFocused = it.isFocused },
                 shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
@@ -1095,8 +1235,16 @@ private fun RdTorrentRow(
                 )
                 .height(38.dp)
                 .then(
-                    if (!torrent.isPlayable) Modifier.focusProperties { left = railFocusRequester } else Modifier,
+                    if (!torrent.isPlayable && primaryFocusRequester != null) {
+                        Modifier.focusRequester(primaryFocusRequester)
+                    } else {
+                        Modifier
+                    },
                 )
+                .focusProperties {
+                    if (!torrent.isPlayable) left = railFocusRequester
+                    if (upFocusRequester != null) up = upFocusRequester
+                }
                 .onFocusChanged { isDeleteFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),

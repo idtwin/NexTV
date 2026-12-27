@@ -5,6 +5,7 @@ import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.db.entity.IptvSourceEntity
+import com.nextv.data.iptv.LocalM3uPlaylistStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
@@ -66,12 +67,30 @@ interface VaultRepository {
 }
 
 @Singleton
-class VaultRepositoryImpl @Inject constructor(
-    @Named("vaultSecrets") private val vaultDataStore: DataStore<VaultSecrets>,
-    @Named("playbackPrefs") private val playbackDataStore: DataStore<PlaybackPrefs>,
+class VaultRepositoryImpl internal constructor(
+    private val vaultDataStore: DataStore<VaultSecrets>,
+    private val playbackDataStore: DataStore<PlaybackPrefs>,
     private val iptvSourceDao: IptvSourceDao,
     private val addonDao: AddonDao,
+    private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
+    @Suppress("UNUSED_PARAMETER") marker: Unit = Unit,
 ) : VaultRepository {
+
+    @Inject
+    constructor(
+        @Named("vaultSecrets") vaultDataStore: DataStore<VaultSecrets>,
+        @Named("playbackPrefs") playbackDataStore: DataStore<PlaybackPrefs>,
+        iptvSourceDao: IptvSourceDao,
+        addonDao: AddonDao,
+        localM3uPlaylistStore: LocalM3uPlaylistStore,
+    ) : this(
+        vaultDataStore = vaultDataStore,
+        playbackDataStore = playbackDataStore,
+        iptvSourceDao = iptvSourceDao,
+        addonDao = addonDao,
+        localM3uPlaylistStore = localM3uPlaylistStore,
+        marker = Unit,
+    )
 
     private val writeMutex = Mutex()
 
@@ -190,11 +209,16 @@ class VaultRepositoryImpl @Inject constructor(
                     username = "",
                     password = "",
                     m3uUrl = cleanM3u,
+                    localM3uFilename = "",
+                    hasLocalM3u = false,
                     xmltvUrl = cleanXmltv,
                     extraXmltvUrls = existing?.extraXmltvUrls.orEmpty(),
                     epgTimeOffsetMinutes = existing?.epgTimeOffsetMinutes ?: 0,
                     enabled = existing?.enabled ?: true,
                 )
+                if (existing?.hasLocalM3u == true) {
+                    localM3uPlaylistStore?.delete(targetId)
+                }
                 val nextProfiles = replaceOrAppendProfile(baseProfiles, nextProfile)
                 syncLegacyMirror(
                     base = current.copy(iptvProfiles = nextProfiles),
@@ -240,8 +264,43 @@ class VaultRepositoryImpl @Inject constructor(
             val cleanPass = profile.password.trim().ifEmpty {
                 if (preserveBlankSecrets && resolvedMode == IptvMode.XTREAM) existing?.password.orEmpty() else ""
             }
-            val cleanM3u = profile.m3uUrl.trim().ifEmpty {
-                if (preserveBlankSecrets && resolvedMode == IptvMode.M3U) existing?.m3uUrl.orEmpty() else ""
+            val cleanM3u: String
+            val resolvedHasLocalM3u: Boolean
+            val resolvedLocalFilename: String
+            if (resolvedMode == IptvMode.M3U) {
+                when {
+                    profile.hasLocalM3u -> {
+                        cleanM3u = ""
+                        resolvedHasLocalM3u = true
+                        resolvedLocalFilename = profile.localM3uFilename.trim()
+                            .ifBlank { existing?.localM3uFilename.orEmpty() }
+                    }
+                    profile.m3uUrl.isNotBlank() -> {
+                        cleanM3u = profile.m3uUrl.trim()
+                        resolvedHasLocalM3u = false
+                        resolvedLocalFilename = ""
+                        if (existing?.hasLocalM3u == true) {
+                            localM3uPlaylistStore?.delete(normalizedId)
+                        }
+                    }
+                    preserveBlankSecrets && existing != null && existing.mode == IptvMode.M3U -> {
+                        cleanM3u = existing.m3uUrl
+                        resolvedHasLocalM3u = existing.hasLocalM3u
+                        resolvedLocalFilename = existing.localM3uFilename
+                    }
+                    else -> {
+                        cleanM3u = ""
+                        resolvedHasLocalM3u = false
+                        resolvedLocalFilename = ""
+                    }
+                }
+            } else {
+                cleanM3u = ""
+                resolvedHasLocalM3u = false
+                resolvedLocalFilename = ""
+                if (existing?.hasLocalM3u == true) {
+                    localM3uPlaylistStore?.delete(normalizedId)
+                }
             }
             val cleanXmltv = profile.xmltvUrl.trim()
 
@@ -252,7 +311,9 @@ class VaultRepositoryImpl @Inject constructor(
                 serverUrl = if (resolvedMode == IptvMode.XTREAM) cleanServer else "",
                 username = if (resolvedMode == IptvMode.XTREAM) cleanUser else "",
                 password = if (resolvedMode == IptvMode.XTREAM) cleanPass else "",
-                m3uUrl = if (resolvedMode == IptvMode.M3U) cleanM3u else "",
+                m3uUrl = cleanM3u,
+                localM3uFilename = resolvedLocalFilename,
+                hasLocalM3u = resolvedHasLocalM3u,
                 xmltvUrl = cleanXmltv,
                 extraXmltvUrls = cleanExtra,
                 epgTimeOffsetMinutes = clampedOffset,
@@ -290,6 +351,7 @@ class VaultRepositoryImpl @Inject constructor(
                 )
             }
             legacyMigrationChecked = true
+            localM3uPlaylistStore?.delete(cleanId)
             syncIptvStubs(updated)
         }
     }
@@ -358,6 +420,7 @@ class VaultRepositoryImpl @Inject constructor(
                 )
             }
             legacyMigrationChecked = true
+            localM3uPlaylistStore?.deleteAll()
             syncIptvStubs(updated)
         }
     }

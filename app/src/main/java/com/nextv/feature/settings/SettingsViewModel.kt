@@ -18,6 +18,8 @@ import com.nextv.core.network.SafeNetworkError
 import com.nextv.core.pairing.LocalPairingServer
 import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.pairing.PairingServerState
+import com.nextv.core.update.AppUpdateManager
+import com.nextv.core.update.AppUpdateState
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
@@ -160,7 +162,22 @@ class SettingsViewModel @Inject constructor(
     private val watchProgressDao: WatchProgressDao,
     vodFavoriteDao: VodFavoriteDao,
     watchedItemDao: WatchedItemDao,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
+
+    val updateState: StateFlow<AppUpdateState> = appUpdateManager.state
+    val isUpdaterConfigured: Boolean
+        get() = appUpdateManager.isConfigured
+
+    fun checkForUpdates() {
+        viewModelScope.launch {
+            appUpdateManager.checkForUpdates(force = true)
+        }
+    }
+
+    fun openUpdateDialog() {
+        appUpdateManager.openPromptDialog()
+    }
 
     private val _tmdbVerifyState = MutableStateFlow<TmdbVerifyState>(TmdbVerifyState.Idle)
     private val _addonRefreshState = MutableStateFlow<AddonRefreshState>(AddonRefreshState.Idle)

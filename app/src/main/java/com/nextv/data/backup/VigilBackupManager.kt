@@ -65,6 +65,8 @@ class VigilBackupManager internal constructor(
                 username = profile.username,
                 password = if (includeSecrets) profile.password else "",
                 m3uUrl = profile.m3uUrl,
+                localM3uFilename = profile.localM3uFilename,
+                hasLocalM3u = profile.hasLocalM3u,
                 xmltvUrl = profile.xmltvUrl,
                 extraXmltvUrls = profile.extraXmltvUrls,
                 epgTimeOffsetMinutes = profile.epgTimeOffsetMinutes,
@@ -216,6 +218,8 @@ class VigilBackupManager internal constructor(
                 username = entry.username.trim(),
                 password = entry.password,
                 m3uUrl = entry.m3uUrl.trim(),
+                localM3uFilename = entry.localM3uFilename.trim(),
+                hasLocalM3u = entry.hasLocalM3u,
                 xmltvUrl = entry.xmltvUrl.trim(),
                 extraXmltvUrls = entry.extraXmltvUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
                 epgTimeOffsetMinutes = entry.epgTimeOffsetMinutes.coerceIn(

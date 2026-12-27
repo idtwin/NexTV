@@ -55,6 +55,8 @@ data class IptvProfileSecret(
     val username: String = "",
     val password: String = "",
     val m3uUrl: String = "",
+    val localM3uFilename: String = "",
+    val hasLocalM3u: Boolean = false,
     val xmltvUrl: String = "",
     val extraXmltvUrls: List<String> = emptyList(),
     val epgTimeOffsetMinutes: Int = 0,
@@ -63,7 +65,7 @@ data class IptvProfileSecret(
     val isConfigured: Boolean
         get() = when (mode) {
             IptvMode.XTREAM -> serverUrl.isNotBlank() && username.isNotBlank()
-            IptvMode.M3U -> m3uUrl.isNotBlank()
+            IptvMode.M3U -> m3uUrl.isNotBlank() || hasLocalM3u
             IptvMode.NONE -> false
         }
 

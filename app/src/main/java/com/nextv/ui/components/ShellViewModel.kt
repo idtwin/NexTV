@@ -8,6 +8,9 @@ import com.nextv.core.model.DebridStatus
 import com.nextv.core.model.IptvStatus
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.network.ConnectivityMonitor
+import com.nextv.core.update.AppUpdateManager
+import com.nextv.core.update.AppUpdateRelease
+import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
@@ -20,6 +23,7 @@ import com.nextv.data.iptv.IptvSyncState
 import com.nextv.player.LivePiPController
 import com.nextv.player.LivePiPState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -46,9 +50,13 @@ class ShellViewModel @Inject constructor(
     private val realDebridAccountManager: RealDebridAccountManager,
     connectivityMonitor: ConnectivityMonitor,
     private val livePiPController: LivePiPController,
+    private val appUpdateManager: AppUpdateManager,
 ) : ViewModel() {
 
     val livePiPState: StateFlow<LivePiPState> = livePiPController.state
+    val updateState: StateFlow<AppUpdateState> = appUpdateManager.state
+    val showUpdatePrompt: StateFlow<Boolean> = appUpdateManager.showPromptDialog
+    val currentVersionName: String = appUpdateManager.currentVersionName
 
     fun stopLivePiP() {
         livePiPController.stopAndRelease()
@@ -58,7 +66,27 @@ class ShellViewModel @Inject constructor(
         livePiPController.onVodPlaybackStarting()
     }
 
+    fun onStartUpdateDownload(release: AppUpdateRelease) {
+        appUpdateManager.startDownload(release)
+    }
+
+    fun onCancelUpdateDownload() {
+        appUpdateManager.cancelDownload()
+    }
+
+    fun onDismissUpdatePrompt(snoozeCurrentVersion: Boolean) {
+        appUpdateManager.dismissPromptDialog(snoozeCurrentVersion)
+    }
+
+    fun onRefreshInstallPermission() {
+        appUpdateManager.refreshInstallPermission()
+    }
+
     init {
+        viewModelScope.launch {
+            delay(4_000L)
+            appUpdateManager.checkForUpdates(force = false)
+        }
         viewModelScope.launch {
             vaultRepository.secrets
                 .map { it.realDebridToken.trim() }

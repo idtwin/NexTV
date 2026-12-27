@@ -35,7 +35,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.StreamingAead
+import com.google.crypto.tink.streamingaead.StreamingAeadConfig
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.time.Instant
 import java.util.zip.GZIPOutputStream
 
@@ -392,7 +399,99 @@ class IptvSyncManagerTest {
         assertTrue(afterSports.isHidden)
     }
 
+    @Test
+    fun localUploadedM3uGzSync_autoDetectsHeaderEpgAndPreservesCustomizationsOnReupload() = runTest {
+        StreamingAeadConfig.register()
+        val streamingAead = KeysetHandle
+            .generateNew(KeyTemplates.get("AES256_GCM_HKDF_4KB"))
+            .getPrimitive(RegistryConfiguration.get(), StreamingAead::class.java)
+        val tempDir = File(ApplicationProvider.getApplicationContext<Context>().cacheDir, "m3u_sync_test_${System.nanoTime()}")
+        val localStore = LocalM3uPlaylistStore(
+            storageDir = tempDir,
+            streamingAeadFactory = { streamingAead },
+        )
+
+        try {
+            val playlistV1 = """
+                #EXTM3U url-tvg="https://epg.example.invalid/auto-guide.xml"
+                #EXTINF:-1 tvg-id="epg.news" group-title="News",News One
+                https://streams.example.invalid/live/news.m3u8
+            """.trimIndent()
+            val gz1 = ByteArrayOutputStream().also { out ->
+                GZIPOutputStream(out).use { it.write(playlistV1.toByteArray(Charsets.UTF_8)) }
+            }.toByteArray()
+            localStore.saveFromStream("prof-local-m3u", ByteArrayInputStream(gz1), gz1.size.toLong())
+
+            vaultRepository.setSecrets(
+                VaultSecrets(
+                    iptvProfiles = listOf(
+                        IptvProfileSecret(
+                            id = "prof-local-m3u",
+                            name = "Uploaded Playlist",
+                            mode = IptvMode.M3U,
+                            m3uUrl = "",
+                            localM3uFilename = "my_list.m3u.gz",
+                            hasLocalM3u = true,
+                            enabled = true,
+                        ),
+                    ),
+                ),
+            )
+
+            var fetchedEpgUrl: String? = null
+            val manager = createSyncManager(localM3uPlaylistStore = localStore) { request ->
+                if (request.url.encodedPath.endsWith("/auto-guide.xml")) {
+                    fetchedEpgUrl = request.url.toString()
+                    respondXml(sampleXmltvFixture())
+                } else {
+                    respond(content = "Not Found", status = HttpStatusCode.NotFound)
+                }
+            }
+
+            manager.syncProfile("prof-local-m3u")
+            val firstState = manager.syncState.value as IptvSyncState.Success
+            assertEquals(1, firstState.channelCount)
+            assertEquals(2, firstState.programCount)
+            assertEquals("https://epg.example.invalid/auto-guide.xml", fetchedEpgUrl)
+
+            val source = database.iptvSourceDao().getByProfileId("prof-local-m3u")!!
+            val ch = database.channelDao().getBySourceOnce(source.id).single()
+            database.channelDao().setFavorite(ch.id, true)
+            database.channelDao().updateEdits(
+                channelId = ch.id,
+                customName = "Pinned News",
+                customNumber = 5,
+                customEpgChannelId = "epg.news",
+                isHidden = false,
+            )
+
+            // Re-upload updated playlist with an extra channel
+            val playlistV2 = """
+                #EXTM3U url-tvg="https://epg.example.invalid/auto-guide.xml"
+                #EXTINF:-1 tvg-id="epg.news" group-title="News",News One HD
+                https://streams.example.invalid/live/news.m3u8
+                #EXTINF:-1 tvg-id="epg.sports" group-title="Sports",Sports One
+                https://streams.example.invalid/live/sports.m3u8
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+            localStore.saveFromStream("prof-local-m3u", ByteArrayInputStream(playlistV2), playlistV2.size.toLong())
+
+            manager.syncProfile("prof-local-m3u")
+            val secondState = manager.syncState.value as IptvSyncState.Success
+            assertEquals(2, secondState.channelCount)
+
+            val updatedChannels = database.channelDao().getBySourceOnce(source.id)
+            val newsAfter = updatedChannels.first { it.externalId == "epg.news" }
+            assertTrue(newsAfter.isFavorite)
+            assertEquals("Pinned News", newsAfter.customName)
+            assertEquals(5, newsAfter.customNumber)
+            assertEquals("News One HD", newsAfter.name)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun createSyncManager(
+        localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,
         ) -> io.ktor.client.request.HttpResponseData,
@@ -413,6 +512,7 @@ class IptvSyncManagerTest {
             m3uParser = M3uStreamingParser(),
             xmltvParser = XmltvStreamingParser(),
             nowProvider = { fixedNowMillis },
+            localM3uPlaylistStore = localM3uPlaylistStore,
         )
     }
 

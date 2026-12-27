@@ -78,6 +78,7 @@ import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.core.pairing.PairingSession
+import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncState
@@ -165,6 +166,7 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     var selectedCategory by remember { mutableStateOf(SettingsCategory.PLAYBACK) }
     var helperText by remember { mutableStateOf(SettingsCategory.PLAYBACK.defaultHelper) }
     var pendingPairingFocus by remember { mutableStateOf(PairingFocusSection.ALL) }
@@ -337,6 +339,7 @@ fun SettingsScreen(
 
                     SettingsCategory.BACKUP_ABOUT -> BackupAndAboutPane(
                         appVersionLabel = uiState.appVersionLabel,
+                        updateState = updateState,
                         storageSummary = uiState.storageSummary,
                         syncedProgramCount = uiState.syncedProgramCount,
                         maintenanceStatus = uiState.maintenanceStatus,
@@ -346,6 +349,15 @@ fun SettingsScreen(
                         onOpenBackupCompanion = { openWebCompanion(PairingFocusSection.BACKUP) },
                         onRequestResetProgress = { activeConfirm = ActiveConfirmDialog.ResetWatchProgress },
                         onRequestClearEpg = { activeConfirm = ActiveConfirmDialog.ClearEpgCache },
+                        onCheckForUpdates = {
+                            when (updateState) {
+                                is AppUpdateState.Available,
+                                is AppUpdateState.Downloading,
+                                is AppUpdateState.Verifying,
+                                is AppUpdateState.ReadyToInstall -> viewModel.openUpdateDialog()
+                                else -> viewModel.checkForUpdates()
+                            }
+                        },
                     )
                 }
             }
@@ -379,7 +391,11 @@ fun SettingsScreen(
                 uiState.iptvSyncState is IptvSyncState.SyncingEpg
             val hostPreview = when (profile.mode) {
                 IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
-                IptvMode.M3U -> SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                IptvMode.M3U -> if (profile.hasLocalM3u) {
+                    "Uploaded: ${profile.localM3uFilename.ifBlank { "playlist.m3u" }}"
+                } else {
+                    SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                }
                 IptvMode.NONE -> "Not configured"
             }
             val options = buildList {
@@ -1061,7 +1077,11 @@ private fun LiveTvSettingsPane(
                     onFocused = {
                         val host = when (profile.mode) {
                             IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
-                            IptvMode.M3U -> SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                            IptvMode.M3U -> if (profile.hasLocalM3u) {
+                                "Uploaded: ${profile.localM3uFilename.ifBlank { "playlist.m3u" }}"
+                            } else {
+                                SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                            }
                             IptvMode.NONE -> "Not configured"
                         }
                         onHelperChange("${profile.mode.name} • $host • EPG offset ${formatEpgOffset(profile.epgTimeOffsetMinutes)} — press OK for actions.")
@@ -1421,6 +1441,7 @@ private fun WebQrSetupPane(
 @Composable
 private fun BackupAndAboutPane(
     appVersionLabel: String,
+    updateState: AppUpdateState,
     storageSummary: String,
     syncedProgramCount: Int,
     maintenanceStatus: String?,
@@ -1430,6 +1451,7 @@ private fun BackupAndAboutPane(
     onOpenBackupCompanion: () -> Unit,
     onRequestResetProgress: () -> Unit,
     onRequestClearEpg: () -> Unit,
+    onCheckForUpdates: () -> Unit,
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
@@ -1475,6 +1497,36 @@ private fun BackupAndAboutPane(
 
         item {
             SettingsSectionHeader(title = "ABOUT", topPadding = 24.dp)
+        }
+        item {
+            val updateStatusText = when (updateState) {
+                is AppUpdateState.NotConfigured -> "Repo not configured"
+                is AppUpdateState.Idle -> "Check for updates"
+                is AppUpdateState.Checking -> "Checking…"
+                is AppUpdateState.UpToDate -> "Up to date"
+                is AppUpdateState.Available -> "Update v${updateState.release.versionName} available"
+                is AppUpdateState.Downloading -> {
+                    val pct = (updateState.progressFraction * 100f).toInt().coerceIn(0, 100)
+                    if (updateState.totalBytes > 0L) "Downloading $pct%…" else "Downloading…"
+                }
+                is AppUpdateState.Verifying -> "Verifying…"
+                is AppUpdateState.ReadyToInstall -> "Ready to install v${updateState.release.versionName}"
+                is AppUpdateState.Error -> "Check failed — Retry"
+            }
+            val updateHelperText = when (updateState) {
+                is AppUpdateState.NotConfigured -> "Set NEXTV_UPDATE_GITHUB_REPO=owner/repo in gradle.properties or publish via GitHub Actions."
+                is AppUpdateState.Available -> "Press OK to view release notes and install Vigil v${updateState.release.versionName}."
+                is AppUpdateState.ReadyToInstall -> "Download verified. Press OK to launch the Android installer."
+                is AppUpdateState.Error -> updateState.message
+                else -> "Checks your public GitHub Releases feed for newer Vigil APKs and installs in place."
+            }
+            SettingsHairlineActionRow(
+                title = "Software Update",
+                statusText = updateStatusText,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = onCheckForUpdates,
+                onFocused = { onHelperChange(updateHelperText) },
+            )
         }
         item {
             SettingsHairlineActionRow(

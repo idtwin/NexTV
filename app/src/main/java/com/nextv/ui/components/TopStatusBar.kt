@@ -46,6 +46,7 @@ private val ClockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:m
 @Composable
 fun TopStatusBar(
     status: SystemStatus,
+    updateVersionLabel: String? = null,
     modifier: Modifier = Modifier,
 ) {
     var formattedClock by remember { mutableStateOf(LocalTime.now().format(ClockFormatter)) }
@@ -91,6 +92,29 @@ fun TopStatusBar(
                         letterSpacing = 0.2.sp,
                     ),
                     color = Color(0xB3FFFFFF),
+                    maxLines = 1,
+                )
+            }
+            Spacer(modifier = Modifier.width(12.dp))
+        } else if (!updateVersionLabel.isNullOrBlank()) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE5A93C)),
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Update v$updateVersionLabel",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Normal,
+                        letterSpacing = 0.2.sp,
+                    ),
+                    color = Color(0xCCE5A93C),
                     maxLines = 1,
                 )
             }

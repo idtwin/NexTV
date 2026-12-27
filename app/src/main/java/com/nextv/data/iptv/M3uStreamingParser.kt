@@ -39,6 +39,7 @@ class M3uStreamingParser @Inject constructor() {
     suspend fun parse(
         inputStream: InputStream,
         batchSize: Int = DEFAULT_BATCH_SIZE,
+        onHeaderEpgUrls: ((List<String>) -> Unit)? = null,
         onBatch: suspend (List<ParsedM3uChannel>) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
         require(batchSize > 0) { "batchSize must be > 0" }
@@ -62,7 +63,14 @@ class M3uStreamingParser @Inject constructor() {
                 if (trimmed.isEmpty()) continue
 
                 when {
-                    trimmed.startsWith(EXTM3U_PREFIX, ignoreCase = true) -> Unit
+                    trimmed.startsWith(EXTM3U_PREFIX, ignoreCase = true) -> {
+                        if (onHeaderEpgUrls != null) {
+                            val urls = extractHeaderEpgUrls(trimmed)
+                            if (urls.isNotEmpty()) {
+                                onHeaderEpgUrls(urls)
+                            }
+                        }
+                    }
                     trimmed.startsWith(EXTINF_PREFIX, ignoreCase = true) -> {
                         pendingExtInf = parseExtInfLine(trimmed.substring(EXTINF_PREFIX.length))
                     }
@@ -113,6 +121,25 @@ class M3uStreamingParser @Inject constructor() {
         }
 
         totalCount
+    }
+
+    fun extractHeaderEpgUrls(extM3uLine: String): List<String> {
+        val clean = extM3uLine.removePrefix(UTF8_BOM).trim()
+        if (!clean.startsWith(EXTM3U_PREFIX, ignoreCase = true)) return emptyList()
+        val attrs = parseAttributes(clean.substring(EXTM3U_PREFIX.length))
+        val rawValues = listOfNotNull(
+            attrs["url-tvg"],
+            attrs["x-tvg-url"],
+            attrs["tvg-url"],
+        )
+        return rawValues
+            .flatMap { it.split(',') }
+            .map { it.trim() }
+            .filter {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            .distinct()
     }
 
     private fun parseExtInfLine(payload: String): PendingExtInf {

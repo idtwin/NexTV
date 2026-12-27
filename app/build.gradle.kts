@@ -18,11 +18,22 @@ android {
     buildToolsVersion = "37.0.0"
 
     defaultConfig {
+        val rawVersionCode = (providers.gradleProperty("NEXTV_VERSION_CODE").orNull
+            ?: System.getenv("NEXTV_VERSION_CODE"))?.trim()?.toIntOrNull()
+        val rawVersionName = (providers.gradleProperty("NEXTV_VERSION_NAME").orNull
+            ?: System.getenv("NEXTV_VERSION_NAME"))?.trim()?.takeIf { it.isNotEmpty() }
+        val rawUpdateRepo = (providers.gradleProperty("NEXTV_UPDATE_GITHUB_REPO").orNull
+            ?: System.getenv("NEXTV_UPDATE_GITHUB_REPO"))?.trim().orEmpty()
+        val escapedUpdateRepo = rawUpdateRepo
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+
         applicationId = "com.nextv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = rawVersionCode ?: 1
+        versionName = rawVersionName ?: "0.1.0"
+        buildConfigField("String", "UPDATE_GITHUB_REPO", "\"$escapedUpdateRepo\"")
     }
 
     signingConfigs {
@@ -76,6 +87,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     testOptions {

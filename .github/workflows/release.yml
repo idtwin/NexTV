@@ -1,0 +1,108 @@
+name: Release APK
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g. 0.2.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Compute version name and version code
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            RAW_TAG="${{ inputs.version }}"
+          else
+            RAW_TAG="${GITHUB_REF_NAME}"
+          fi
+          CLEAN_VERSION="${RAW_TAG#v}"
+          CLEAN_VERSION="${CLEAN_VERSION#V}"
+          BASE_TRIPLE="${CLEAN_VERSION%%-*}"
+          IFS='.' read -r MAJOR MINOR PATCH <<< "${BASE_TRIPLE}"
+          MAJOR="${MAJOR:-0}"
+          MINOR="${MINOR:-0}"
+          PATCH="${PATCH:-0}"
+          VERSION_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
+          if [ "$VERSION_CODE" -lt 1 ]; then VERSION_CODE=1; fi
+          echo "tag=v${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "name=${CLEAN_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+
+      - name: Decode release keystore from GitHub Secrets
+        shell: bash
+        env:
+          NEXTV_KEYSTORE_BASE64: ${{ secrets.NEXTV_KEYSTORE_BASE64 }}
+          NEXTV_KEYSTORE_PASSWORD: ${{ secrets.NEXTV_KEYSTORE_PASSWORD }}
+          NEXTV_KEY_ALIAS: ${{ secrets.NEXTV_KEY_ALIAS }}
+          NEXTV_KEY_PASSWORD: ${{ secrets.NEXTV_KEY_PASSWORD }}
+        run: |
+          if [ -z "$NEXTV_KEYSTORE_BASE64" ] || [ -z "$NEXTV_KEYSTORE_PASSWORD" ] || [ -z "$NEXTV_KEY_ALIAS" ]; then
+            echo "::error::Missing required signing secrets (NEXTV_KEYSTORE_BASE64, NEXTV_KEYSTORE_PASSWORD, NEXTV_KEY_ALIAS, NEXTV_KEY_PASSWORD)."
+            exit 1
+          fi
+          mkdir -p keystore
+          echo "$NEXTV_KEYSTORE_BASE64" | base64 --decode > keystore/release.jks
+          cat <<EOF > keystore.properties
+          storeFile=keystore/release.jks
+          storePassword=${NEXTV_KEYSTORE_PASSWORD}
+          keyAlias=${NEXTV_KEY_ALIAS}
+          keyPassword=${NEXTV_KEY_PASSWORD:-$NEXTV_KEYSTORE_PASSWORD}
+          EOF
+
+      - name: Run unit tests and build signed release APK
+        shell: bash
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease \
+            -PNEXTV_UPDATE_GITHUB_REPO="${{ github.repository }}" \
+            -PNEXTV_VERSION_NAME="${{ steps.version.outputs.name }}" \
+            -PNEXTV_VERSION_CODE="${{ steps.version.outputs.code }}"
+
+      - name: Package APK and SHA-256 checksum
+        shell: bash
+        run: |
+          mkdir -p dist
+          APK_NAME="vigil-${{ steps.version.outputs.name }}.apk"
+          cp app/build/outputs/apk/release/app-release.apk "dist/${APK_NAME}"
+          (cd dist && sha256sum "${APK_NAME}" > "${APK_NAME}.sha256")
+          ls -lh dist/
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Vigil ${{ steps.version.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            dist/*.apk
+            dist/*.sha256
+
+      - name: Cleanup keystore
+        if: always()
+        shell: bash
+        run: rm -rf keystore keystore.properties

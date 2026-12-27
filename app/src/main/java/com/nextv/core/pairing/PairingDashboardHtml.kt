@@ -319,8 +319,20 @@ internal object PairingDashboardHtml {
                       </div>
 
                       <div id="m3uFields" style="display:none">
-                        <label for="profM3uUrl">M3U Playlist URL</label>
-                        <input id="profM3uUrl" type="url" placeholder="https://provider.example/playlist.m3u" autocomplete="off" />
+                        <label for="profM3uSourceType">M3U Source</label>
+                        <select id="profM3uSourceType" onchange="toggleProfileModeFields()">
+                          <option value="URL">Remote M3U URL</option>
+                          <option value="FILE">Upload Local File (.m3u / .m3u8 / .gz)</option>
+                        </select>
+                        <div id="m3uUrlBox">
+                          <label for="profM3uUrl">M3U Playlist URL</label>
+                          <input id="profM3uUrl" type="url" placeholder="https://provider.example/playlist.m3u" autocomplete="off" />
+                        </div>
+                        <div id="m3uFileBox" style="display:none">
+                          <label for="profM3uFile">M3U Playlist File</label>
+                          <input id="profM3uFile" type="file" accept=".m3u,.m3u8,.gz,audio/x-mpegurl,application/vnd.apple.mpegurl,application/gzip,text/plain" onchange="onM3uFileSelected()" />
+                          <p id="profM3uFileHint" style="font-size:12px;color:#94A3B8;margin:6px 0 0">Supports .m3u, .m3u8, and .m3u.gz up to 50 MB. Encrypted on TV; favorites &amp; custom channel edits are preserved on re-upload.</p>
+                        </div>
                       </div>
 
                       <label for="profXmltvUrl">Primary XMLTV EPG URL (optional)</label>
@@ -330,7 +342,7 @@ internal object PairingDashboardHtml {
                       <textarea id="profExtraXmltv" placeholder="https://epg.example/extra1.xml&#10;https://epg.example/extra2.xml.gz"></textarea>
 
                       <div class="btn-row">
-                        <button type="button" class="btn btn-accent" onclick="saveProfile()">Save Profile</button>
+                        <button type="button" id="saveProfileBtn" class="btn btn-accent" onclick="saveProfile()">Save Profile</button>
                         <button type="button" class="btn" onclick="resetProfileForm()">Clear Form</button>
                       </div>
                       <div id="profileBanner" class="status-banner"></div>
@@ -750,10 +762,41 @@ internal object PairingDashboardHtml {
                 }
 
                 // ---- TAB 3: LIVE TV PROFILES ----
+                var editingProfileHasLocalM3u = false;
+                var DEFAULT_M3U_FILE_HINT = 'Supports .m3u, .m3u8, and .m3u.gz up to 50 MB. Encrypted on TV; favorites & custom channel edits are preserved on re-upload.';
+                var MAX_M3U_UPLOAD_BYTES = 50 * 1024 * 1024;
+
+                function formatBytes(bytes) {
+                  var n = Number(bytes) || 0;
+                  if (n < 1024) return n + ' B';
+                  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+                  return (n / (1024 * 1024)).toFixed(2) + ' MB';
+                }
+
+                function onM3uFileSelected() {
+                  var input = document.getElementById('profM3uFile');
+                  var hint = document.getElementById('profM3uFileHint');
+                  var file = input && input.files && input.files[0];
+                  if (!file) {
+                    hint.textContent = DEFAULT_M3U_FILE_HINT;
+                    return;
+                  }
+                  hint.textContent = 'Selected: ' + file.name + ' (' + formatBytes(file.size) + ')';
+                  var nameInput = document.getElementById('profName');
+                  if (nameInput && !nameInput.value.trim()) {
+                    nameInput.value = file.name.replace(/\.gz$/i, '').replace(/\.(m3u8?|txt)$/i, '').trim();
+                  }
+                }
+
                 function toggleProfileModeFields() {
                   var mode = document.getElementById('profMode').value;
                   document.getElementById('xtreamFields').style.display = mode === 'XTREAM' ? 'block' : 'none';
                   document.getElementById('m3uFields').style.display = mode === 'M3U' ? 'block' : 'none';
+                  if (mode === 'M3U') {
+                    var srcType = document.getElementById('profM3uSourceType').value;
+                    document.getElementById('m3uUrlBox').style.display = srcType === 'FILE' ? 'none' : 'block';
+                    document.getElementById('m3uFileBox').style.display = srcType === 'FILE' ? 'block' : 'none';
+                  }
                 }
 
                 function resetProfileForm() {
@@ -761,10 +804,14 @@ internal object PairingDashboardHtml {
                   document.getElementById('profId').value = '';
                   document.getElementById('profName').value = '';
                   document.getElementById('profMode').value = 'XTREAM';
+                  document.getElementById('profM3uSourceType').value = 'URL';
                   document.getElementById('profServerUrl').value = '';
                   document.getElementById('profUsername').value = '';
                   document.getElementById('profPassword').value = '';
                   document.getElementById('profM3uUrl').value = '';
+                  document.getElementById('profM3uFile').value = '';
+                  document.getElementById('profM3uFileHint').textContent = DEFAULT_M3U_FILE_HINT;
+                  editingProfileHasLocalM3u = false;
                   document.getElementById('profXmltvUrl').value = '';
                   document.getElementById('profExtraXmltv').value = '';
                   document.getElementById('profOffsetHours').value = '0';
@@ -799,12 +846,21 @@ internal object PairingDashboardHtml {
                     var isActive = activeProfileId === p.id;
                     var offsetHours = (p.epgTimeOffsetMinutes || 0) / 60;
                     var offsetLabel = (offsetHours >= 0 ? '+' : '') + offsetHours + 'h EPG';
+                    var fileChip = '';
+                    if (p.m3uSourceType === 'FILE') {
+                      if (p.localM3uExists) {
+                        fileChip = '<span class="chip ok">Uploaded File' + (p.localM3uSizeBytes > 0 ? ' (' + esc(formatBytes(p.localM3uSizeBytes)) + ')' : '') + '</span>';
+                      } else {
+                        fileChip = '<span class="chip warn">Needs Re-upload</span>';
+                      }
+                    }
                     html += '<div class="item-card ' + (isActive ? 'active-border' : '') + '">' +
                       '<div class="item-title">' + esc(p.name) + '</div>' +
                       '<div class="item-meta">' + esc(p.mode) + ' &bull; ' + esc(p.displayHost) + (p.username ? ' &bull; User: ' + esc(p.username) : '') + '</div>' +
                       '<div class="chips">' +
                         (isActive ? '<span class="chip ok">Active</span>' : '') +
                         '<span class="chip ' + (p.enabled ? 'ok' : 'warn') + '">' + (p.enabled ? 'Enabled' : 'Disabled') + '</span>' +
+                        fileChip +
                         '<span class="chip">' + esc(p.channelCount || 0) + ' channels</span>' +
                         '<span class="chip">' + esc(offsetLabel) + '</span>' +
                         (p.extraXmltvCount > 0 ? '<span class="chip">+' + esc(p.extraXmltvCount) + ' extra EPG</span>' : '') +
@@ -833,6 +889,15 @@ internal object PairingDashboardHtml {
                     document.getElementById('profUsername').value = p.username || '';
                     document.getElementById('profPassword').value = '';
                     document.getElementById('profM3uUrl').value = '';
+                    document.getElementById('profM3uFile').value = '';
+                    var isFileSource = p.mode === 'M3U' && p.m3uSourceType === 'FILE';
+                    document.getElementById('profM3uSourceType').value = isFileSource ? 'FILE' : 'URL';
+                    editingProfileHasLocalM3u = isFileSource && !!p.localM3uExists;
+                    document.getElementById('profM3uFileHint').textContent = isFileSource
+                      ? (p.localM3uExists
+                          ? ('Stored file: ' + (p.localM3uFilename || 'playlist.m3u') + (p.localM3uSizeBytes > 0 ? ' (' + formatBytes(p.localM3uSizeBytes) + ')' : '') + '. Choose a new file to replace, or leave empty to keep.')
+                          : 'Stored file missing on TV. Choose an .m3u, .m3u8, or .m3u.gz file to re-upload.')
+                      : DEFAULT_M3U_FILE_HINT;
                     document.getElementById('profXmltvUrl').value = '';
                     document.getElementById('profExtraXmltv').value = '';
                     document.getElementById('profOffsetHours').value = String((p.epgTimeOffsetMinutes || 0) / 60);
@@ -843,19 +908,79 @@ internal object PairingDashboardHtml {
                 }
 
                 function saveProfile() {
+                  var mode = document.getElementById('profMode').value;
+                  var sourceType = document.getElementById('profM3uSourceType').value;
                   var offsetHours = parseFloat(document.getElementById('profOffsetHours').value || '0');
+                  var offsetMinutes = Math.round((isNaN(offsetHours) ? 0 : offsetHours) * 60);
                   var extraRaw = document.getElementById('profExtraXmltv').value;
+                  var idVal = document.getElementById('profId').value.trim();
+                  var nameVal = document.getElementById('profName').value.trim();
+                  var xmltvVal = document.getElementById('profXmltvUrl').value.trim();
+
+                  if (mode === 'M3U' && sourceType === 'FILE') {
+                    var fileInput = document.getElementById('profM3uFile');
+                    var file = fileInput && fileInput.files && fileInput.files[0];
+                    if (file) {
+                      if (file.size === 0) {
+                        showBanner('profileBanner', false, 'Selected M3U file is empty.');
+                        return;
+                      }
+                      if (file.size > MAX_M3U_UPLOAD_BYTES) {
+                        showBanner('profileBanner', false, 'Selected M3U file exceeds the 50 MB limit.');
+                        return;
+                      }
+                      var btn = document.getElementById('saveProfileBtn');
+                      if (btn) btn.disabled = true;
+                      showBanner('profileBanner', true, 'Uploading and syncing ' + esc(file.name) + ' (' + esc(formatBytes(file.size)) + ')...');
+                      var qs = new URLSearchParams();
+                      if (idVal) qs.set('id', idVal);
+                      if (nameVal) qs.set('name', nameVal);
+                      qs.set('filename', file.name);
+                      if (xmltvVal) qs.set('xmltvUrl', xmltvVal);
+                      if (extraRaw.trim()) qs.set('extraXmltvUrls', extraRaw);
+                      qs.set('epgTimeOffsetMinutes', String(offsetMinutes));
+                      qs.set('syncNow', 'true');
+
+                      fetch('/api/iptv/profiles/upload-m3u?' + qs.toString(), {
+                        method: 'POST',
+                        credentials: 'same-origin',
+                        headers: backupAuthHeaders({ 'Content-Type': 'application/octet-stream' }),
+                        body: file
+                      }).then(function(r) {
+                        if (r.status === 401) { window.location.replace('/'); throw new Error('Unauthorized'); }
+                        return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+                      }).then(function(res) {
+                        if (btn) btn.disabled = false;
+                        if (res.ok && res.data && res.data.ok) {
+                          showBanner('profileBanner', !res.data.syncError, esc(res.data.message || 'M3U playlist uploaded.'));
+                          resetProfileForm();
+                          loadProfiles(true);
+                        } else {
+                          showBanner('profileBanner', false, esc((res.data && res.data.error) || 'Upload failed.'));
+                        }
+                      }).catch(function(err) {
+                        if (btn) btn.disabled = false;
+                        showBanner('profileBanner', false, esc((err && err.message) || 'Upload failed.'));
+                      });
+                      return;
+                    }
+                    if (!editingProfileHasLocalM3u) {
+                      showBanner('profileBanner', false, 'Choose an .m3u, .m3u8, or .m3u.gz file to upload.');
+                      return;
+                    }
+                  }
+
                   var payload = {
-                    id: document.getElementById('profId').value.trim(),
-                    name: document.getElementById('profName').value.trim(),
-                    mode: document.getElementById('profMode').value,
+                    id: idVal,
+                    name: nameVal,
+                    mode: mode,
                     serverUrl: document.getElementById('profServerUrl').value.trim(),
                     username: document.getElementById('profUsername').value.trim(),
                     password: document.getElementById('profPassword').value,
-                    m3uUrl: document.getElementById('profM3uUrl').value.trim(),
-                    xmltvUrl: document.getElementById('profXmltvUrl').value.trim(),
+                    m3uUrl: (mode === 'M3U' && sourceType === 'URL') ? document.getElementById('profM3uUrl').value.trim() : '',
+                    xmltvUrl: xmltvVal,
                     extraXmltvUrls: extraRaw,
-                    epgTimeOffsetMinutes: Math.round((isNaN(offsetHours) ? 0 : offsetHours) * 60)
+                    epgTimeOffsetMinutes: offsetMinutes
                   };
                   apiPostJson('/api/iptv/profiles/save', payload).then(function(res) {
                     if (res.ok) {

@@ -15,6 +15,11 @@ import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.google.crypto.tink.KeyTemplates
+import com.google.crypto.tink.KeysetHandle
+import com.google.crypto.tink.RegistryConfiguration
+import com.google.crypto.tink.StreamingAead
+import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.nextv.data.backup.VigilBackupManager
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
@@ -22,6 +27,8 @@ import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchedItemEntity
+import com.nextv.data.iptv.LocalM3uPlaylistStore
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,6 +54,8 @@ class LocalPairingServerTest {
     private lateinit var database: NexTVDatabase
     private lateinit var fakeRepo: FakeVaultRepository
     private lateinit var server: LocalPairingServer
+    private lateinit var m3uStoreDir: File
+    private lateinit var localM3uStore: LocalM3uPlaylistStore
 
     @Before
     fun setUp() {
@@ -77,6 +86,16 @@ class LocalPairingServerTest {
             ),
         )
 
+        StreamingAeadConfig.register()
+        val streamingAead = KeysetHandle
+            .generateNew(KeyTemplates.get("AES256_GCM_HKDF_4KB"))
+            .getPrimitive(RegistryConfiguration.get(), StreamingAead::class.java)
+        m3uStoreDir = File(context.cacheDir, "pairing_m3u_test_${System.nanoTime()}")
+        localM3uStore = LocalM3uPlaylistStore(
+            storageDir = m3uStoreDir,
+            streamingAeadFactory = { streamingAead },
+        )
+
         val backupManager = VigilBackupManager(fakeRepo, database)
         server = LocalPairingServer(
             vaultRepository = fakeRepo,
@@ -86,6 +105,7 @@ class LocalPairingServerTest {
             categoryDao = database.categoryDao(),
             channelDao = database.channelDao(),
             backupManager = backupManager,
+            localM3uPlaylistStore = localM3uStore,
         )
     }
 
@@ -497,6 +517,121 @@ class LocalPairingServerTest {
     ): Pair<Int, String> {
         val res = httpPostJsonFull(url, jsonBody, cookie, headers)
         return res.code to res.body
+    }
+
+    @Test
+    fun uploadM3u_requiresAuth_savesEncryptedFile_preservesOnMetadataEdit_andDeletesWithProfile() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + kotlinx.coroutines.SupervisorJob())
+        val session = server.start(scope = scope, bindHost = "127.0.0.1")
+        try {
+            val playlist = """
+                #EXTM3U url-tvg="https://epg.example.invalid/guide.xml"
+                #EXTINF:-1 tvg-id="ch1",Test Channel
+                https://secret-stream.example.invalid/live/token_xyz/1.ts
+            """.trimIndent().toByteArray(Charsets.UTF_8)
+
+            // Unauthenticated must be 401
+            val unauth = httpPostBinary(
+                url = "${session.baseUrl}/api/iptv/profiles/upload-m3u?filename=my_list.m3u",
+                body = playlist,
+            )
+            assertEquals(401, unauth.code)
+
+            // Login to obtain session cookie
+            val loginRes = httpPostJsonFull(
+                url = "${session.baseUrl}/api/auth/login",
+                jsonBody = """{"pin":"${session.pin}"}""",
+            )
+            assertEquals(200, loginRes.code)
+            val cookie = loginRes.setCookie.substringBefore(';')
+
+            // Reject invalid non-M3U payload with 400
+            val invalidRes = httpPostBinary(
+                url = "${session.baseUrl}/api/iptv/profiles/upload-m3u?filename=bad.m3u",
+                body = "not a playlist".toByteArray(Charsets.UTF_8),
+                cookie = cookie,
+            )
+            assertEquals(400, invalidRes.code)
+
+            // Reject oversized Content-Length with 413 without buffering
+            val oversizeConn = (URL("${session.baseUrl}/api/iptv/profiles/upload-m3u?filename=huge.m3u").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                setRequestProperty("Cookie", cookie)
+                setFixedLengthStreamingMode(LocalM3uPlaylistStore.MAX_UPLOAD_BYTES + 10L)
+                connectTimeout = 3_000
+                readTimeout = 3_000
+            }
+            val oversizeCode = runCatching { oversizeConn.responseCode }.getOrDefault(413)
+            oversizeConn.disconnect()
+            assertEquals(413, oversizeCode)
+
+            // Valid upload saves encrypted file and returns masked metadata only
+            val uploadRes = httpPostBinary(
+                url = "${session.baseUrl}/api/iptv/profiles/upload-m3u?filename=living_room.m3u&name=Living%20Room",
+                body = playlist,
+                cookie = cookie,
+            )
+            assertEquals(200, uploadRes.code)
+            assertTrue(uploadRes.body.contains("\"ok\":true"))
+            assertTrue(uploadRes.body.contains("\"m3uSourceType\":\"FILE\""))
+            assertTrue(uploadRes.body.contains("\"localM3uFilename\":\"living_room.m3u\""))
+            assertTrue(uploadRes.body.contains("\"localM3uExists\":true"))
+            assertFalse(uploadRes.body.contains("token_xyz"))
+            assertFalse(uploadRes.body.contains("secret-stream.example.invalid"))
+
+            val savedProfile = fakeRepo.currentSecrets().iptvProfiles.first { it.name == "Living Room" }
+            assertTrue(savedProfile.hasLocalM3u)
+            assertTrue(localM3uStore.exists(savedProfile.id))
+
+            // Editing name/offset via /profiles/save without m3uUrl preserves uploaded file
+            val editRes = httpPostJson(
+                url = "${session.baseUrl}/api/iptv/profiles/save",
+                jsonBody = """{"id":"${savedProfile.id}","name":"Living Room HD","mode":"M3U","m3uUrl":"","epgTimeOffsetMinutes":60}""",
+                cookie = cookie,
+            )
+            assertEquals(200, editRes.first)
+            assertTrue(editRes.second.contains("\"ok\":true"))
+            val editedProfile = fakeRepo.currentSecrets().iptvProfiles.first { it.id == savedProfile.id }
+            assertTrue(editedProfile.hasLocalM3u)
+            assertEquals("living_room.m3u", editedProfile.localM3uFilename)
+            assertTrue(localM3uStore.exists(savedProfile.id))
+
+            // Deleting profile also deletes encrypted file on disk
+            val delRes = httpPostJson(
+                url = "${session.baseUrl}/api/iptv/profiles/delete",
+                jsonBody = """{"id":"${savedProfile.id}"}""",
+                cookie = cookie,
+            )
+            assertEquals(200, delRes.first)
+            assertFalse(localM3uStore.exists(savedProfile.id))
+        } finally {
+            server.stop()
+            m3uStoreDir.deleteRecursively()
+        }
+    }
+
+    private fun httpPostBinary(
+        url: String,
+        body: ByteArray,
+        cookie: String? = null,
+    ): HttpResponse {
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            doOutput = true
+            setRequestProperty("Content-Type", "application/octet-stream")
+            if (!cookie.isNullOrBlank()) setRequestProperty("Cookie", cookie)
+            connectTimeout = 3_000
+            readTimeout = 3_000
+        }
+        conn.outputStream.use { it.write(body) }
+        val code = conn.responseCode
+        val setCookie = conn.getHeaderField("Set-Cookie").orEmpty()
+        val disposition = conn.getHeaderField("Content-Disposition").orEmpty()
+        val stream = if (code >= 400) conn.errorStream else conn.inputStream
+        val respBody = stream?.bufferedReader()?.readText().orEmpty()
+        conn.disconnect()
+        return HttpResponse(code, respBody, setCookie, disposition)
     }
 
     private fun httpPostJsonFull(

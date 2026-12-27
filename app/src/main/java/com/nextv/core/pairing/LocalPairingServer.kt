@@ -22,6 +22,8 @@ import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
+import com.nextv.data.iptv.LocalM3uPlaylistStore
+import com.nextv.data.iptv.LocalM3uUploadException
 import com.nextv.data.metadata.TmdbApiClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -114,6 +116,7 @@ class LocalPairingServer internal constructor(
     private val tmdbApiClient: TmdbApiClient? = null,
     private val stremioAccountImporter: StremioAccountImporter? = null,
     private val backupManager: VigilBackupManager? = null,
+    private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
 ) {
     @Inject
     constructor(
@@ -128,6 +131,7 @@ class LocalPairingServer internal constructor(
         tmdbApiClient: TmdbApiClient,
         stremioAccountImporter: StremioAccountImporter,
         backupManager: VigilBackupManager,
+        localM3uPlaylistStore: LocalM3uPlaylistStore,
     ) : this(
         vaultRepository = vaultRepository,
         lanAddressResolver = LanAddressResolver,
@@ -142,6 +146,7 @@ class LocalPairingServer internal constructor(
         tmdbApiClient = tmdbApiClient,
         stremioAccountImporter = stremioAccountImporter,
         backupManager = backupManager,
+        localM3uPlaylistStore = localM3uPlaylistStore,
     )
 
     private val _state = MutableStateFlow<PairingServerState>(PairingServerState.Idle)
@@ -275,6 +280,76 @@ class LocalPairingServer internal constructor(
                     }
                 }
 
+                val cookieToken = parseCookies(headers["cookie"].orEmpty())[SESSION_COOKIE_NAME].orEmpty()
+                val bearerToken = headers["authorization"]
+                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
+                    ?.substring(7)
+                    ?.trim()
+                    .orEmpty()
+                val headerToken = headers["x-pairing-token"].orEmpty()
+                val sessionHeaderToken = headers["x-session-token"].orEmpty()
+
+                val isStreamingM3uUpload = method == "POST" && path == "/api/iptv/profiles/upload-m3u"
+                if (isStreamingM3uUpload) {
+                    val uploadAuthorized = isAuthorized(
+                        expectedPin = session.pin,
+                        expectedSessionToken = sessionToken,
+                        cookieToken = cookieToken,
+                        bearerToken = bearerToken,
+                        headerToken = headerToken,
+                        sessionHeaderToken = sessionHeaderToken,
+                        providedToken = queryParams["token"].orEmpty(),
+                    )
+                    if (!uploadAuthorized) {
+                        writeJson(
+                            output = output,
+                            statusCode = 401,
+                            statusText = "Unauthorized",
+                            payload = buildJsonObject {
+                                put("ok", false)
+                                put("error", "Authentication required.")
+                            },
+                        )
+                        return@withContext false
+                    }
+
+                    val rawUploadLength = headers["content-length"]?.toLongOrNull() ?: -1L
+                    if (rawUploadLength <= 0L) {
+                        writeJson(
+                            output = output,
+                            statusCode = 400,
+                            statusText = "Bad Request",
+                            payload = buildJsonObject {
+                                put("ok", false)
+                                put("error", "Uploaded M3U file is empty or missing Content-Length.")
+                            },
+                        )
+                        return@withContext false
+                    }
+                    if (rawUploadLength > LocalM3uPlaylistStore.MAX_UPLOAD_BYTES) {
+                        writeJson(
+                            output = output,
+                            statusCode = 413,
+                            statusText = "Payload Too Large",
+                            payload = buildJsonObject {
+                                put("ok", false)
+                                put("error", "Uploaded M3U file exceeds the ${LocalM3uPlaylistStore.MAX_UPLOAD_BYTES / (1024L * 1024L)} MB limit.")
+                            },
+                        )
+                        return@withContext false
+                    }
+
+                    client.soTimeout = UPLOAD_SOCKET_TIMEOUT_MS
+                    handleM3uUpload(
+                        input = input,
+                        output = output,
+                        queryParams = queryParams,
+                        contentLength = rawUploadLength,
+                        session = session,
+                    )
+                    return@withContext false
+                }
+
                 val maxBodyBytes = if (path == "/api/backup/import") MAX_BACKUP_BODY_BYTES else MAX_BODY_BYTES
                 val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
                 if (rawContentLength < 0 || rawContentLength > maxBodyBytes) {
@@ -305,15 +380,7 @@ class LocalPairingServer internal constructor(
                 }
                 val req = RequestPayload(queryParams, formParams, jsonBody)
 
-                val cookieToken = parseCookies(headers["cookie"].orEmpty())[SESSION_COOKIE_NAME].orEmpty()
-                val bearerToken = headers["authorization"]
-                    ?.takeIf { it.startsWith("Bearer ", ignoreCase = true) }
-                    ?.substring(7)
-                    ?.trim()
-                    .orEmpty()
                 val explicitQueryOrFormToken = req.string("token").orEmpty()
-                val headerToken = headers["x-pairing-token"].orEmpty()
-                val sessionHeaderToken = headers["x-session-token"].orEmpty()
 
                 val sessionAuthorized =
                     (cookieToken.isNotEmpty() && isConstantTimeEqual(sessionToken, cookieToken)) ||
@@ -875,6 +942,11 @@ class LocalPairingServer internal constructor(
                 } else {
                     xmltvInput
                 }
+                val submittedM3uUrl = req.string("m3uUrl").orEmpty().trim()
+                val keepExistingLocalM3u = mode == IptvMode.M3U &&
+                    submittedM3uUrl.isEmpty() &&
+                    existingProfile?.mode == IptvMode.M3U &&
+                    existingProfile.hasLocalM3u
                 val candidate = IptvProfileSecret(
                     id = existingId.ifEmpty { IptvProfileSecret.newId() },
                     name = req.string("name").orEmpty().trim(),
@@ -882,7 +954,9 @@ class LocalPairingServer internal constructor(
                     serverUrl = resolvedServer,
                     username = req.string("username").orEmpty().trim(),
                     password = req.string("password").orEmpty(),
-                    m3uUrl = req.string("m3uUrl").orEmpty().trim(),
+                    m3uUrl = if (keepExistingLocalM3u) "" else submittedM3uUrl,
+                    localM3uFilename = if (keepExistingLocalM3u) existingProfile.localM3uFilename else "",
+                    hasLocalM3u = keepExistingLocalM3u,
                     xmltvUrl = resolvedXmltv,
                     extraXmltvUrls = parsedExtra,
                     epgTimeOffsetMinutes = offsetMinutes,
@@ -896,7 +970,14 @@ class LocalPairingServer internal constructor(
                         "OK",
                         buildJsonObject {
                             put("ok", false)
-                            put("error", if (mode == IptvMode.XTREAM) "Server URL and Username are required." else "M3U URL is required.")
+                            put(
+                                "error",
+                                if (mode == IptvMode.XTREAM) {
+                                    "Server URL and Username are required."
+                                } else {
+                                    "M3U URL or uploaded M3U file is required."
+                                },
+                            )
                         },
                     )
                     return false
@@ -950,6 +1031,7 @@ class LocalPairingServer internal constructor(
             method == "POST" && path == "/api/iptv/profiles/delete" -> {
                 val id = req.string("id").orEmpty().trim()
                 if (id.isNotEmpty()) {
+                    localM3uPlaylistStore?.delete(id)
                     vaultRepository.deleteIptvProfile(id)
                     recordWaitingMutation(session, "Deleted IPTV profile")
                 }
@@ -1410,6 +1492,154 @@ class LocalPairingServer internal constructor(
                 ?: iptvSourceDao?.getAllOnce()?.firstOrNull { it.profileId == profileId }
         }
 
+    private suspend fun handleM3uUpload(
+        input: BufferedInputStream,
+        output: OutputStream,
+        queryParams: Map<String, String>,
+        contentLength: Long,
+        session: PairingSession,
+    ) {
+        val store = localM3uPlaylistStore
+        if (store == null) {
+            writeJson(
+                output = output,
+                statusCode = 500,
+                statusText = "Internal Server Error",
+                payload = buildJsonObject {
+                    put("ok", false)
+                    put("error", "Local M3U storage is unavailable.")
+                },
+            )
+            return
+        }
+
+        val existingId = queryParams["id"].orEmpty().trim()
+        val existingProfile = vaultRepository.currentSecrets().effectiveIptvProfiles()
+            .firstOrNull { it.id == existingId }
+        val targetProfileId = existingId.ifEmpty { IptvProfileSecret.newId() }
+
+        val savedFile = try {
+            store.saveFromStream(
+                profileId = targetProfileId,
+                input = input,
+                contentLength = contentLength,
+            )
+        } catch (tooLarge: LocalM3uUploadException.TooLarge) {
+            writeJson(
+                output = output,
+                statusCode = 413,
+                statusText = "Payload Too Large",
+                payload = buildJsonObject {
+                    put("ok", false)
+                    put("error", tooLarge.message ?: "Uploaded M3U file is too large.")
+                },
+            )
+            return
+        } catch (bad: LocalM3uUploadException) {
+            writeJson(
+                output = output,
+                statusCode = 400,
+                statusText = "Bad Request",
+                payload = buildJsonObject {
+                    put("ok", false)
+                    put("error", bad.message ?: "Invalid M3U playlist file.")
+                },
+            )
+            return
+        }
+
+        val filename = LocalM3uPlaylistStore.sanitizeFilename(queryParams["filename"])
+        val defaultNameFromFile = filename
+            .removeSuffix(".gz")
+            .substringBeforeLast('.')
+            .trim()
+            .ifBlank { "Uploaded M3U" }
+        val resolvedName = queryParams["name"].orEmpty().trim()
+            .ifBlank { existingProfile?.name?.takeIf { it.isNotBlank() } ?: defaultNameFromFile }
+
+        val xmltvInput = queryParams["xmltvUrl"].orEmpty().trim()
+        val resolvedXmltv = if (xmltvInput.isEmpty() && existingProfile != null) {
+            existingProfile.xmltvUrl
+        } else {
+            xmltvInput
+        }
+        val rawExtra = queryParams["extraXmltvUrls"]
+        val resolvedExtra = when {
+            !rawExtra.isNullOrBlank() -> rawExtra.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .toList()
+            else -> existingProfile?.extraXmltvUrls.orEmpty()
+        }
+        val offsetMinutes = queryParams["epgTimeOffsetMinutes"]?.trim()?.toIntOrNull()
+            ?: existingProfile?.epgTimeOffsetMinutes
+            ?: 0
+        val enabled = queryParams["enabled"]?.trim()?.let {
+            it.equals("true", ignoreCase = true) || it == "1"
+        } ?: existingProfile?.enabled ?: true
+        val syncNow = queryParams["syncNow"]?.trim()?.let {
+            !it.equals("false", ignoreCase = true) && it != "0"
+        } ?: true
+
+        val candidate = IptvProfileSecret(
+            id = targetProfileId,
+            name = resolvedName,
+            mode = IptvMode.M3U,
+            m3uUrl = "",
+            localM3uFilename = filename,
+            hasLocalM3u = true,
+            xmltvUrl = resolvedXmltv,
+            extraXmltvUrls = resolvedExtra,
+            epgTimeOffsetMinutes = offsetMinutes,
+            enabled = enabled,
+        )
+        val saved = vaultRepository.upsertIptvProfile(candidate, preserveBlankSecrets = true)
+        recordWaitingMutation(session, "Uploaded M3U playlist '${saved.name}'")
+
+        var message = "Uploaded $filename."
+        var syncError: String? = null
+        val syncMgr = iptvSyncManager
+        if (syncNow && syncMgr != null) {
+            syncMgr.syncProfile(saved.id)
+            when (val st = syncMgr.syncState.value) {
+                is IptvSyncState.Success -> {
+                    val epgSuffix = if (st.programCount > 0) ", ${st.programCount} EPG programs" else ""
+                    val warnSuffix = st.warning?.let { " ($it)" } ?: ""
+                    message = "Uploaded $filename — synced ${st.channelCount} channels$epgSuffix.$warnSuffix"
+                }
+                is IptvSyncState.Error -> {
+                    syncError = st.message
+                    message = "Uploaded $filename, but sync failed: ${st.message}"
+                }
+                else -> Unit
+            }
+        } else if (savedFile.detectedEpgUrls.isNotEmpty() && resolvedXmltv.isBlank()) {
+            message = "Uploaded $filename (${savedFile.detectedEpgUrls.size} EPG URL(s) detected in header)."
+        }
+
+        val secrets = vaultRepository.currentSecrets()
+        writeJson(
+            output = output,
+            statusCode = 200,
+            statusText = "OK",
+            payload = buildJsonObject {
+                put("ok", true)
+                put("profileId", saved.id)
+                put("filename", filename)
+                put("byteCount", savedFile.byteCount)
+                put("isGzipped", savedFile.isGzipped)
+                put("detectedEpgCount", savedFile.detectedEpgUrls.size)
+                put("message", message)
+                if (syncError != null) {
+                    put("syncError", syncError)
+                }
+                put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
+                put("profiles", buildProfilesJsonArray())
+            },
+        )
+    }
+
     private suspend fun buildProfilesJsonArray(): JsonArray {
         val secrets = vaultRepository.currentSecrets()
         val profiles = secrets.effectiveIptvProfiles()
@@ -1422,9 +1652,16 @@ class LocalPairingServer internal constructor(
                 } else {
                     0
                 }
+                val isLocalFile = profile.mode == IptvMode.M3U && profile.hasLocalM3u
+                val localExists = if (isLocalFile) localM3uPlaylistStore?.exists(profile.id) ?: false else false
+                val localSizeBytes = if (isLocalFile) localM3uPlaylistStore?.fileSizeBytes(profile.id) ?: 0L else 0L
                 val displayHost = when (profile.mode) {
                     IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
-                    IptvMode.M3U -> SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                    IptvMode.M3U -> if (isLocalFile) {
+                        "Uploaded: ${profile.localM3uFilename.ifBlank { "playlist.m3u" }}"
+                    } else {
+                        SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                    }
                     IptvMode.NONE -> "Not configured"
                 }
                 add(
@@ -1433,6 +1670,10 @@ class LocalPairingServer internal constructor(
                         put("name", profile.name)
                         put("mode", profile.mode.name)
                         put("displayHost", displayHost)
+                        put("m3uSourceType", if (isLocalFile) "FILE" else "URL")
+                        put("localM3uFilename", if (isLocalFile) profile.localM3uFilename else "")
+                        put("localM3uExists", localExists)
+                        put("localM3uSizeBytes", localSizeBytes)
                         put("username", if (profile.mode == IptvMode.XTREAM) profile.username else "")
                         put("hasPassword", profile.password.isNotBlank())
                         put("hasXmltv", profile.xmltvUrl.isNotBlank())
@@ -1746,6 +1987,7 @@ class LocalPairingServer internal constructor(
     private companion object {
         const val SESSION_COOKIE_NAME = "nextv_session"
         const val SOCKET_TIMEOUT_MS = 10_000
+        const val UPLOAD_SOCKET_TIMEOUT_MS = 60_000
         const val MAX_BODY_BYTES = 512 * 1024
         const val MAX_BACKUP_BODY_BYTES = 2 * 1024 * 1024
         const val MAX_HEADER_LINE_BYTES = 8 * 1024

@@ -39,6 +39,8 @@ data class VigilBackupIptvProfile(
     val username: String = "",
     val password: String = "",
     val m3uUrl: String = "",
+    val localM3uFilename: String = "",
+    val hasLocalM3u: Boolean = false,
     val xmltvUrl: String = "",
     val extraXmltvUrls: List<String> = emptyList(),
     val epgTimeOffsetMinutes: Int = 0,

@@ -107,4 +107,38 @@ class M3uStreamingParserTest {
         assertEquals("doc.hd", parsed.single().tvgId)
         assertEquals("Docs", parsed.single().groupTitle)
     }
+
+    @Test
+    fun extractHeaderEpgUrls_andParseCallback_extractsSingleAndCommaSeparatedUrls() = runTest {
+        val header = """#EXTM3U url-tvg="https://epg.example.invalid/one.xml,https://epg.example.invalid/two.xml.gz" x-tvg-url="http://epg.example.invalid/three.xml, ftp://skip.invalid/bad.xml" """
+        assertEquals(
+            listOf(
+                "https://epg.example.invalid/one.xml",
+                "https://epg.example.invalid/two.xml.gz",
+                "http://epg.example.invalid/three.xml",
+            ),
+            parser.extractHeaderEpgUrls(header),
+        )
+
+        val playlist = """
+            $header
+            #EXTINF:-1 tvg-id="c1",Channel One
+            https://streams.example.invalid/1.m3u8
+        """.trimIndent()
+        val capturedHeaderUrls = mutableListOf<String>()
+        val total = parser.parse(
+            inputStream = ByteArrayInputStream(playlist.toByteArray(Charsets.UTF_8)),
+            onHeaderEpgUrls = { urls -> capturedHeaderUrls.addAll(urls) },
+        ) { }
+
+        assertEquals(1, total)
+        assertEquals(
+            listOf(
+                "https://epg.example.invalid/one.xml",
+                "https://epg.example.invalid/two.xml.gz",
+                "http://epg.example.invalid/three.xml",
+            ),
+            capturedHeaderUrls,
+        )
+    }
 }

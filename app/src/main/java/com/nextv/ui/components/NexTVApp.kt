@@ -13,10 +13,19 @@ fun NexTVApp(
 ) {
     val status by viewModel.systemStatus.collectAsStateWithLifecycle()
     val livePiPState by viewModel.livePiPState.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val showUpdatePrompt by viewModel.showUpdatePrompt.collectAsStateWithLifecycle()
     NexTVShell(
         status = status,
         livePiPState = livePiPState,
         onStopLivePiP = viewModel::stopLivePiP,
         onVodPlaybackStarting = viewModel::onVodPlaybackStarting,
+        updateState = updateState,
+        showUpdatePrompt = showUpdatePrompt,
+        currentVersionName = viewModel.currentVersionName,
+        onStartUpdateDownload = viewModel::onStartUpdateDownload,
+        onCancelUpdateDownload = viewModel::onCancelUpdateDownload,
+        onDismissUpdatePrompt = viewModel::onDismissUpdatePrompt,
+        onRefreshInstallPermission = viewModel::onRefreshInstallPermission,
     )
 }
