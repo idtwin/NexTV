@@ -190,6 +190,91 @@ class AutoEpgCatalogTest {
         }
     }
 
+    @Test
+    fun syncSingleFeed_closesHttpStreamBeforePass1MatchingAndPass2Run() = runTest {
+        val vault = FakeVault(
+            secrets = VaultSecrets(
+                iptvProfiles = listOf(
+                    IptvProfileSecret(
+                        id = "prof-stream-close",
+                        name = "Close Scope Test",
+                        mode = IptvMode.M3U,
+                        m3uUrl = "https://playlist.example.invalid/close.m3u",
+                        xmltvUrl = "https://epg.example.invalid/feed.xml.gz",
+                        enabled = true,
+                    ),
+                ),
+            ),
+            prefs = PlaybackPrefs(autoEpgFallbackEnabled = false),
+        )
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 group-title="US",US| Test One HD
+            https://streams.example.invalid/one.m3u8
+        """.trimIndent()
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <channel id="TestOne.us2"><display-name>Test One</display-name></channel>
+              <programme start="20261218113000 +0000" stop="20261218130000 +0000" channel="TestOne.us2">
+                <title>Live Show</title>
+              </programme>
+            </tv>
+        """.trimIndent()
+        val gzBytes = ByteArrayOutputStream().also { out ->
+            GZIPOutputStream(out).use { it.write(xml.toByteArray(Charsets.UTF_8)) }
+        }.toByteArray()
+
+        var epgStreamOpen = false
+        var wasOpenDuringDbInsert = false
+        val trackingFetcher = object : com.nextv.core.network.StreamingHttpFetcher {
+            override suspend fun <T> getStream(
+                url: String,
+                block: suspend (statusCode: Int, inputStream: java.io.InputStream) -> T,
+            ): T {
+                return if (url.endsWith(".m3u")) {
+                    block(200, java.io.ByteArrayInputStream(m3u.toByteArray(Charsets.UTF_8)))
+                } else {
+                    epgStreamOpen = true
+                    try {
+                        block(200, java.io.ByteArrayInputStream(gzBytes))
+                    } finally {
+                        epgStreamOpen = false
+                    }
+                }
+            }
+        }
+
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val dummyHttp = NexTVHttpClientFactory.createHttpClient(MockEngine { respond("") }, json)
+        val manager = IptvSyncManager(
+            vaultRepository = vault,
+            iptvSourceDao = database.iptvSourceDao(),
+            categoryDao = database.categoryDao(),
+            channelDao = database.channelDao(),
+            epgProgramDao = object : com.nextv.data.db.dao.EpgProgramDao by database.epgProgramDao() {
+                override suspend fun insertAll(programs: List<com.nextv.data.db.entity.EpgProgramEntity>): List<Long> {
+                    wasOpenDuringDbInsert = epgStreamOpen
+                    return database.epgProgramDao().insertAll(programs)
+                }
+            },
+            xtreamApiClient = XtreamApiClient(dummyHttp, json),
+            streamingHttpFetcher = trackingFetcher,
+            m3uParser = M3uStreamingParser(),
+            xmltvParser = XmltvStreamingParser(),
+            nowProvider = { fixedNow },
+            cacheDirProvider = { cacheDir },
+        )
+
+        manager.syncProfile("prof-stream-close")
+
+        val state = manager.syncState.value as IptvSyncState.Success
+        assertEquals(1, state.programCount)
+        assertEquals(1, state.matchedChannelCount)
+        assertFalse("HTTP stream must be closed before Pass 2 DB insert runs", wasOpenDuringDbInsert)
+        assertTrue(cacheDir.listFiles().orEmpty().isEmpty())
+    }
+
     private class FakeVault(
         secrets: VaultSecrets,
         prefs: PlaybackPrefs,

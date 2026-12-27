@@ -150,4 +150,59 @@ class EpgChannelMatcherTest {
         assertEquals(EpgMatchPass.MANUAL_OVERRIDE, pinned?.pass)
         assertTrue(result.matchesByChannelKey["pinned_missing"] == null)
     }
+
+    @Test
+    fun numericRegionSuffixes_us2Ca2Jp2_resolveCorrectlyAndPreventCollision() {
+        assertEquals("US", AutoEpgCatalog.extractRegionCode(name = "Shorts TV", tvgId = "Shorts.TV.us2"))
+        assertEquals("CA", AutoEpgCatalog.extractRegionCode(name = "TSN 1", tvgId = "TSN1.ca2"))
+        assertEquals("JP", AutoEpgCatalog.extractRegionCode(name = "NHK World", tvgId = "NHK.jp2"))
+        assertEquals("UK", AutoEpgCatalog.extractRegionCode(name = "Sky One", tvgId = "SkyOne.uk1"))
+        assertEquals("ID", AutoEpgCatalog.extractRegionCode(name = "RCTI", tvgId = "RCTI.id1"))
+
+        val result = EpgChannelMatcher.match(
+            candidates = listOf(
+                EpgMatchCandidate(channelKey = "us_shorts", channelId = 1L, name = "US| Shorts TV HD"),
+                EpgMatchCandidate(channelKey = "uk_shorts", channelId = 2L, name = "UK: Shorts TV HD"),
+            ),
+            xmltvChannels = listOf(
+                XmltvChannelEntry(id = "Shorts.TV.us2", displayNames = listOf("Shorts TV")),
+                XmltvChannelEntry(id = "Shorts.TV.uk", displayNames = listOf("Shorts TV")),
+            ),
+        )
+        assertEquals("Shorts.TV.us2", result.matchesByChannelKey["us_shorts"]?.xmltvChannelId)
+        assertEquals("Shorts.TV.uk", result.matchesByChannelKey["uk_shorts"]?.xmltvChannelId)
+    }
+
+    @Test
+    fun pass3ScaleBenchmark_3000UnmatchedAgainst1000Xmltv_completesUnder3Seconds() {
+        val xmltvChannels = (1..1_000).map { i ->
+            XmltvChannelEntry(
+                id = "Feed$i.us2",
+                displayNames = listOf("Network Alpha $i HD", "Regional Broadcast $i"),
+            )
+        } + listOf(
+            XmltvChannelEntry(id = "DiscoverX.us2", displayNames = listOf("Discovery Channel")),
+            XmltvChannelEntry(id = "HboFamily.us2", displayNames = listOf("HBO Family East")),
+        )
+
+        val candidates = (1..2_998).map { i ->
+            EpgMatchCandidate(
+                channelKey = "u_$i",
+                channelId = i.toLong(),
+                name = "US| Unlisted Stream Zeta $i FHD 60FPS",
+            )
+        } + listOf(
+            EpgMatchCandidate(channelKey = "fuzzy_1", channelId = 9001L, name = "US| Discovry Channel HD"),
+            EpgMatchCandidate(channelKey = "exact_alias", channelId = 9002L, name = "US| HBO Family East HEVC"),
+        )
+
+        val startMs = System.nanoTime() / 1_000_000L
+        val result = EpgChannelMatcher.match(candidates = candidates, xmltvChannels = xmltvChannels)
+        val elapsedMs = (System.nanoTime() / 1_000_000L) - startMs
+
+        println("EpgChannelMatcher 3000x1000 elapsed=${elapsedMs}ms matched=${result.matchesByChannelKey.size}")
+        assertEquals("DiscoverX.us2", result.matchesByChannelKey["fuzzy_1"]?.xmltvChannelId)
+        assertEquals("HboFamily.us2", result.matchesByChannelKey["exact_alias"]?.xmltvChannelId)
+        assertTrue("Expected < 3000ms, took ${elapsedMs}ms", elapsedMs < 3_000L)
+    }
 }

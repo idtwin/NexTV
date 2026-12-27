@@ -201,7 +201,7 @@ object AutoEpgCatalog {
     )
 
     private val TVG_ID_SUFFIX_REGEX = Regex(
-        """\.([a-z]{2,3})(?:@[^.\s]+)?$""",
+        """\.([a-z]{2,3})\d?(?:@[^.\s]+)?$""",
         RegexOption.IGNORE_CASE,
     )
 

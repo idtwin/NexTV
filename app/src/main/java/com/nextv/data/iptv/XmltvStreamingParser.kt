@@ -54,7 +54,7 @@ class XmltvStreamingParser internal constructor(
 
         val windowStart = nowEpochMillis - pastWindowMillis
         val windowEnd = nowEpochMillis + futureWindowMillis
-        val decompressed = GzipStreamDetector.wrapIfGzipped(inputStream)
+        val decompressed = GzipStreamDetector.wrapXmlStream(inputStream)
         val parser = pullParserFactory().apply {
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
             setInput(decompressed, null)
@@ -222,7 +222,7 @@ class XmltvStreamingParser internal constructor(
         var hasExplicitChannelTags = false
 
         FileInputStream(file).use { rawStream ->
-            val decompressed = GzipStreamDetector.wrapIfGzipped(rawStream)
+            val decompressed = GzipStreamDetector.wrapXmlStream(rawStream)
             decompressed.use { stream ->
                 val parser = pullParserFactory().apply {
                     setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
@@ -241,6 +241,11 @@ class XmltvStreamingParser internal constructor(
                         XmlPullParser.START_TAG -> {
                             val tag = parser.name
                             when {
+                                !inChannel && tag == TAG_PROGRAMME && hasExplicitChannelTags -> {
+                                    // XMLTV spec places <channel> declarations before <programme> entries.
+                                    // Stop immediately so Pass 1 does not decompress tens of MB of programmes.
+                                    break
+                                }
                                 !inChannel && tag == TAG_CHANNEL -> {
                                     hasExplicitChannelTags = true
                                     inChannel = true
@@ -383,7 +388,7 @@ class XmltvStreamingParser internal constructor(
         val allowedLower = allowedChannelIds?.mapTo(HashSet(allowedChannelIds.size)) { it.trim().lowercase() }
         val windowStart = nowEpochMillis - pastWindowMillis
         val windowEnd = nowEpochMillis + futureWindowMillis
-        val decompressed = GzipStreamDetector.wrapIfGzipped(inputStream)
+        val decompressed = GzipStreamDetector.wrapXmlStream(inputStream)
         val parser = pullParserFactory().apply {
             setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
             setInput(decompressed, null)

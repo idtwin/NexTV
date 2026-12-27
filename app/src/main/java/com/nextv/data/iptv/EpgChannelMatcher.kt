@@ -70,13 +70,13 @@ object EpgChannelMatcher {
     private val EAST_REGEX = Regex("""\b(?:east|est)\b""", RegexOption.IGNORE_CASE)
     private val WEST_REGEX = Regex("""\b(?:west|pst)\b""", RegexOption.IGNORE_CASE)
     private val PACIFIC_REGEX = Regex("""\bpacific\b""", RegexOption.IGNORE_CASE)
-    private val XMLTV_SUFFIX_REGEX = Regex("""\.([a-z]{2,3})(?:@[^.\s]+)?$""", RegexOption.IGNORE_CASE)
+    private val XMLTV_SUFFIX_REGEX = Regex("""\.([a-z]{2,3})\d?(?:@[^.\s]+)?$""", RegexOption.IGNORE_CASE)
     private val NOISE_TOKEN_REGEX = Regex(
-        """\b(?:4k|uhd|fhd|hd|sd|hevc|h\.?265|h\.?264|x265|x264|60fps|50fps|30fps|raw|vip|backup|bkp|alt|multi[- ]?sub|multisub|hdr10\+?|hdr|dolby|atmos|aac|1080p|1080i|720p|480p|2160p|feed|stream|tv\s*hd)\b""",
+        """\b(?:4k|uhd|fhd|hd|sd|hevc|h\.?265|h\.?264|x265|x264|60fps|50fps|30fps|raw|vip|backup|bkp|alt|multi[- ]?sub|multisub|hdr10\+?|hdr|dolby|atmos|aac|1080p|1080i|720p|480p|2160p|feed|stream)\b""",
         RegexOption.IGNORE_CASE,
     )
     private val TRAILING_DOT_REGION_REGEX = Regex(
-        """\.(us|usa|uk|gb|gbr|ca|can|au|aus|id|idn|ina|de|ger|fr|fra|es|esp|it|ita|nl|nld|in|ind|jp|jpn|kr|kor|my|mys|ph|phl|br|bra|mx|mex|nz|nzl|ae|uae)\b""",
+        """\.(us|usa|uk|gb|gbr|ca|can|au|aus|id|idn|ina|de|ger|fr|fra|es|esp|it|ita|nl|nld|in|ind|jp|jpn|kr|kor|my|mys|ph|phl|br|bra|mx|mex|nz|nzl|ae|uae)\d?\b""",
         RegexOption.IGNORE_CASE,
     )
     private val PUNCT_REGEX = Regex("""[^a-z0-9\s]+""")
@@ -159,14 +159,28 @@ object EpgChannelMatcher {
         val byCoreName = HashMap<String, MutableList<IndexedXmltvEntry>>()
         val byCompactName = HashMap<String, MutableList<IndexedXmltvEntry>>()
         val byAliasKey = HashMap<String, MutableList<IndexedXmltvEntry>>()
+        val byToken = HashMap<String, MutableList<IndexedXmltvEntry>>()
+        val byFirstChar = HashMap<Char, MutableList<IndexedXmltvEntry>>()
 
         for (indexed in indexedEntries) {
+            val seenTokens = HashSet<String>()
+            val seenFirstChars = HashSet<Char>()
             for (desc in indexed.descriptors) {
                 if (desc.coreName.isNotEmpty()) {
                     byCoreName.getOrPut(desc.coreName) { mutableListOf() }.add(indexed)
                 }
                 if (desc.compactName.isNotEmpty()) {
                     byCompactName.getOrPut(desc.compactName) { mutableListOf() }.add(indexed)
+                    val ch0 = desc.compactName[0]
+                    if (seenFirstChars.add(ch0)) {
+                        byFirstChar.getOrPut(ch0) { mutableListOf() }.add(indexed)
+                    }
+                }
+                val isSingleToken = desc.tokens.size == 1
+                for (token in desc.tokens) {
+                    if ((token.length >= 2 || isSingleToken) && seenTokens.add(token)) {
+                        byToken.getOrPut(token) { mutableListOf() }.add(indexed)
+                    }
                 }
             }
             for (alias in indexed.aliasKeys) {
@@ -240,7 +254,9 @@ object EpgChannelMatcher {
             }
         }
 
-        // Pass 3: Broadcast alias match & fuzzy token/Levenshtein similarity (>= threshold)
+        // Pass 3: Broadcast alias match & pruned fuzzy token/Levenshtein similarity (>= threshold)
+        val scratchPrev = ScratchIntBuffer()
+        val scratchCurr = ScratchIntBuffer()
         for (candidate in afterPass2) {
             val candDesc = normalizeChannelName(
                 rawName = candidate.name,
@@ -262,11 +278,24 @@ object EpgChannelMatcher {
                 }
             }
 
+            // Build focused candidate pool via inverted token index + single-word first-char fallback
+            val fuzzyPool = LinkedHashSet<IndexedXmltvEntry>()
+            val candSingleToken = candDesc.tokens.size == 1
+            for (token in candDesc.tokens) {
+                if (token.length >= 2 || candSingleToken) {
+                    byToken[token]?.let { fuzzyPool.addAll(it) }
+                }
+            }
+            if (candDesc.tokens.size <= 1 || fuzzyPool.isEmpty()) {
+                byFirstChar[candDesc.compactName[0]]?.let { fuzzyPool.addAll(it) }
+            }
+            if (fuzzyPool.isEmpty()) continue
+
             var bestEntry: IndexedXmltvEntry? = null
             var bestScore = 0.0
             var bestTieBreak = -1
 
-            for (indexed in indexedEntries) {
+            for (indexed in fuzzyPool) {
                 if (!areRegionsCompatible(candDesc.regionCode, indexed.regionCode)) continue
                 if (!areVariantsCompatible(candDesc.feedVariant, indexed.feedVariant)) continue
 
@@ -283,7 +312,13 @@ object EpgChannelMatcher {
                     ) {
                         continue
                     }
-                    val sim = computeSimilarity(candDesc, targetDesc)
+                    val sim = computeSimilarityPruned(
+                        a = candDesc,
+                        b = targetDesc,
+                        threshold = max(fuzzyThreshold, bestScore),
+                        prevBuf = scratchPrev,
+                        currBuf = scratchCurr,
+                    )
                     if (sim > entryBestScore) {
                         entryBestScore = sim
                     }
@@ -370,6 +405,68 @@ object EpgChannelMatcher {
         )
     }
 
+    private class ScratchIntBuffer(var data: IntArray = IntArray(64)) {
+        fun ensureCapacity(minSize: Int): IntArray {
+            if (data.size < minSize) {
+                data = IntArray(max(minSize, data.size * 2))
+            }
+            return data
+        }
+    }
+
+    private fun computeSimilarityPruned(
+        a: NormalizedChannelDescriptor,
+        b: NormalizedChannelDescriptor,
+        threshold: Double,
+        prevBuf: ScratchIntBuffer,
+        currBuf: ScratchIntBuffer,
+    ): Double {
+        if (a.compactName.isEmpty() || b.compactName.isEmpty()) return 0.0
+        if (a.compactName == b.compactName) return 1.0
+
+        val compactMax = max(a.compactName.length, b.compactName.length)
+        val compactMin = minOf(a.compactName.length, b.compactName.length)
+        val maxCompactRatio = compactMin.toDouble() / compactMax.toDouble()
+
+        val coreMax = max(a.coreName.length, b.coreName.length)
+        val coreMin = minOf(a.coreName.length, b.coreName.length)
+        val maxCoreRatio = if (coreMax == 0) 0.0 else coreMin.toDouble() / coreMax.toDouble()
+
+        // Zero-allocation Jaccard token overlap
+        var sharedTokens = 0
+        if (a.tokens.isNotEmpty() && b.tokens.isNotEmpty()) {
+            val smaller = if (a.tokens.size <= b.tokens.size) a.tokens else b.tokens
+            val larger = if (a.tokens.size <= b.tokens.size) b.tokens else a.tokens
+            for (token in smaller) {
+                if (token in larger) sharedTokens++
+            }
+        }
+        val jaccard = if (sharedTokens == 0) {
+            0.0
+        } else {
+            val unionCount = a.tokens.size + b.tokens.size - sharedTokens
+            if (unionCount == 0) 0.0 else sharedTokens.toDouble() / unionCount.toDouble()
+        }
+
+        val maxWeighted = (maxCompactRatio * 0.65) + (jaccard * 0.35)
+        if (maxCompactRatio < threshold && maxCoreRatio < threshold && maxWeighted < threshold) {
+            return 0.0
+        }
+
+        // Exact Levenshtein with upper-bound check — note maxCompactRatio >= levCompact
+        val levCompact = if (maxCompactRatio >= threshold || (maxWeighted >= threshold)) {
+            normalizedLevenshteinBuffered(a.compactName, b.compactName, prevBuf, currBuf)
+        } else {
+            0.0
+        }
+        val levCore = if (maxCoreRatio >= threshold && levCompact < maxCoreRatio) {
+            normalizedLevenshteinBuffered(a.coreName, b.coreName, prevBuf, currBuf)
+        } else {
+            0.0
+        }
+        return max(max(levCompact, levCore), (levCompact * 0.65) + (jaccard * 0.35))
+    }
+
     internal fun computeSimilarity(
         a: NormalizedChannelDescriptor,
         b: NormalizedChannelDescriptor,
@@ -378,12 +475,19 @@ object EpgChannelMatcher {
         if (a.compactName == b.compactName) return 1.0
         val levCompact = normalizedLevenshtein(a.compactName, b.compactName)
         val levCore = normalizedLevenshtein(a.coreName, b.coreName)
-        val jaccard = if (a.tokens.isEmpty() || b.tokens.isEmpty()) {
+        var sharedTokens = 0
+        if (a.tokens.isNotEmpty() && b.tokens.isNotEmpty()) {
+            val smaller = if (a.tokens.size <= b.tokens.size) a.tokens else b.tokens
+            val larger = if (a.tokens.size <= b.tokens.size) b.tokens else a.tokens
+            for (token in smaller) {
+                if (token in larger) sharedTokens++
+            }
+        }
+        val jaccard = if (sharedTokens == 0) {
             0.0
         } else {
-            val intersection = a.tokens.intersect(b.tokens).size.toDouble()
-            val union = a.tokens.union(b.tokens).size.toDouble()
-            if (union == 0.0) 0.0 else intersection / union
+            val unionCount = a.tokens.size + b.tokens.size - sharedTokens
+            if (unionCount == 0) 0.0 else sharedTokens.toDouble() / unionCount.toDouble()
         }
         return max(max(levCompact, levCore), (levCompact * 0.65) + (jaccard * 0.35))
     }
@@ -394,6 +498,51 @@ object EpgChannelMatcher {
         if (maxLen == 0) return 1.0
         val dist = levenshteinDistance(a, b)
         return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    private fun normalizedLevenshteinBuffered(
+        a: String,
+        b: String,
+        prevBuf: ScratchIntBuffer,
+        currBuf: ScratchIntBuffer,
+    ): Double {
+        if (a == b) return 1.0
+        val maxLen = max(a.length, b.length)
+        if (maxLen == 0) return 1.0
+        val dist = levenshteinDistanceBuffered(a, b, prevBuf, currBuf)
+        return (1.0 - dist.toDouble() / maxLen.toDouble()).coerceIn(0.0, 1.0)
+    }
+
+    private fun levenshteinDistanceBuffered(
+        a: String,
+        b: String,
+        prevBuf: ScratchIntBuffer,
+        currBuf: ScratchIntBuffer,
+    ): Int {
+        if (a.isEmpty()) return b.length
+        if (b.isEmpty()) return a.length
+        val needed = b.length + 1
+        var prev = prevBuf.ensureCapacity(needed)
+        var curr = currBuf.ensureCapacity(needed)
+        for (j in 0..b.length) {
+            prev[j] = j
+        }
+        for (i in 1..a.length) {
+            curr[0] = i
+            val ca = a[i - 1]
+            for (j in 1..b.length) {
+                val cost = if (ca == b[j - 1]) 0 else 1
+                curr[j] = minOf(
+                    curr[j - 1] + 1,
+                    prev[j] + 1,
+                    prev[j - 1] + cost,
+                )
+            }
+            val tmp = prev
+            prev = curr
+            curr = tmp
+        }
+        return prev[b.length]
     }
 
     private fun levenshteinDistance(a: String, b: String): Int {

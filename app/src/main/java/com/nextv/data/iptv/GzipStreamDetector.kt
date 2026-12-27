@@ -29,4 +29,29 @@ object GzipStreamDetector {
             buffered
         }
     }
+
+    /**
+     * Wraps an XML stream with gzip detection and strips an optional leading UTF-8 BOM
+     * (`0xEF 0xBB 0xBF`) emitted by real-world feeds such as `epg_ripper_ID1.xml.gz`.
+     */
+    fun wrapXmlStream(inputStream: InputStream): InputStream {
+        val decompressed = wrapIfGzipped(inputStream)
+        val buffered = if (decompressed is BufferedInputStream) {
+            decompressed
+        } else {
+            BufferedInputStream(decompressed, BUFFER_BYTES)
+        }
+        buffered.mark(3)
+        val b0 = buffered.read()
+        val b1 = buffered.read()
+        val b2 = buffered.read()
+        if (b0 != UTF8_BOM_0 || b1 != UTF8_BOM_1 || b2 != UTF8_BOM_2) {
+            buffered.reset()
+        }
+        return buffered
+    }
 }
+
+private const val UTF8_BOM_0 = 0xEF
+private const val UTF8_BOM_1 = 0xBB
+private const val UTF8_BOM_2 = 0xBF
