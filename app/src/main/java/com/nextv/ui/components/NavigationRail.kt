@@ -304,7 +304,7 @@ private fun RailNavButton(
                 horizontalArrangement = if (showLabels) Arrangement.Start else Arrangement.Center,
             ) {
                 Icon(
-                    imageVector = item.icon,
+                    imageVector = if (isSelected || isFocused) item.icon else item.unselectedIcon,
                     contentDescription = item.label,
                     modifier = Modifier.size(19.dp),
                 )

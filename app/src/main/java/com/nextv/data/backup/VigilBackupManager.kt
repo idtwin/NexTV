@@ -187,6 +187,12 @@ class VigilBackupManager internal constructor(
         vaultRepository.updatePlaybackPrefs {
             bundle.playbackPrefs.copy(
                 maxFileSizeGb = bundle.playbackPrefs.maxFileSizeGb.coerceAtLeast(0),
+                subtitleBackgroundOpacity = bundle.playbackPrefs.subtitleBackgroundOpacity.coerceIn(0, 100),
+                subtitleBottomPaddingFraction = bundle.playbackPrefs.subtitleBottomPaddingFraction.coerceIn(0.03f, 0.25f),
+                pinnedLiveCategories = bundle.playbackPrefs.pinnedLiveCategories
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct(),
             )
         }
 

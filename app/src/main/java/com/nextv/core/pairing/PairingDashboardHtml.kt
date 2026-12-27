@@ -447,6 +447,7 @@ internal object PairingDashboardHtml {
                       <button type="button" class="btn btn-chip" data-sub="SMALL" onclick="savePlayback({subtitleScale:'SMALL'})">Small</button>
                       <button type="button" class="btn btn-chip" data-sub="MEDIUM" onclick="savePlayback({subtitleScale:'MEDIUM'})">Medium</button>
                       <button type="button" class="btn btn-chip" data-sub="LARGE" onclick="savePlayback({subtitleScale:'LARGE'})">Large</button>
+                      <button type="button" class="btn btn-chip" data-sub="EXTRA_LARGE" onclick="savePlayback({subtitleScale:'EXTRA_LARGE'})">XL</button>
                     </div>
 
                     <label style="margin-top:16px">Skip Intro / Recap</label>

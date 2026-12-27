@@ -284,9 +284,10 @@ class StremioAddonClient @Inject constructor(
         return subtitles.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
             val subUrl = obj.optStr("url") ?: return@mapNotNull null
+            if (!StremioSubtitleUtils.isValidSubtitleUrl(subUrl)) return@mapNotNull null
             StremioSubtitle(
                 id = obj.optStr("id").orEmpty(),
-                url = subUrl,
+                url = subUrl.trim(),
                 lang = obj.optStr("lang").orEmpty(),
             )
         }

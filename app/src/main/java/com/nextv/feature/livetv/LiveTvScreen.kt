@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
@@ -64,12 +65,15 @@ import androidx.tv.material3.Text
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.ObsidianActionSheetDialog
+import com.nextv.ui.components.ObsidianActionSheetOption
 import com.nextv.ui.components.ObsidianBrowseHeaderBar
 import com.nextv.ui.components.ObsidianFilterDrawer
 import com.nextv.ui.components.ObsidianInlineSearchOverlay
 import com.nextv.ui.components.SettingsHairlineActionRow
 import com.nextv.ui.components.SettingsHairlineSelectRow
 import com.nextv.ui.components.SettingsHairlineToggleRow
+import com.nextv.ui.components.tvLongPressAndMenu
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
@@ -112,6 +116,10 @@ fun LiveTvScreen(
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var wasSearchOverlayOpen by remember { mutableStateOf(false) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
+    var categoryPinTarget by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
+    var focusedCategoryItem by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
+    var lastCategoryPinRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasCategoryPinOpen by remember { mutableStateOf(false) }
 
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
@@ -136,6 +144,18 @@ fun LiveTvScreen(
             }
         }
         wasSearchOverlayOpen = isSearchOverlayOpen
+    }
+
+    LaunchedEffect(categoryPinTarget) {
+        val isOpen = categoryPinTarget != null
+        if (wasCategoryPinOpen && !isOpen) {
+            val target = lastCategoryPinRequester ?: contentFocusRequester
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasCategoryPinOpen = isOpen
     }
 
     val hasActiveFilter = !uiState.filterState.isDefault
@@ -204,7 +224,7 @@ fun LiveTvScreen(
         }
     }
     val entryOnHeader = !hasSearchMatches && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
-    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen || categoryPinTarget != null
 
     Box(
         modifier = Modifier
@@ -215,8 +235,14 @@ fun LiveTvScreen(
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.key == Key.Menu
                 ) {
-                    drawerRestoreTarget = filterButtonRequester
-                    isFilterDrawerOpen = true
+                    val focusedRealCat = focusedCategoryItem?.takeIf { it.id > 0L }
+                    if (focusedRealCat != null) {
+                        lastCategoryPinRequester = categoryRequesters[focusedRealCat.id]
+                        categoryPinTarget = focusedRealCat
+                    } else {
+                        drawerRestoreTarget = filterButtonRequester
+                        isFilterDrawerOpen = true
+                    }
                     true
                 } else {
                     false
@@ -303,10 +329,22 @@ fun LiveTvScreen(
                                     }
                                 }
                                 .onFocusChanged { focusState ->
-                                    if (focusState.isFocused && !isSelected) {
-                                        viewModel.selectCategory(category.id)
+                                    if (focusState.isFocused) {
+                                        focusedCategoryItem = category
+                                        if (!isSelected) {
+                                            viewModel.selectCategory(category.id)
+                                        }
+                                    } else if (focusedCategoryItem?.id == category.id) {
+                                        focusedCategoryItem = null
                                     }
-                                },
+                                }
+                                .tvLongPressAndMenu(
+                                    enabled = category.id > 0L,
+                                    onTrigger = {
+                                        lastCategoryPinRequester = requester
+                                        categoryPinTarget = category
+                                    },
+                                ),
                             onClick = { viewModel.selectCategory(category.id) },
                         )
                     }
@@ -478,6 +516,26 @@ fun LiveTvScreen(
                     leftFocusRequester = FocusRequester.Cancel,
                 )
             }
+            val selectedRealCategory = uiState.categories.firstOrNull {
+                it.id == uiState.selectedCategoryId && it.id > 0L
+            }
+            if (selectedRealCategory != null) {
+                item(key = "live_filter_pin_category") {
+                    SettingsHairlineActionRow(
+                        title = if (selectedRealCategory.isPinned) {
+                            "Unpin \"${selectedRealCategory.name}\""
+                        } else {
+                            "Pin \"${selectedRealCategory.name}\""
+                        },
+                        statusText = if (selectedRealCategory.isPinned) "Pinned" else null,
+                        showChevron = false,
+                        leftFocusRequester = FocusRequester.Cancel,
+                        onClick = {
+                            viewModel.togglePinCategory(selectedRealCategory.name)
+                        },
+                    )
+                }
+            }
             item(key = "live_filter_favorites") {
                 SettingsHairlineToggleRow(
                     title = "Favorites Only",
@@ -535,6 +593,25 @@ fun LiveTvScreen(
             onClear = viewModel::clearSearchQuery,
             onDismiss = { isSearchOverlayOpen = false },
         )
+
+        categoryPinTarget?.let { target ->
+            ObsidianActionSheetDialog(
+                title = target.name,
+                subtitle = "${target.channelCount} channels",
+                options = listOf(
+                    ObsidianActionSheetOption(
+                        label = if (target.isPinned) "Unpin Category" else "Pin Category",
+                        subtitle = if (target.isPinned) {
+                            "Return this category to alphabetical order"
+                        } else {
+                            "Keep this category directly below Favorites"
+                        },
+                        onClick = { viewModel.togglePinCategory(target.name) },
+                    ),
+                ),
+                onDismiss = { categoryPinTarget = null },
+            )
+        }
     }
 }
 
@@ -592,8 +669,16 @@ private fun CategoryFilterCard(
                 .fillMaxSize()
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (category.isPinned) {
+                Icon(
+                    imageVector = Icons.Rounded.PushPin,
+                    contentDescription = "Pinned category",
+                    tint = NexTVAmber,
+                    modifier = Modifier.size(13.dp),
+                )
+            }
             Text(
                 text = category.name,
                 style = MaterialTheme.typography.titleSmall,
@@ -606,7 +691,7 @@ private fun CategoryFilterCard(
                 text = category.channelCount.toString(),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (isSelected) NexTVAmber else CinematicGlass.MutedMeta,
-                modifier = Modifier.padding(start = 8.dp),
+                modifier = Modifier.padding(start = 2.dp),
             )
         }
     }

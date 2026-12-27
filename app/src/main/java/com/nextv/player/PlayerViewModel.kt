@@ -5,6 +5,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.text.Cue
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -13,13 +14,17 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.SkipIntroMode
+import com.nextv.core.crypto.SubtitleColorPreset
+import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.SmartStreamEntry
 import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioStream
+import com.nextv.data.addons.StremioSubtitleUtils
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
@@ -108,7 +113,20 @@ data class PlayerUiState(
     val bufferedPositionMs: Long = 0L,
     val videoAudioBadge: String? = null,
     val streamBadges: List<String> = emptyList(),
+    val streamSpecsLine: String? = null,
+    val aspectRatioMode: VideoAspectRatioMode = VideoAspectRatioMode.FIT,
     val subtitleScale: SubtitleScale = SubtitleScale.MEDIUM,
+    val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+    val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
+    val subtitleBackgroundOpacity: Int = 70,
+    val subtitleBottomPaddingFraction: Float = 0.08f,
+    val subtitleDelayMs: Long = 0L,
+    val audioDelayMs: Int = 0,
+    val onlineSubtitles: List<SubtitleTrackOption> = emptyList(),
+    val isLoadingOnlineSubtitles: Boolean = false,
+    val onlineSubtitlesLoaded: Boolean = false,
+    val onlineSubtitlesError: String? = null,
+    val activeExternalSubtitleUrl: String? = null,
     val skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON,
     val autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN,
     val skipSegments: List<SkipSegment> = emptyList(),
@@ -123,6 +141,7 @@ data class PlayerUiState(
     val liveDrawerFavoritesOnly: Boolean = false,
     val liveChannels: List<ChannelEntity> = emptyList(),
     val currentLiveChannel: ChannelEntity? = null,
+    val previousLiveChannel: ChannelEntity? = null,
     val currentLiveChannelIndex: Int = 0,
     val currentLiveInfo: LiveChannelProgramSummary? = null,
     val showLiveInfoBanner: Boolean = false,
@@ -169,6 +188,8 @@ class PlayerViewModel @Inject constructor(
     private val vodProgressPolicy = VodProgressPolicy()
     private val failoverCoordinator = StreamFailoverCoordinator()
     private val nextEpisodeCoordinator = NextEpisodeCoordinator()
+    private val subtitleDelayBuffer = SubtitleDelayBuffer()
+    private val previousChannelHistory = PreviousChannelHistory()
     private val dismissedSkipSegmentKeys = mutableSetOf<String>()
     private val autoSkippedSegmentKeys = mutableSetOf<String>()
     private val autoMarkedWatchedKeys = mutableSetOf<String>()
@@ -184,6 +205,10 @@ class PlayerViewModel @Inject constructor(
     private var wasReleasedByLifecycle: Boolean = false
     private var handedOffToEpgPip: Boolean = false
     private var isTextTrackDisabledByUser: Boolean = false
+    private var latestVideoWidth: Int = 0
+    private var latestVideoHeight: Int = 0
+    private var pendingExternalSubtitleId: String? = null
+    private var aspectRatioOverriddenInSession: Boolean = false
 
     private var startJob: Job? = null
     private var pollJob: Job? = null
@@ -197,6 +222,8 @@ class PlayerViewModel @Inject constructor(
     private var skipSegmentsJob: Job? = null
     private var skipToastJob: Job? = null
     private var clearLogoJob: Job? = null
+    private var subtitleDelayTickJob: Job? = null
+    private var onlineSubtitlesJob: Job? = null
 
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
@@ -286,8 +313,46 @@ class PlayerViewModel @Inject constructor(
             refreshTracksAndMetadata(tracks)
         }
 
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                latestVideoWidth = videoSize.width
+                latestVideoHeight = videoSize.height
+                refreshTracksAndMetadata()
+            }
+        }
+
+        override fun onPositionDiscontinuity(
+            oldPosition: Player.PositionInfo,
+            newPosition: Player.PositionInfo,
+            reason: Int,
+        ) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK ||
+                reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
+            ) {
+                subtitleDelayBuffer.clear()
+                _uiState.update { it.copy(cues = emptyList()) }
+            }
+        }
+
         override fun onCues(cueGroup: CueGroup) {
-            _uiState.update { it.copy(cues = cueGroup.cues) }
+            val exo = _player.value
+            val currentPosMs = exo?.currentPosition?.coerceAtLeast(0L) ?: _uiState.value.currentPositionMs
+            val delayMs = _uiState.value.subtitleDelayMs
+            val leadMs = (-delayMs).coerceAtLeast(0L)
+            subtitleDelayBuffer.record(
+                mediaPositionMs = currentPosMs + leadMs,
+                cues = cueGroup.cues,
+            )
+            if (delayMs == 0L) {
+                _uiState.update { it.copy(cues = cueGroup.cues) }
+            } else {
+                val resolved = subtitleDelayBuffer.resolveCues(
+                    currentPositionMs = currentPosMs,
+                    delayMs = delayMs,
+                )
+                _uiState.update { it.copy(cues = resolved) }
+                ensureSubtitleDelayTicker()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -304,6 +369,11 @@ class PlayerViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         subtitleScale = prefs.subtitleScale,
+                        subtitleColor = prefs.subtitleColor,
+                        subtitleEdgeStyle = prefs.subtitleEdgeStyle,
+                        subtitleBackgroundOpacity = prefs.subtitleBackgroundOpacity,
+                        subtitleBottomPaddingFraction = prefs.subtitleBottomPaddingFraction,
+                        aspectRatioMode = if (aspectRatioOverriddenInSession) it.aspectRatioMode else prefs.defaultAspectRatio,
                         skipIntroMode = prefs.skipIntroMode,
                         autoPlayNextMode = prefs.autoPlayNextMode,
                         activeSkipSegment = if (prefs.skipIntroMode == SkipIntroMode.OFF) null else it.activeSkipSegment,
@@ -334,6 +404,15 @@ class PlayerViewModel @Inject constructor(
         wasReleasedByLifecycle = false
         handedOffToEpgPip = false
         isTextTrackDisabledByUser = false
+        latestVideoWidth = 0
+        latestVideoHeight = 0
+        pendingExternalSubtitleId = null
+        aspectRatioOverriddenInSession = false
+        subtitleDelayBuffer.clear()
+        playerController.setSubtitleLeadMs(0L)
+        if (request !is PlaybackRequest.LiveChannel) {
+            previousChannelHistory.reset()
+        }
 
         startJob = viewModelScope.launch {
             when (request) {
@@ -377,6 +456,7 @@ class PlayerViewModel @Inject constructor(
 
         currentStreamUrl = activeChannel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
+        previousChannelHistory.onChannelStarted(activeChannel)
         val normalizedRequest = request.copy(
             channelId = activeChannel.id,
             streamUrl = currentStreamUrl,
@@ -407,6 +487,14 @@ class PlayerViewModel @Inject constructor(
                 bufferedPositionMs = 0L,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
+                streamSpecsLine = null,
+                subtitleDelayMs = 0L,
+                audioDelayMs = playerController.getAudioDelayMs(),
+                onlineSubtitles = emptyList(),
+                isLoadingOnlineSubtitles = false,
+                onlineSubtitlesLoaded = false,
+                onlineSubtitlesError = null,
+                activeExternalSubtitleUrl = null,
                 skipSegments = emptyList(),
                 activeSkipSegment = null,
                 skipToastMessage = null,
@@ -417,6 +505,7 @@ class PlayerViewModel @Inject constructor(
                 showChannelDrawer = false,
                 liveChannels = channelList,
                 currentLiveChannel = activeChannel,
+                previousLiveChannel = previousChannelHistory.flipTarget(),
                 currentLiveChannelIndex = currentIdx,
                 reconnectingAttempt = null,
                 pendingResumePositionMs = null,
@@ -502,6 +591,14 @@ class PlayerViewModel @Inject constructor(
                 bufferedPositionMs = 0L,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
+                streamSpecsLine = null,
+                subtitleDelayMs = 0L,
+                audioDelayMs = playerController.getAudioDelayMs(),
+                onlineSubtitles = activeExternalSubtitles,
+                isLoadingOnlineSubtitles = false,
+                onlineSubtitlesLoaded = false,
+                onlineSubtitlesError = null,
+                activeExternalSubtitleUrl = null,
                 skipSegments = emptyList(),
                 activeSkipSegment = null,
                 skipToastMessage = null,
@@ -512,6 +609,7 @@ class PlayerViewModel @Inject constructor(
                 showChannelDrawer = false,
                 liveChannels = emptyList(),
                 currentLiveChannel = null,
+                previousLiveChannel = null,
                 currentLiveInfo = null,
                 showLiveInfoBanner = false,
                 reconnectingAttempt = null,
@@ -692,14 +790,26 @@ class PlayerViewModel @Inject constructor(
         _uiState.update { it.copy(showChannelDrawer = false) }
     }
 
+    fun flipToPreviousChannel() {
+        val state = _uiState.value
+        if (!state.isLive) return
+        val target = previousChannelHistory.flipTarget() ?: return
+        val index = state.liveChannels.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+        switchLiveChannel(channel = target, index = index)
+    }
+
     private fun switchLiveChannel(
         channel: ChannelEntity,
         index: Int,
     ) {
         reconnectJob?.cancel()
         liveReconnectPolicy.reset()
+        subtitleDelayBuffer.clear()
+        latestVideoWidth = 0
+        latestVideoHeight = 0
         currentStreamUrl = channel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
+        previousChannelHistory.onChannelStarted(channel)
 
         _uiState.update {
             it.copy(
@@ -708,6 +818,7 @@ class PlayerViewModel @Inject constructor(
                 backdropUrl = channel.logoUrl,
                 streamUrl = currentStreamUrl,
                 currentLiveChannel = channel,
+                previousLiveChannel = previousChannelHistory.flipTarget(),
                 currentLiveChannelIndex = index,
                 isBuffering = true,
                 hasRenderedFirstFrame = false,
@@ -715,6 +826,7 @@ class PlayerViewModel @Inject constructor(
                 isPaused = false,
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
+                streamSpecsLine = null,
                 cues = emptyList(),
                 reconnectingAttempt = null,
                 errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
@@ -767,10 +879,39 @@ class PlayerViewModel @Inject constructor(
                 selectedTrackTab = tab,
             )
         }
+        if (tab == TrackPickerTab.SUBTITLES && !_uiState.value.isLive && !_uiState.value.onlineSubtitlesLoaded) {
+            fetchOnlineSubtitles(force = false)
+        }
     }
 
     fun selectTrackTab(tab: TrackPickerTab) {
         _uiState.update { it.copy(selectedTrackTab = tab) }
+        if (tab == TrackPickerTab.SUBTITLES && !_uiState.value.isLive && !_uiState.value.onlineSubtitlesLoaded) {
+            fetchOnlineSubtitles(force = false)
+        }
+    }
+
+    fun cycleAspectRatio() {
+        aspectRatioOverriddenInSession = true
+        val next = when (_uiState.value.aspectRatioMode) {
+            VideoAspectRatioMode.FIT -> VideoAspectRatioMode.ZOOM
+            VideoAspectRatioMode.ZOOM -> VideoAspectRatioMode.FILL
+            VideoAspectRatioMode.FILL -> VideoAspectRatioMode.FIT
+        }
+        _uiState.update { it.copy(aspectRatioMode = next) }
+        viewModelScope.launch {
+            runCatching {
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(defaultAspectRatio = next)
+                }
+            }
+        }
+        val label = when (next) {
+            VideoAspectRatioMode.FIT -> "Fit"
+            VideoAspectRatioMode.ZOOM -> "Zoom"
+            VideoAspectRatioMode.FILL -> "Fill"
+        }
+        showSkipToast("Aspect Ratio: $label")
     }
 
     fun updateSubtitleScale(scale: SubtitleScale) {
@@ -782,6 +923,222 @@ class PlayerViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    fun updateSubtitleColor(color: SubtitleColorPreset) {
+        _uiState.update { it.copy(subtitleColor = color) }
+        viewModelScope.launch {
+            runCatching {
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(subtitleColor = color)
+                }
+            }
+        }
+    }
+
+    fun updateSubtitleEdgeStyle(edgeStyle: SubtitleEdgeStyle) {
+        _uiState.update { it.copy(subtitleEdgeStyle = edgeStyle) }
+        viewModelScope.launch {
+            runCatching {
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(subtitleEdgeStyle = edgeStyle)
+                }
+            }
+        }
+    }
+
+    fun updateSubtitleBackgroundOpacity(opacity: Int) {
+        val clamped = opacity.coerceIn(0, 100)
+        _uiState.update { it.copy(subtitleBackgroundOpacity = clamped) }
+        viewModelScope.launch {
+            runCatching {
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(subtitleBackgroundOpacity = clamped)
+                }
+            }
+        }
+    }
+
+    fun updateSubtitleBottomPaddingFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0.03f, 0.25f)
+        _uiState.update { it.copy(subtitleBottomPaddingFraction = clamped) }
+        viewModelScope.launch {
+            runCatching {
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(subtitleBottomPaddingFraction = clamped)
+                }
+            }
+        }
+    }
+
+    fun adjustSubtitleDelay(deltaMs: Long) {
+        setSubtitleDelayMs(_uiState.value.subtitleDelayMs + deltaMs)
+    }
+
+    fun resetSubtitleDelay() {
+        setSubtitleDelayMs(0L)
+    }
+
+    private fun setSubtitleDelayMs(rawMs: Long) {
+        val next = SubtitleDelayBuffer.clampDelayMs(rawMs)
+        playerController.setSubtitleLeadMs((-next).coerceAtLeast(0L))
+        val posMs = _player.value?.currentPosition?.coerceAtLeast(0L) ?: _uiState.value.currentPositionMs
+        val updatedCues = if (subtitleDelayBuffer.hasEntries()) {
+            subtitleDelayBuffer.resolveCues(currentPositionMs = posMs, delayMs = next)
+        } else {
+            _uiState.value.cues
+        }
+        _uiState.update {
+            it.copy(
+                subtitleDelayMs = next,
+                cues = updatedCues,
+            )
+        }
+        if (next == 0L) {
+            subtitleDelayTickJob?.cancel()
+            subtitleDelayTickJob = null
+        } else {
+            ensureSubtitleDelayTicker()
+        }
+    }
+
+    private fun ensureSubtitleDelayTicker() {
+        if (subtitleDelayTickJob?.isActive == true) return
+        subtitleDelayTickJob = viewModelScope.launch {
+            while (isActive) {
+                delay(SUBTITLE_DELAY_TICK_MS)
+                val delayMs = _uiState.value.subtitleDelayMs
+                if (delayMs == 0L) break
+                val exo = _player.value ?: continue
+                val posMs = exo.currentPosition.coerceAtLeast(0L)
+                val resolved = subtitleDelayBuffer.resolveCues(
+                    currentPositionMs = posMs,
+                    delayMs = delayMs,
+                )
+                if (_uiState.value.cues != resolved) {
+                    _uiState.update { it.copy(cues = resolved) }
+                }
+            }
+        }
+    }
+
+    fun adjustAudioDelay(deltaMs: Int) {
+        setAudioDelayMs(_uiState.value.audioDelayMs + deltaMs)
+    }
+
+    fun resetAudioDelay() {
+        setAudioDelayMs(0)
+    }
+
+    private fun setAudioDelayMs(rawMs: Int) {
+        val previous = _uiState.value.audioDelayMs
+        val next = AudioDelayProcessor.clampDelayMs(rawMs)
+        playerController.setAudioDelayMs(next)
+        _uiState.update { it.copy(audioDelayMs = next) }
+        val exo = _player.value
+        val toggledActiveBoundary = (previous == 0 && next > 0) || (previous > 0 && next == 0)
+        if (toggledActiveBoundary && exo != null && !_uiState.value.isLive) {
+            exo.seekTo(exo.currentPosition.coerceAtLeast(0L))
+        }
+    }
+
+    fun fetchOnlineSubtitles(force: Boolean = false) {
+        val vod = activeVodRequest ?: return
+        if (_uiState.value.isLive) return
+        if (!force && (_uiState.value.isLoadingOnlineSubtitles || _uiState.value.onlineSubtitlesLoaded)) return
+
+        val parsedIds = parseVodIdentifiers(vod)
+        val cleanImdb = parsedIds.imdbId?.trim()?.takeIf { it.isNotEmpty() }
+        if (cleanImdb == null) {
+            _uiState.update {
+                it.copy(
+                    isLoadingOnlineSubtitles = false,
+                    onlineSubtitlesLoaded = true,
+                    onlineSubtitlesError = "IMDb ID unavailable for this title.",
+                )
+            }
+            return
+        }
+
+        val stremioType = if (vod.mediaType.equals("tv", ignoreCase = true) ||
+            vod.mediaType.equals("series", ignoreCase = true)
+        ) {
+            "series"
+        } else {
+            "movie"
+        }
+        val queryId = if (stremioType == "series" && parsedIds.season != null && parsedIds.episode != null) {
+            "$cleanImdb:${parsedIds.season}:${parsedIds.episode}"
+        } else {
+            cleanImdb
+        }
+
+        onlineSubtitlesJob?.cancel()
+        _uiState.update {
+            it.copy(
+                isLoadingOnlineSubtitles = true,
+                onlineSubtitlesError = null,
+            )
+        }
+        onlineSubtitlesJob = viewModelScope.launch {
+            try {
+                val fetched = addonRepository.fetchAggregatedSubtitles(
+                    type = stremioType,
+                    id = queryId,
+                )
+                val mapped = mapStremioSubtitles(fetched)
+                _uiState.update {
+                    it.copy(
+                        onlineSubtitles = mapped,
+                        isLoadingOnlineSubtitles = false,
+                        onlineSubtitlesLoaded = true,
+                        onlineSubtitlesError = if (mapped.isEmpty()) {
+                            "No external subtitles found from enabled add-ons."
+                        } else {
+                            null
+                        },
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _uiState.update {
+                    it.copy(
+                        isLoadingOnlineSubtitles = false,
+                        onlineSubtitlesLoaded = true,
+                        onlineSubtitlesError = SafeNetworkError.summarize(t),
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectExternalSubtitle(option: SubtitleTrackOption) {
+        val exo = _player.value ?: return
+        val cleanUrl = option.url.trim()
+        if (cleanUrl.isEmpty() || currentStreamUrl.isBlank()) return
+
+        val exactPosMs = exo.currentPosition.coerceAtLeast(0L)
+        val wasPlaying = exo.playWhenReady
+        val merged = listOf(option) + activeExternalSubtitles.filterNot { it.url.trim() == cleanUrl }
+        activeExternalSubtitles = merged
+        pendingExternalSubtitleId = "ext_sub_0"
+        isTextTrackDisabledByUser = false
+        subtitleDelayBuffer.clear()
+
+        _uiState.update {
+            it.copy(
+                activeExternalSubtitleUrl = cleanUrl,
+                hasRenderedFirstFrame = true,
+            )
+        }
+        prepareMediaUrl(
+            streamUrl = currentStreamUrl,
+            startPositionMs = exactPosMs,
+            externalSubtitles = activeExternalSubtitles,
+            playWhenReady = wasPlaying,
+        )
+        showSkipToast("Subtitle: ${option.label}")
     }
 
     fun dismissUpNextCard() {
@@ -1155,7 +1512,7 @@ class PlayerViewModel @Inject constructor(
         )
         exo.trackSelectionParameters = updated
         if (track.isOffOption) {
-            _uiState.update { it.copy(cues = emptyList()) }
+            _uiState.update { it.copy(cues = emptyList(), activeExternalSubtitleUrl = null) }
         }
         refreshTracksAndMetadata(exo.currentTracks)
     }
@@ -1312,6 +1669,9 @@ class PlayerViewModel @Inject constructor(
         activeRequest = null
         activeVodRequest = null
         wasReleasedByLifecycle = false
+        playerController.setSubtitleLeadMs(0L)
+        subtitleDelayBuffer.clear()
+        previousChannelHistory.reset()
         livePiPController.stopAndRelease()
         _player.value = null
     }
@@ -1325,6 +1685,7 @@ class PlayerViewModel @Inject constructor(
         streamUrl: String,
         startPositionMs: Long,
         externalSubtitles: List<SubtitleTrackOption> = emptyList(),
+        playWhenReady: Boolean = true,
     ) {
         val mediaItem: MediaItem = playerController.buildMediaItem(
             streamUrl = streamUrl,
@@ -1333,7 +1694,7 @@ class PlayerViewModel @Inject constructor(
         val exoPlayer = playerController.prepare(
             mediaItem = mediaItem,
             startPositionMs = startPositionMs,
-            playWhenReady = true,
+            playWhenReady = playWhenReady,
             listener = playerListener,
         )
         _player.value = exoPlayer
@@ -1399,6 +1760,40 @@ class PlayerViewModel @Inject constructor(
     private fun refreshTracksAndMetadata(explicitTracks: Tracks? = null) {
         val exo = _player.value ?: return
         val tracks = explicitTracks ?: exo.currentTracks
+        val pendingSubId = pendingExternalSubtitleId
+        if (pendingSubId != null) {
+            var matchedGroup = -1
+            var matchedTrack = -1
+            outer@ for (gIdx in tracks.groups.indices) {
+                val group = tracks.groups[gIdx]
+                if (group.type != C.TRACK_TYPE_TEXT) continue
+                for (tIdx in 0 until group.length) {
+                    val fmtId = group.getTrackFormat(tIdx).id
+                    if (fmtId == pendingSubId || fmtId?.endsWith(":$pendingSubId") == true) {
+                        matchedGroup = gIdx
+                        matchedTrack = tIdx
+                        break@outer
+                    }
+                }
+            }
+            if (matchedGroup >= 0 && matchedTrack >= 0) {
+                pendingExternalSubtitleId = null
+                isTextTrackDisabledByUser = false
+                val targetOption = SubtitleTrackUi(
+                    id = "sub:$matchedGroup:$matchedTrack",
+                    groupIndex = matchedGroup,
+                    trackIndex = matchedTrack,
+                    label = "",
+                    language = "",
+                    formatLabel = null,
+                )
+                exo.trackSelectionParameters = TrackSelectionHelper.buildSubtitleSelectionParameters(
+                    current = exo.trackSelectionParameters,
+                    tracks = tracks,
+                    option = targetOption,
+                )
+            }
+        }
         val textDisabled = isTextTrackDisabledByUser ||
             exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
 
@@ -1415,12 +1810,20 @@ class PlayerViewModel @Inject constructor(
             videoFormat = exo.videoFormat,
             audioFormat = exo.audioFormat,
         )
+        val specsLine = StreamSpecsFormatter.formatFromTracks(
+            tracks = tracks,
+            fallbackVideoFormat = exo.videoFormat,
+            fallbackAudioFormat = exo.audioFormat,
+            videoWidth = latestVideoWidth,
+            videoHeight = latestVideoHeight,
+        )
         _uiState.update {
             it.copy(
                 audioTracks = audio,
                 subtitleTracks = subtitles,
                 videoAudioBadge = badge ?: it.videoAudioBadge,
                 streamBadges = if (badges.isNotEmpty()) badges else it.streamBadges,
+                streamSpecsLine = specsLine ?: it.streamSpecsLine,
             )
         }
     }
@@ -2011,6 +2414,8 @@ class PlayerViewModel @Inject constructor(
         skipSegmentsJob?.cancel()
         skipToastJob?.cancel()
         clearLogoJob?.cancel()
+        subtitleDelayTickJob?.cancel()
+        onlineSubtitlesJob?.cancel()
     }
 
     private fun splitVodTitleAndSubtitle(rawTitle: String): Pair<String, String?> {
@@ -2072,17 +2477,16 @@ class PlayerViewModel @Inject constructor(
     private fun mapStremioSubtitles(subtitles: List<com.nextv.data.addons.StremioSubtitle>): List<SubtitleTrackOption> =
         subtitles.mapIndexed { idx, sub ->
             val rawLang = sub.lang.trim()
-            val displayLang = rawLang.takeIf { it.isNotEmpty() }?.let { code ->
-                runCatching {
-                    Locale.forLanguageTag(code).displayLanguage
-                        .takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
-                        ?: code.uppercase()
-                }.getOrElse { code.uppercase() }
-            } ?: "External Subtitle #${idx + 1}"
+            val displayLang = if (rawLang.isNotEmpty()) {
+                StremioSubtitleUtils.displayLanguageName(rawLang)
+            } else {
+                "External Subtitle #${idx + 1}"
+            }
             SubtitleTrackOption(
                 url = sub.url.trim(),
                 language = rawLang.ifBlank { "und" },
                 label = displayLang,
+                addonName = sub.addonName.trim().takeIf { it.isNotEmpty() },
             )
         }
 
@@ -2090,6 +2494,7 @@ class PlayerViewModel @Inject constructor(
         private const val POSITION_POLL_INTERVAL_MS = 1_000L
         private const val LIVE_BANNER_TIMEOUT_MS = 4_000L
         private const val SKIP_TOAST_DURATION_MS = 2_000L
+        private const val SUBTITLE_DELAY_TICK_MS = 100L
         private const val EPG_WINDOW_BEFORE_MS = 3_600_000L
         private const val EPG_WINDOW_AFTER_MS = 6 * 3_600_000L
         private val EPISODE_TAG_COMPACT_REGEX = Regex("\\bS(\\d+)E(\\d+)\\b", RegexOption.IGNORE_CASE)

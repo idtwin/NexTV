@@ -153,6 +153,7 @@ data class HomeEpgPreview(
 
 enum class HomeRowType {
     CONTINUE_WATCHING,
+    MY_WATCHLIST,
     TRENDING_RECOMMENDED,
     LIVE_IPTV,
     EPG_PREVIEW,
@@ -174,6 +175,7 @@ data class HomeUiState(
         HomeRowType.EPG_PREVIEW,
     ),
     val continueWatchingItems: List<HomeContinueWatchingItem> = emptyList(),
+    val watchlistItems: List<HomeOnDemandItem> = emptyList(),
     val nowOnAirChannels: List<HomeLiveChannelCard> = emptyList(),
     val onDemandItems: List<HomeOnDemandItem> = emptyList(),
     val filterState: VodFilterState = VodFilterState(),
@@ -468,7 +470,42 @@ class HomeViewModel internal constructor(
             )
         }
 
+        val watchlistItems = overlay.favorites.map { fav ->
+            val normalizedType = normalizeVodMediaType(fav.mediaType)
+            val progress = progressByCanonicalKey[fav.mediaKey]
+                ?: progressByCanonicalKey["tmdb:${fav.mediaKey}"]
+                ?: 0f
+            val isWatched = normalizedType == "movie" && WatchTrackingKeys.movieKey(fav.tmdbId) in watchedKeys
+            val newEpCount = if (normalizedType == "tv") unwatchedCounts[fav.tmdbId.toInt()] ?: 0 else 0
+            HomeOnDemandItem(
+                key = fav.mediaKey,
+                tmdbId = fav.tmdbId,
+                mediaType = normalizedType,
+                title = fav.title,
+                mediaTypeLabel = if (normalizedType == "tv") "SERIES" else "MOVIE",
+                yearLabel = fav.releaseYear,
+                ratingLabel = fav.rating?.let(::formatTmdbRating),
+                posterUrl = fav.posterUrl,
+                backdropUrl = fav.backdropUrl ?: fav.posterUrl,
+                playbackRequest = PlaybackRequest.VodStream(
+                    mediaKey = fav.mediaKey,
+                    title = fav.title,
+                    streamUrl = "",
+                    posterUrl = fav.posterUrl,
+                    backdropUrl = fav.backdropUrl ?: fav.posterUrl,
+                    tmdbId = fav.tmdbId.takeIf { it > 0L },
+                    resumePositionMs = 0L,
+                    mediaType = normalizedType,
+                ),
+                rawRating = fav.rating,
+                progressFraction = progress,
+                isWatched = isWatched,
+                newEpisodeCount = newEpCount,
+            )
+        }
+
         val spotlightItem = enrichedItems.firstOrNull { it.key == overlay.selectedSpotlightKey }
+            ?: watchlistItems.firstOrNull { it.key == overlay.selectedSpotlightKey }
             ?: enrichedItems.firstOrNull()
 
         val streamingHero = buildStreamingHero(
@@ -494,6 +531,9 @@ class HomeViewModel internal constructor(
         val rowOrder = buildList {
             if (continueWatchingItems.isNotEmpty()) {
                 add(HomeRowType.CONTINUE_WATCHING)
+            }
+            if (watchlistItems.isNotEmpty()) {
+                add(HomeRowType.MY_WATCHLIST)
             }
             add(HomeRowType.TRENDING_RECOMMENDED)
             add(HomeRowType.LIVE_IPTV)
@@ -556,6 +596,7 @@ class HomeViewModel internal constructor(
             unwatchedEpisodeCounts = unwatchedCounts,
             rowOrder = rowOrder,
             continueWatchingItems = continueWatchingItems,
+            watchlistItems = watchlistItems,
             nowOnAirChannels = nowOnAir,
             onDemandItems = enrichedItems,
             filterState = overlay.filterState,
@@ -709,6 +750,8 @@ class HomeViewModel internal constructor(
             }
         }
         val matchingOnDemand = uiState.value.onDemandItems.firstOrNull {
+            it.tmdbId == target.tmdbId && normalizeVodMediaType(it.mediaType) == normalizeVodMediaType(target.mediaType)
+        } ?: uiState.value.watchlistItems.firstOrNull {
             it.tmdbId == target.tmdbId && normalizeVodMediaType(it.mediaType) == normalizeVodMediaType(target.mediaType)
         }
         if (matchingOnDemand != null) {

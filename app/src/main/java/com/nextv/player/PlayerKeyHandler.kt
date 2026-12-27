@@ -29,6 +29,7 @@ enum class PlayerKey {
     MEDIA_FAST_FORWARD,
     CHANNEL_UP,
     CHANNEL_DOWN,
+    LAST_CHANNEL,
     GUIDE,
     MENU,
     BACK,
@@ -57,6 +58,7 @@ sealed interface PlayerKeyAction {
     data class TogglePlayPause(val wakeHud: Boolean) : PlayerKeyAction
     data class SetPlaying(val play: Boolean, val wakeHud: Boolean) : PlayerKeyAction
     data class ZapChannel(val delta: Int) : PlayerKeyAction
+    data object FlipPreviousChannel : PlayerKeyAction
     data object OpenChannelSwitcher : PlayerKeyAction
     data object OpenTvGuide : PlayerKeyAction
     data object CloseOverlay : PlayerKeyAction
@@ -177,6 +179,7 @@ object PlayerKeyRouter {
                 PlayerKey.DPAD_DOWN -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_UP -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_DOWN -> PlayerKeyAction.ZapChannel(-1)
+                PlayerKey.LAST_CHANNEL -> PlayerKeyAction.FlipPreviousChannel
                 PlayerKey.GUIDE -> PlayerKeyAction.OpenTvGuide
                 PlayerKey.DPAD_LEFT,
                 PlayerKey.MENU,
@@ -258,6 +261,11 @@ object PlayerKeyRouter {
         } else {
             PlayerKeyAction.PassThrough(resetHudTimer = false)
         }
+        PlayerKey.LAST_CHANNEL -> if (context.isLive) {
+            PlayerKeyAction.FlipPreviousChannel
+        } else {
+            PlayerKeyAction.PassThrough(resetHudTimer = false)
+        }
         PlayerKey.GUIDE -> if (context.isLive) {
             PlayerKeyAction.OpenTvGuide
         } else {
@@ -316,6 +324,7 @@ fun Key.toPlayerKey(): PlayerKey = when (this) {
     Key.MediaFastForward -> PlayerKey.MEDIA_FAST_FORWARD
     Key.ChannelUp -> PlayerKey.CHANNEL_UP
     Key.ChannelDown -> PlayerKey.CHANNEL_DOWN
+    Key.LastChannel, Key.MediaPrevious -> PlayerKey.LAST_CHANNEL
     Key.Guide -> PlayerKey.GUIDE
     Key.Menu -> PlayerKey.MENU
     Key.Back, Key.Escape -> PlayerKey.BACK

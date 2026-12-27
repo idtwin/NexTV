@@ -24,14 +24,17 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.List
+import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -53,6 +56,10 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -63,7 +70,10 @@ import androidx.media3.common.text.Cue
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nextv.core.crypto.SubtitleColorPreset
+import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
+import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.player.HudFocusTarget
 import com.nextv.player.LiveChannelProgramSummary
 import com.nextv.player.PlayerUiState
@@ -89,7 +99,9 @@ internal fun CinematicPlayerHud(
     onSeekBack: () -> Unit,
     onSeekForward: () -> Unit,
     onOpenChannels: () -> Unit,
+    onFlipPreviousChannel: () -> Unit,
     onOpenTvGuide: () -> Unit,
+    onCycleAspectRatio: () -> Unit,
     onOpenAudioSheet: () -> Unit,
     onOpenSubtitleSheet: () -> Unit,
     onPlayNextEpisode: () -> Unit,
@@ -105,16 +117,14 @@ internal fun CinematicPlayerHud(
         }
     }
 
-    val badges = remember(uiState.streamBadges, uiState.videoAudioBadge) {
-        if (uiState.streamBadges.isNotEmpty()) {
-            uiState.streamBadges
-        } else {
-            uiState.videoAudioBadge
-                ?.split("•")
-                ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
-                .orEmpty()
-        }
+    val aspectLabel = when (uiState.aspectRatioMode) {
+        VideoAspectRatioMode.FIT -> "Fit"
+        VideoAspectRatioMode.ZOOM -> "Zoom"
+        VideoAspectRatioMode.FILL -> "Fill"
+    }
+    val specsLine = remember(uiState.streamSpecsLine, uiState.videoAudioBadge) {
+        uiState.streamSpecsLine?.takeIf { it.isNotBlank() }
+            ?: uiState.videoAudioBadge?.takeIf { it.isNotBlank() }
     }
 
     val remainingMs = (uiState.durationMs - uiState.currentPositionMs).coerceAtLeast(0L)
@@ -190,29 +200,39 @@ internal fun CinematicPlayerHud(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
+
+                    specsLine?.let { specs ->
+                        Text(
+                            text = specs,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 0.4.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = Color.White.copy(alpha = 0.62f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
 
             Column(
                 horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    badges.forEach { badge ->
-                        GlassBadgePill(text = badge)
-                    }
-                    GlassBadgePill(
-                        text = currentTime.format(clockFormatter),
-                        fillColor = CinematicGlassTokens.GlassPanelBackdropSoft,
-                    )
-                }
+                Text(
+                    text = currentTime.format(clockFormatter),
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFeatureSettings = "tnum",
+                    ),
+                    fontWeight = FontWeight.Medium,
+                    color = Color.White.copy(alpha = 0.88f),
+                )
                 endsAtLabel?.let { label ->
                     Text(
                         text = label,
-                        style = MaterialTheme.typography.labelMedium.copy(
+                        style = MaterialTheme.typography.labelSmall.copy(
                             fontFeatureSettings = "tnum",
                         ),
                         color = CinematicGlassTokens.GlassTextSecondary,
@@ -265,7 +285,7 @@ internal fun CinematicPlayerHud(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     GlassPillButton(
@@ -276,6 +296,7 @@ internal fun CinematicPlayerHud(
                             Icons.Rounded.Pause
                         },
                         isPrimary = true,
+                        height = 38.dp,
                         modifier = Modifier
                             .focusRequester(playPauseFocusRequester)
                             .onFocusChanged {
@@ -291,6 +312,7 @@ internal fun CinematicPlayerHud(
                         GlassPillButton(
                             label = "-10s",
                             icon = Icons.Rounded.Replay10,
+                            height = 38.dp,
                             modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -303,6 +325,7 @@ internal fun CinematicPlayerHud(
                         GlassPillButton(
                             label = "+10s",
                             icon = Icons.Rounded.Forward10,
+                            height = 38.dp,
                             modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -315,6 +338,7 @@ internal fun CinematicPlayerHud(
                         GlassPillButton(
                             label = "Channels",
                             icon = Icons.AutoMirrored.Rounded.List,
+                            height = 38.dp,
                             modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -323,9 +347,27 @@ internal fun CinematicPlayerHud(
                             },
                             onClick = onOpenChannels,
                         )
+                        uiState.previousLiveChannel?.let { prev ->
+                            val prevNum = prev.effectiveChannelNumber?.let { "$it " }.orEmpty()
+                            GlassPillButton(
+                                label = "Prev $prevNum${prev.effectiveName}",
+                                icon = Icons.Rounded.History,
+                                height = 38.dp,
+                                modifier = Modifier
+                                    .widthIn(max = 138.dp)
+                                    .onFocusChanged {
+                                        if (it.isFocused) {
+                                            onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                            onInteract()
+                                        }
+                                    },
+                                onClick = onFlipPreviousChannel,
+                            )
+                        }
                         GlassPillButton(
-                            label = "TV Guide",
+                            label = "Guide",
                             icon = Icons.Rounded.CalendarViewWeek,
+                            height = 38.dp,
                             modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -337,8 +379,22 @@ internal fun CinematicPlayerHud(
                     }
 
                     GlassPillButton(
+                        label = aspectLabel,
+                        icon = Icons.Rounded.AspectRatio,
+                        height = 38.dp,
+                        modifier = Modifier.onFocusChanged {
+                            if (it.isFocused) {
+                                onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                onInteract()
+                            }
+                        },
+                        onClick = onCycleAspectRatio,
+                    )
+
+                    GlassPillButton(
                         label = "Audio",
                         icon = Icons.Rounded.GraphicEq,
+                        height = 38.dp,
                         modifier = Modifier.onFocusChanged {
                             if (it.isFocused) {
                                 onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -351,6 +407,7 @@ internal fun CinematicPlayerHud(
                     GlassPillButton(
                         label = "Subtitles",
                         icon = Icons.Rounded.Subtitles,
+                        height = 38.dp,
                         modifier = Modifier.onFocusChanged {
                             if (it.isFocused) {
                                 onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -362,8 +419,9 @@ internal fun CinematicPlayerHud(
 
                     if (!uiState.isLive && uiState.nextEpisodeHint != null) {
                         GlassPillButton(
-                            label = "Next Episode",
+                            label = "Next",
                             icon = Icons.Rounded.SkipNext,
+                            height = 38.dp,
                             modifier = Modifier.onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
@@ -378,6 +436,7 @@ internal fun CinematicPlayerHud(
                 GlassPillButton(
                     label = "Exit",
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    height = 38.dp,
                     contentColor = CinematicGlassTokens.GlassTextSecondary,
                     modifier = Modifier.onFocusChanged {
                         if (it.isFocused) {
@@ -775,28 +834,86 @@ internal fun CinematicLiveInfoBanner(
 internal fun CinematicSubtitlesOverlay(
     cues: List<Cue>,
     scale: SubtitleScale,
+    colorPreset: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+    edgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
+    backgroundOpacity: Int = 70,
     modifier: Modifier = Modifier,
 ) {
-    val fontSize = subtitleFontSize(scale)
     val lineText = remember(cues) {
         cues.mapNotNull { it.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
             .joinToString("\n")
     }
     if (lineText.isEmpty()) return
 
+    CinematicStyledSubtitleBlock(
+        text = lineText,
+        scale = scale,
+        colorPreset = colorPreset,
+        edgeStyle = edgeStyle,
+        backgroundOpacity = backgroundOpacity,
+        modifier = modifier,
+    )
+}
+
+@Composable
+internal fun CinematicStyledSubtitleBlock(
+    text: String,
+    scale: SubtitleScale,
+    colorPreset: SubtitleColorPreset,
+    edgeStyle: SubtitleEdgeStyle,
+    backgroundOpacity: Int,
+    maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier,
+) {
+    val fontSize = subtitleFontSize(scale)
+    val textColor = when (colorPreset) {
+        SubtitleColorPreset.WHITE -> Color.White
+        SubtitleColorPreset.SOFT_YELLOW -> Color(0xFFF6E27A)
+    }
+    val bgAlpha = (backgroundOpacity.coerceIn(0, 100) / 100f)
+    val bgColor = if (bgAlpha > 0f) Color(0xFF08090C).copy(alpha = bgAlpha) else Color.Transparent
+    val baseStyle = MaterialTheme.typography.bodyLarge.copy(
+        fontSize = fontSize,
+        lineHeight = fontSize * 1.25f,
+        fontWeight = FontWeight.SemiBold,
+        textAlign = TextAlign.Center,
+        shadow = if (edgeStyle == SubtitleEdgeStyle.DROP_SHADOW) {
+            Shadow(
+                color = Color.Black.copy(alpha = 0.92f),
+                offset = Offset(0f, 2f),
+                blurRadius = 6f,
+            )
+        } else {
+            null
+        },
+    )
+
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.72f))
-            .padding(horizontal = 16.dp, vertical = 8.dp),
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgColor)
+            .padding(
+                horizontal = if (bgAlpha > 0f) 14.dp else 4.dp,
+                vertical = if (bgAlpha > 0f) 7.dp else 2.dp,
+            ),
+        contentAlignment = Alignment.Center,
     ) {
+        if (edgeStyle == SubtitleEdgeStyle.OUTLINE) {
+            Text(
+                text = text,
+                style = baseStyle.copy(
+                    color = Color.Black,
+                    drawStyle = Stroke(width = 5f, join = StrokeJoin.Round),
+                ),
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         Text(
-            text = lineText,
-            color = Color.White,
-            fontSize = fontSize,
-            lineHeight = fontSize * 1.25f,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
+            text = text,
+            style = baseStyle.copy(color = textColor),
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -830,7 +947,8 @@ private fun LivePulsePill() {
 internal fun subtitleFontSize(scale: SubtitleScale) = when (scale) {
     SubtitleScale.SMALL -> 18.sp
     SubtitleScale.MEDIUM -> 24.sp
-    SubtitleScale.LARGE -> 32.sp
+    SubtitleScale.LARGE -> 30.sp
+    SubtitleScale.EXTRA_LARGE -> 36.sp
 }
 
 private const val CLOCK_REFRESH_MS = 15_000L

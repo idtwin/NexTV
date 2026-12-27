@@ -2,6 +2,7 @@ package com.nextv.player
 
 import android.content.Context
 import android.net.Uri
+import android.os.Handler
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -9,8 +10,13 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -40,6 +46,20 @@ class NexTVPlayerController @Inject constructor(
 ) : LivePlayerBackend {
     private var activePlayer: ExoPlayer? = null
     private var activeListener: Player.Listener? = null
+    val audioDelayProcessor: AudioDelayProcessor = AudioDelayProcessor()
+
+    @Volatile
+    private var subtitleLeadUs: Long = 0L
+
+    fun setSubtitleLeadMs(leadMs: Long) {
+        subtitleLeadUs = leadMs.coerceAtLeast(0L) * 1_000L
+    }
+
+    fun setAudioDelayMs(delayMs: Int) {
+        audioDelayProcessor.setDelayMs(delayMs)
+    }
+
+    fun getAudioDelayMs(): Int = audioDelayProcessor.getDelayMs()
 
     fun getActivePlayer(): ExoPlayer? = activePlayer
 
@@ -85,7 +105,33 @@ class NexTVPlayerController @Inject constructor(
         val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
             .setLoadErrorHandlingPolicy(NexTVLoadErrorHandlingPolicy())
 
-        val created = ExoPlayer.Builder(context)
+        val renderersFactory = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean,
+            ): AudioSink = DefaultAudioSink.Builder(context)
+                .setEnableFloatOutput(enableFloatOutput)
+                .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                .setAudioProcessors(arrayOf(audioDelayProcessor))
+                .build()
+
+            override fun buildTextRenderers(
+                context: Context,
+                output: TextOutput,
+                outputLooper: android.os.Looper,
+                extensionRendererMode: Int,
+                out: ArrayList<Renderer>,
+            ) {
+                val startIdx = out.size
+                super.buildTextRenderers(context, output, outputLooper, extensionRendererMode, out)
+                for (i in startIdx until out.size) {
+                    out[i] = OffsetTextRenderer(out[i]) { subtitleLeadUs }
+                }
+            }
+        }
+
+        val created = ExoPlayer.Builder(context, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setAudioAttributes(audioAttributes, true)
             .setWakeMode(C.WAKE_MODE_NETWORK)

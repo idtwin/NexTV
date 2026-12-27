@@ -1281,6 +1281,7 @@ class LocalPairingServer internal constructor(
                         "SMALL" -> SubtitleScale.SMALL
                         "MEDIUM" -> SubtitleScale.MEDIUM
                         "LARGE" -> SubtitleScale.LARGE
+                        "EXTRA_LARGE" -> SubtitleScale.EXTRA_LARGE
                         else -> current.subtitleScale
                     }
                     val nextSkipIntro = when (req.string("skipIntroMode")?.uppercase()) {

@@ -34,13 +34,18 @@ import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -55,13 +60,18 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.core.crypto.SubtitleColorPreset
+import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.metadata.SkipSegmentType
+import com.nextv.player.AudioDelayProcessor
 import com.nextv.player.AudioTrackUi
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.NextEpisodePreloadState
 import com.nextv.player.NextEpisodeStreamPickerState
+import com.nextv.player.SubtitleDelayBuffer
+import com.nextv.player.SubtitleTrackOption
 import com.nextv.player.SubtitleTrackUi
 import com.nextv.player.TrackPickerTab
 import com.nextv.player.formatDurationMs
@@ -304,34 +314,54 @@ private fun ChannelGlassRow(
 @Composable
 internal fun CinematicTrackSheet(
     selectedTab: TrackPickerTab,
+    isLive: Boolean,
     audioTracks: List<AudioTrackUi>,
     subtitleTracks: List<SubtitleTrackUi>,
     subtitleScale: SubtitleScale,
+    subtitleColor: SubtitleColorPreset,
+    subtitleEdgeStyle: SubtitleEdgeStyle,
+    subtitleBackgroundOpacity: Int,
+    subtitleBottomPaddingFraction: Float,
+    subtitleDelayMs: Long,
+    audioDelayMs: Int,
+    onlineSubtitles: List<SubtitleTrackOption>,
+    isLoadingOnlineSubtitles: Boolean,
+    onlineSubtitlesError: String?,
+    activeExternalSubtitleUrl: String?,
     liveCues: List<Cue>,
     tabFocusRequester: FocusRequester,
     onSelectTab: (TrackPickerTab) -> Unit,
     onSelectAudio: (AudioTrackUi) -> Unit,
     onSelectSubtitle: (SubtitleTrackUi) -> Unit,
     onSelectSubtitleScale: (SubtitleScale) -> Unit,
+    onSelectSubtitleColor: (SubtitleColorPreset) -> Unit,
+    onSelectSubtitleEdgeStyle: (SubtitleEdgeStyle) -> Unit,
+    onSelectSubtitleBackgroundOpacity: (Int) -> Unit,
+    onSelectSubtitleBottomPadding: (Float) -> Unit,
+    onAdjustSubtitleDelay: (Long) -> Unit,
+    onResetSubtitleDelay: () -> Unit,
+    onAdjustAudioDelay: (Int) -> Unit,
+    onResetAudioDelay: () -> Unit,
+    onFetchOnlineSubtitles: () -> Unit,
+    onSelectExternalSubtitle: (SubtitleTrackOption) -> Unit,
     onClose: () -> Unit,
 ) {
-    val firstRowRequester = remember { FocusRequester() }
-    val smallScaleRequester = remember { FocusRequester() }
-    val hasTrackRows = if (selectedTab == TrackPickerTab.AUDIO) {
-        audioTracks.isNotEmpty()
-    } else {
-        subtitleTracks.isNotEmpty()
-    }
-    val tabDownTarget = when {
-        selectedTab == TrackPickerTab.SUBTITLES -> smallScaleRequester
-        hasTrackRows -> firstRowRequester
-        else -> null
+    val firstContentRequester = remember { FocusRequester() }
+    var sheetHasFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(sheetHasFocus) {
+        if (!sheetHasFocus) {
+            withFrameNanos { }
+            if (!sheetHasFocus) {
+                runCatching { tabFocusRequester.requestFocus() }
+            }
+        }
     }
 
     val livePreviewSample = remember(liveCues) {
         liveCues.mapNotNull { it.text?.toString()?.trim()?.takeIf(String::isNotEmpty) }
             .joinToString("\n")
-            .ifEmpty { "Sample subtitle preview — Cinematic Glass" }
+            .ifEmpty { "Sample subtitle preview — Vigil Obsidian" }
     }
 
     Box(
@@ -342,15 +372,16 @@ internal fun CinematicTrackSheet(
     ) {
         GlassModalSurface(
             modifier = Modifier
-                .width(610.dp)
-                .heightIn(min = 340.dp, max = 560.dp),
-            shape = CinematicGlassTokens.CardShape,
+                .width(680.dp)
+                .heightIn(min = 360.dp, max = 590.dp)
+                .onFocusChanged { sheetHasFocus = it.hasFocus },
+            shape = RoundedCornerShape(16.dp),
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(22.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -365,7 +396,7 @@ internal fun CinematicTrackSheet(
                             imageVector = Icons.Rounded.Subtitles,
                             contentDescription = null,
                             tint = Color.White,
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                         Text(
                             text = "Audio & Subtitles",
@@ -378,7 +409,7 @@ internal fun CinematicTrackSheet(
                     GlassPillButton(
                         label = "Close",
                         icon = Icons.Rounded.Close,
-                        height = 38.dp,
+                        height = 36.dp,
                         onClick = onClose,
                     )
                 }
@@ -388,93 +419,15 @@ internal fun CinematicTrackSheet(
                         val active = selectedTab == tab
                         val tabModifier = Modifier
                             .then(if (active) Modifier.focusRequester(tabFocusRequester) else Modifier)
-                            .then(
-                                if (tabDownTarget != null) {
-                                    Modifier.focusProperties { down = tabDownTarget }
-                                } else {
-                                    Modifier
-                                },
-                            )
+                            .focusProperties { down = firstContentRequester }
                         GlassPillButton(
                             label = tab.label,
                             icon = null,
                             isSelected = active,
-                            height = 40.dp,
+                            height = 38.dp,
                             modifier = tabModifier,
                             onClick = { onSelectTab(tab) },
                         )
-                    }
-                }
-
-                if (selectedTab == TrackPickerTab.SUBTITLES) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = "Subtitle Size",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = CinematicGlassTokens.GlassTextSecondary,
-                            )
-
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                SubtitleScale.entries.forEach { scale ->
-                                    val label = when (scale) {
-                                        SubtitleScale.SMALL -> "Small"
-                                        SubtitleScale.MEDIUM -> "Medium"
-                                        SubtitleScale.LARGE -> "Large"
-                                    }
-                                    val scaleModifier = Modifier
-                                        .then(
-                                            if (scale == SubtitleScale.SMALL) {
-                                                Modifier.focusRequester(smallScaleRequester)
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                        .then(
-                                            if (hasTrackRows) {
-                                                Modifier.focusProperties { down = firstRowRequester }
-                                            } else {
-                                                Modifier
-                                            },
-                                        )
-                                    GlassPillButton(
-                                        label = label,
-                                        icon = null,
-                                        isSelected = subtitleScale == scale,
-                                        height = 36.dp,
-                                        modifier = scaleModifier,
-                                        onClick = { onSelectSubtitleScale(scale) },
-                                    )
-                                }
-                            }
-                        }
-
-                        // Instant live subtitle size preview
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(CinematicGlassTokens.RowShape)
-                                .background(Color.Black.copy(alpha = 0.45f))
-                                .border(1.dp, CinematicGlassTokens.GlassBorder, CinematicGlassTokens.RowShape)
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            val previewSize = subtitleFontSize(subtitleScale)
-                            Text(
-                                text = livePreviewSample,
-                                color = Color.White,
-                                fontSize = previewSize,
-                                lineHeight = previewSize * 1.25f,
-                                fontWeight = FontWeight.SemiBold,
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
                     }
                 }
 
@@ -483,6 +436,7 @@ internal fun CinematicTrackSheet(
                         .weight(1f, fill = false)
                         .fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 ) {
                     if (selectedTab == TrackPickerTab.AUDIO) {
                         if (audioTracks.isEmpty()) {
@@ -498,7 +452,7 @@ internal fun CinematicTrackSheet(
                                     trailingBadge = if (track.isSupported) null else "Unsupported",
                                     isSelected = track.isSelected,
                                     modifier = if (idx == 0) {
-                                        Modifier.focusRequester(firstRowRequester)
+                                        Modifier.focusRequester(firstContentRequester)
                                     } else {
                                         Modifier
                                     },
@@ -506,24 +460,346 @@ internal fun CinematicTrackSheet(
                                 )
                             }
                         }
+
+                        item(key = "audio_sync_header") {
+                            SheetSectionLabel(
+                                title = "AUDIO SYNC DELAY",
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                        item(key = "audio_sync_controls") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF101216))
+                                    .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = if (audioDelayMs == 0) "0 ms (Bypass)" else "+${audioDelayMs} ms",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (audioDelayMs > 0) NexTVAmber else Color.White,
+                                    )
+                                    Text(
+                                        text = "Delays PCM audio relative to video (0–500 ms)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = CinematicGlassTokens.GlassTextSecondary,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassPillButton(
+                                        label = "-50ms",
+                                        icon = null,
+                                        height = 34.dp,
+                                        modifier = if (audioTracks.isEmpty()) {
+                                            Modifier.focusRequester(firstContentRequester)
+                                        } else {
+                                            Modifier
+                                        },
+                                        onClick = { onAdjustAudioDelay(-AudioDelayProcessor.STEP_MS) },
+                                    )
+                                    GlassPillButton(
+                                        label = "0ms",
+                                        icon = null,
+                                        isSelected = audioDelayMs == 0,
+                                        height = 34.dp,
+                                        onClick = onResetAudioDelay,
+                                    )
+                                    GlassPillButton(
+                                        label = "+50ms",
+                                        icon = null,
+                                        height = 34.dp,
+                                        onClick = { onAdjustAudioDelay(AudioDelayProcessor.STEP_MS) },
+                                    )
+                                }
+                            }
+                        }
                     } else {
-                        itemsIndexed(subtitleTracks, key = { _, t -> t.id }) { idx, track ->
+                        item(key = "subtitle_preview") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(Color(0xFF0A0B0E))
+                                    .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                CinematicStyledSubtitleBlock(
+                                    text = livePreviewSample,
+                                    scale = subtitleScale,
+                                    colorPreset = subtitleColor,
+                                    edgeStyle = subtitleEdgeStyle,
+                                    backgroundOpacity = subtitleBackgroundOpacity,
+                                    maxLines = 2,
+                                )
+                            }
+                        }
+
+                        item(key = "subtitle_delay_row") {
+                            SheetControlRow(label = "Sync: ${SubtitleDelayBuffer.formatDelayLabel(subtitleDelayMs)}") {
+                                GlassPillButton(
+                                    label = "-0.5s",
+                                    icon = null,
+                                    height = 32.dp,
+                                    modifier = Modifier.focusRequester(firstContentRequester),
+                                    onClick = { onAdjustSubtitleDelay(-SubtitleDelayBuffer.LARGE_STEP_MS) },
+                                )
+                                GlassPillButton(
+                                    label = "-0.25s",
+                                    icon = null,
+                                    height = 32.dp,
+                                    onClick = { onAdjustSubtitleDelay(-SubtitleDelayBuffer.STEP_MS) },
+                                )
+                                GlassPillButton(
+                                    label = "0.0s",
+                                    icon = null,
+                                    isSelected = subtitleDelayMs == 0L,
+                                    height = 32.dp,
+                                    onClick = onResetSubtitleDelay,
+                                )
+                                GlassPillButton(
+                                    label = "+0.25s",
+                                    icon = null,
+                                    height = 32.dp,
+                                    onClick = { onAdjustSubtitleDelay(SubtitleDelayBuffer.STEP_MS) },
+                                )
+                                GlassPillButton(
+                                    label = "+0.5s",
+                                    icon = null,
+                                    height = 32.dp,
+                                    onClick = { onAdjustSubtitleDelay(SubtitleDelayBuffer.LARGE_STEP_MS) },
+                                )
+                            }
+                        }
+
+                        item(key = "subtitle_size_row") {
+                            SheetControlRow(label = "Size") {
+                                listOf(
+                                    SubtitleScale.SMALL to "Small",
+                                    SubtitleScale.MEDIUM to "Medium",
+                                    SubtitleScale.LARGE to "Large",
+                                    SubtitleScale.EXTRA_LARGE to "XL",
+                                ).forEach { (scale, label) ->
+                                    GlassPillButton(
+                                        label = label,
+                                        icon = null,
+                                        isSelected = subtitleScale == scale,
+                                        height = 32.dp,
+                                        onClick = { onSelectSubtitleScale(scale) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "subtitle_color_row") {
+                            SheetControlRow(label = "Color") {
+                                listOf(
+                                    SubtitleColorPreset.WHITE to "White",
+                                    SubtitleColorPreset.SOFT_YELLOW to "Soft Yellow",
+                                ).forEach { (preset, label) ->
+                                    GlassPillButton(
+                                        label = label,
+                                        icon = null,
+                                        isSelected = subtitleColor == preset,
+                                        height = 32.dp,
+                                        onClick = { onSelectSubtitleColor(preset) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "subtitle_edge_row") {
+                            SheetControlRow(label = "Edge") {
+                                listOf(
+                                    SubtitleEdgeStyle.DROP_SHADOW to "Shadow",
+                                    SubtitleEdgeStyle.OUTLINE to "Outline",
+                                    SubtitleEdgeStyle.NONE to "None",
+                                ).forEach { (style, label) ->
+                                    GlassPillButton(
+                                        label = label,
+                                        icon = null,
+                                        isSelected = subtitleEdgeStyle == style,
+                                        height = 32.dp,
+                                        onClick = { onSelectSubtitleEdgeStyle(style) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "subtitle_bg_row") {
+                            SheetControlRow(label = "Background") {
+                                listOf(0, 35, 70).forEach { opacity ->
+                                    GlassPillButton(
+                                        label = "$opacity%",
+                                        icon = null,
+                                        isSelected = subtitleBackgroundOpacity == opacity,
+                                        height = 32.dp,
+                                        onClick = { onSelectSubtitleBackgroundOpacity(opacity) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "subtitle_pos_row") {
+                            val posPresets = listOf(0.05f to "Low", 0.08f to "Standard", 0.14f to "High")
+                            val activePos = posPresets.minByOrNull { kotlin.math.abs(it.first - subtitleBottomPaddingFraction) }?.first
+                            SheetControlRow(label = "Position") {
+                                posPresets.forEach { (fraction, label) ->
+                                    GlassPillButton(
+                                        label = label,
+                                        icon = null,
+                                        isSelected = activePos == fraction,
+                                        height = 32.dp,
+                                        onClick = { onSelectSubtitleBottomPadding(fraction) },
+                                    )
+                                }
+                            }
+                        }
+
+                        item(key = "embedded_subs_header") {
+                            SheetSectionLabel(
+                                title = "TRACKS",
+                                modifier = Modifier.padding(top = 6.dp),
+                            )
+                        }
+
+                        itemsIndexed(subtitleTracks, key = { _, t -> t.id }) { _, track ->
                             TrackGlassOptionRow(
                                 label = track.label,
                                 trailingBadge = track.formatLabel,
                                 isSelected = track.isSelected,
-                                modifier = if (idx == 0) {
-                                    Modifier.focusRequester(firstRowRequester)
-                                } else {
-                                    Modifier
-                                },
                                 onClick = { onSelectSubtitle(track) },
                             )
+                        }
+
+                        if (!isLive) {
+                            item(key = "external_subs_header") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    SheetSectionLabel(title = "EXTERNAL SUBTITLES")
+                                    GlassPillButton(
+                                        label = if (isLoadingOnlineSubtitles) "Searching..." else "Fetch Online Subtitles",
+                                        icon = Icons.Rounded.Refresh,
+                                        height = 32.dp,
+                                        onClick = onFetchOnlineSubtitles,
+                                    )
+                                }
+                            }
+
+                            when {
+                                isLoadingOnlineSubtitles -> {
+                                    item(key = "external_subs_loading") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(CinematicGlassTokens.GlassFill)
+                                                .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(10.dp))
+                                                .padding(14.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        ) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Color.White,
+                                            )
+                                            Text(
+                                                text = "Querying enabled Stremio subtitle add-ons...",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = CinematicGlassTokens.GlassTextSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                onlineSubtitles.isEmpty() -> {
+                                    item(key = "external_subs_empty") {
+                                        EmptyGlassTracksRow(
+                                            message = onlineSubtitlesError
+                                                ?: "No online subtitles loaded yet. Select Fetch Online Subtitles to query Stremio add-ons.",
+                                        )
+                                    }
+                                }
+
+                                else -> {
+                                    itemsIndexed(
+                                        items = onlineSubtitles,
+                                        key = { idx, sub -> "ext:${sub.url}:$idx" },
+                                    ) { _, sub ->
+                                        val isActiveExternal = activeExternalSubtitleUrl == sub.url
+                                        val subtitleSourceLabel = sub.addonName?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
+                                        TrackGlassOptionRow(
+                                            label = "${sub.label}$subtitleSourceLabel",
+                                            trailingBadge = inferSubtitleExtensionBadge(sub.url),
+                                            isSelected = isActiveExternal,
+                                            onClick = { onSelectExternalSubtitle(sub) },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun SheetSectionLabel(
+    title: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = title,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = CinematicGlassTokens.GlassTextMuted,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun SheetControlRow(
+    label: String,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = CinematicGlassTokens.GlassTextSecondary,
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content,
+        )
+    }
+}
+
+private fun inferSubtitleExtensionBadge(url: String): String {
+    val clean = url.substringBefore('?').substringBefore('#').lowercase()
+    return when {
+        clean.endsWith(".vtt") -> "VTT"
+        clean.endsWith(".ass") || clean.endsWith(".ssa") -> "ASS"
+        else -> "SRT"
     }
 }
 

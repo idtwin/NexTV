@@ -849,6 +849,7 @@ private fun PlaybackPane(
             MinimalFilterMenuOption(SubtitleScale.SMALL, "Small"),
             MinimalFilterMenuOption(SubtitleScale.MEDIUM, "Medium"),
             MinimalFilterMenuOption(SubtitleScale.LARGE, "Large"),
+            MinimalFilterMenuOption(SubtitleScale.EXTRA_LARGE, "Extra Large"),
         )
     }
 
@@ -976,6 +977,7 @@ private fun PlaybackPane(
                     SubtitleScale.SMALL -> "Small"
                     SubtitleScale.MEDIUM -> "Medium"
                     SubtitleScale.LARGE -> "Large"
+                    SubtitleScale.EXTRA_LARGE -> "Extra Large"
                 },
                 options = subtitleOptions,
                 selectedValue = prefs.subtitleScale,

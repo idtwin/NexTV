@@ -8,6 +8,7 @@ data class SubtitleTrackOption(
     val language: String,
     val label: String,
     val mimeType: String? = null,
+    val addonName: String? = null,
 )
 
 data class NextEpisodeHint(

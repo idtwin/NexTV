@@ -2,6 +2,7 @@ package com.nextv.data.addons
 
 import com.nextv.data.debrid.DebridCandidate
 import kotlinx.serialization.Serializable
+import java.util.Locale
 
 @Serializable
 data class StremioCatalogExtra(
@@ -111,7 +112,115 @@ data class StremioSubtitle(
     val id: String = "",
     val url: String,
     val lang: String = "",
+    val addonId: String = "",
+    val addonName: String = "",
 )
+
+/**
+ * Pure validation, language display formatting, and English-first ordering helpers
+ * for external subtitles returned by BYO Stremio add-ons.
+ */
+object StremioSubtitleUtils {
+    private val ISO_3_TO_DISPLAY = mapOf(
+        "eng" to "English",
+        "spa" to "Spanish",
+        "fre" to "French",
+        "fra" to "French",
+        "ger" to "German",
+        "deu" to "German",
+        "ita" to "Italian",
+        "por" to "Portuguese",
+        "pob" to "Portuguese (Brazil)",
+        "dut" to "Dutch",
+        "nld" to "Dutch",
+        "pol" to "Polish",
+        "rus" to "Russian",
+        "ukr" to "Ukrainian",
+        "tur" to "Turkish",
+        "ara" to "Arabic",
+        "heb" to "Hebrew",
+        "hin" to "Hindi",
+        "jpn" to "Japanese",
+        "kor" to "Korean",
+        "zho" to "Chinese",
+        "chi" to "Chinese",
+        "vie" to "Vietnamese",
+        "tha" to "Thai",
+        "ind" to "Indonesian",
+        "msa" to "Malay",
+        "swe" to "Swedish",
+        "nor" to "Norwegian",
+        "dan" to "Danish",
+        "fin" to "Finnish",
+        "ces" to "Czech",
+        "cze" to "Czech",
+        "hun" to "Hungarian",
+        "ron" to "Romanian",
+        "rum" to "Romanian",
+        "ell" to "Greek",
+        "gre" to "Greek",
+    )
+
+    fun isValidSubtitleUrl(rawUrl: String): Boolean {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return false
+        if (trimmed.any { it.isWhitespace() || it.isISOControl() }) return false
+        val schemeEnd = when {
+            trimmed.startsWith("https://", ignoreCase = true) -> 8
+            trimmed.startsWith("http://", ignoreCase = true) -> 7
+            else -> return false
+        }
+        val afterScheme = trimmed.substring(schemeEnd)
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+        val host = authority.substringBefore(':').trim()
+        return host.isNotEmpty() &&
+            !host.startsWith('.') &&
+            (host.contains('.') || host.equals("localhost", ignoreCase = true))
+    }
+
+    fun isEnglishLanguage(rawLang: String): Boolean {
+        val normalized = rawLang.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return false
+        return normalized == "en" ||
+            normalized == "eng" ||
+            normalized == "english" ||
+            normalized.startsWith("en-") ||
+            normalized.startsWith("en_")
+    }
+
+    fun displayLanguageName(rawLang: String): String {
+        val clean = rawLang.trim()
+        if (clean.isEmpty()) return "Unknown"
+        val lower = clean.lowercase(Locale.ROOT)
+        ISO_3_TO_DISPLAY[lower]?.let { return it }
+        if (lower == "en" || lower.startsWith("en-") || lower.startsWith("en_")) {
+            val tag = clean.replace('_', '-')
+            val locale = Locale.forLanguageTag(tag)
+            val display = locale.displayName.takeIf { it.isNotBlank() && !it.equals(tag, ignoreCase = true) }
+            return if (display != null && tag.contains('-')) display else "English"
+        }
+        val tag = clean.replace('_', '-')
+        val locale = Locale.forLanguageTag(tag)
+        val display = locale.displayLanguage
+            .takeIf { it.isNotBlank() && !it.equals(clean, ignoreCase = true) && !it.equals(tag, ignoreCase = true) }
+        return display?.replaceFirstChar {
+            if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString()
+        } ?: clean.uppercase(Locale.ROOT)
+    }
+
+    fun filterAndPrioritize(subtitles: List<StremioSubtitle>): List<StremioSubtitle> =
+        subtitles
+            .filter { isValidSubtitleUrl(it.url) }
+            .distinctBy { it.url.trim() }
+            .sortedWith(
+                compareBy<StremioSubtitle>(
+                    { if (isEnglishLanguage(it.lang)) 0 else 1 },
+                    { displayLanguageName(it.lang).lowercase(Locale.ROOT) },
+                    { it.addonName.lowercase(Locale.ROOT) },
+                    { it.id.lowercase(Locale.ROOT) },
+                ),
+            )
+}
 
 /**
  * Extracts honest technical badges from add-on stream labels without fabricating cache status.

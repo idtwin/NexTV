@@ -152,11 +152,16 @@ fun HomeScreen(
     var quickActionTarget by remember { mutableStateOf<VodQuickActionTarget?>(null) }
     var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var wasQuickActionOpen by remember { mutableStateOf(false) }
+    var watchlistHadFocus by remember { mutableStateOf(false) }
+    var prevHadWatchlist by remember { mutableStateOf(uiState.watchlistItems.isNotEmpty()) }
     var statusBannerMessage by remember { mutableStateOf<String?>(null) }
     val filterButtonRequester = remember { FocusRequester() }
     val firstShelfFocusRequester = remember { FocusRequester() }
+    val watchlistFirstRequester = remember { FocusRequester() }
+    val trendingFirstRequester = remember { FocusRequester() }
     val epgNowCellFocusRequester = remember { FocusRequester() }
     val continueWatchingRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val watchlistRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val onDemandRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
     LaunchedEffect(isFilterDrawerOpen) {
@@ -171,9 +176,31 @@ fun HomeScreen(
         val isOpen = quickActionTarget != null
         if (wasQuickActionOpen && !isOpen && uiState.smartPlayCurtain == null) {
             withFrameNanos { }
-            runCatching { (lastQuickActionRequester ?: firstShelfFocusRequester).requestFocus() }
+            val restored = runCatching { (lastQuickActionRequester ?: firstShelfFocusRequester).requestFocus() }.getOrElse { false }
+            if (!restored) {
+                val shelfFallback = runCatching { firstShelfFocusRequester.requestFocus() }.getOrElse { false }
+                if (!shelfFallback) {
+                    runCatching { contentFocusRequester.requestFocus() }
+                }
+            }
         }
         wasQuickActionOpen = isOpen
+    }
+
+    LaunchedEffect(uiState.watchlistItems.isEmpty()) {
+        val hasWatchlistNow = uiState.watchlistItems.isNotEmpty()
+        if (prevHadWatchlist && !hasWatchlistNow && !isFilterDrawerOpen && uiState.smartPlayCurtain == null && quickActionTarget == null && watchlistHadFocus) {
+            withFrameNanos { }
+            val restoredCw = uiState.continueWatchingItems.isNotEmpty() &&
+                runCatching { firstShelfFocusRequester.requestFocus() }.getOrElse { false }
+            val restoredTrending = !restoredCw && uiState.onDemandItems.isNotEmpty() &&
+                runCatching { trendingFirstRequester.requestFocus() }.getOrElse { false }
+            if (!restoredCw && !restoredTrending) {
+                runCatching { contentFocusRequester.requestFocus() }
+            }
+            watchlistHadFocus = false
+        }
+        prevHadWatchlist = hasWatchlistNow
     }
 
     LaunchedEffect(statusBannerMessage) {
@@ -245,10 +272,13 @@ fun HomeScreen(
                         start = 84.dp,
                         end = 24.dp,
                         top = 14.dp,
-                        bottom = 28.dp,
+                        bottom = 48.dp,
                     ),
                     verticalArrangement = Arrangement.spacedBy(24.dp),
                 ) {
+                val hasCw = uiState.continueWatchingItems.isNotEmpty()
+                val hasWatchlist = uiState.watchlistItems.isNotEmpty()
+
                 item(key = "cinematic_hero_stage") {
                     Column(modifier = Modifier.fillMaxWidth()) {
                         HomeHeroSpotlightBlock(
@@ -274,107 +304,190 @@ fun HomeScreen(
                             onNavigateToRoute = onNavigateToRoute,
                         )
 
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(20.dp))
 
-                        if (uiState.continueWatchingItems.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                CinematicSectionHeader(
-                                    title = "CONTINUE WATCHING",
-                                    trailingLabel = "Hold OK or Menu for Options",
-                                )
-                                LazyRow(
-                                    modifier = Modifier.focusRestorer(firstShelfFocusRequester),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = uiState.continueWatchingItems,
-                                        key = { _, item -> item.mediaKey },
-                                    ) { index, item ->
-                                        val cardRequester = continueWatchingRequesters.getOrPut(item.mediaKey) {
-                                            FocusRequester()
-                                        }
-                                        ContinueWatchingLandscapeCard(
-                                            title = item.title,
-                                            caption = item.subtitle,
-                                            backdropUrl = item.backdropUrl ?: item.imageUrl,
-                                            clearLogoUrl = item.clearLogoUrl,
-                                            progressFraction = item.progressFraction,
-                                            newEpisodeCount = item.newEpisodeCount,
-                                            modifier = Modifier
-                                                .focusRequester(cardRequester)
-                                                .then(
-                                                    if (index == 0) {
-                                                        Modifier
-                                                            .focusRequester(firstShelfFocusRequester)
-                                                            .focusProperties {
-                                                                left = railFocusRequester
+                        when {
+                            hasCw -> {
+                                val cwDownTarget = if (hasWatchlist) watchlistFirstRequester else trendingFirstRequester
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    CinematicSectionHeader(
+                                        title = "CONTINUE WATCHING",
+                                        trailingLabel = "Hold OK or Menu for Options",
+                                    )
+                                    LazyRow(
+                                        modifier = Modifier.focusRestorer(firstShelfFocusRequester),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = uiState.continueWatchingItems,
+                                            key = { _, item -> item.mediaKey },
+                                        ) { index, item ->
+                                            val cardRequester = continueWatchingRequesters.getOrPut(item.mediaKey) {
+                                                FocusRequester()
+                                            }
+                                            ContinueWatchingLandscapeCard(
+                                                title = item.title,
+                                                caption = item.subtitle,
+                                                backdropUrl = item.backdropUrl ?: item.imageUrl,
+                                                clearLogoUrl = item.clearLogoUrl,
+                                                progressFraction = item.progressFraction,
+                                                newEpisodeCount = item.newEpisodeCount,
+                                                modifier = Modifier
+                                                    .focusRequester(cardRequester)
+                                                    .then(
+                                                        if (index == 0) {
+                                                            Modifier
+                                                                .focusRequester(firstShelfFocusRequester)
+                                                                .focusProperties {
+                                                                    left = railFocusRequester
+                                                                    up = contentFocusRequester
+                                                                    down = cwDownTarget
+                                                                }
+                                                        } else {
+                                                            Modifier.focusProperties {
                                                                 up = contentFocusRequester
+                                                                down = cwDownTarget
                                                             }
-                                                    } else {
-                                                        Modifier.focusProperties {
-                                                            up = contentFocusRequester
-                                                        }
-                                                    },
-                                                ),
-                                            onClick = { viewModel.smartPlayContinueWatching(item) },
-                                            onQuickActions = {
-                                                lastQuickActionRequester = cardRequester
-                                                quickActionTarget = VodQuickActionTarget(
-                                                    tmdbId = item.tmdbId?.toLong() ?: 0L,
-                                                    mediaType = item.mediaType,
-                                                    title = item.title,
-                                                    subtitle = item.subtitle,
-                                                    posterUrl = item.imageUrl,
-                                                    backdropUrl = item.backdropUrl ?: item.imageUrl,
-                                                    continueWatchingMediaKey = item.mediaKey,
-                                                    isResume = true,
-                                                    seasonNumber = item.seasonNumber,
-                                                    episodeNumber = item.episodeNumber,
-                                                )
-                                            },
-                                        )
+                                                        },
+                                                    ),
+                                                onClick = { viewModel.smartPlayContinueWatching(item) },
+                                                onQuickActions = {
+                                                    lastQuickActionRequester = cardRequester
+                                                    quickActionTarget = VodQuickActionTarget(
+                                                        tmdbId = item.tmdbId?.toLong() ?: 0L,
+                                                        mediaType = item.mediaType,
+                                                        title = item.title,
+                                                        subtitle = item.subtitle,
+                                                        posterUrl = item.imageUrl,
+                                                        backdropUrl = item.backdropUrl ?: item.imageUrl,
+                                                        continueWatchingMediaKey = item.mediaKey,
+                                                        isResume = true,
+                                                        seasonNumber = item.seasonNumber,
+                                                        episodeNumber = item.episodeNumber,
+                                                    )
+                                                },
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        } else {
-                            HomePrimaryShelfSection(
-                                uiState = uiState,
-                                railFocusRequester = railFocusRequester,
-                                heroFocusRequester = contentFocusRequester,
-                                firstShelfFocusRequester = firstShelfFocusRequester,
-                                cardRequesters = onDemandRequesters,
-                                onSpotlightFocused = viewModel::selectSpotlight,
-                                onOpenVodDetail = onOpenVodDetail,
-                                onQuickActions = { item, requester ->
-                                    lastQuickActionRequester = requester
-                                    quickActionTarget = VodQuickActionTarget(
-                                        tmdbId = item.tmdbId,
-                                        mediaType = item.mediaType,
-                                        title = item.title,
-                                        subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
-                                        posterUrl = item.posterUrl,
-                                        backdropUrl = item.backdropUrl,
-                                        releaseYear = item.yearLabel,
-                                        rawRating = item.rawRating,
-                                        isResume = item.progressFraction > 0.01f,
-                                    )
-                                },
-                                onNavigateToRoute = onNavigateToRoute,
-                                onRetryTmdb = viewModel::retryTmdbFetch,
-                                onResetFilter = viewModel::resetFilter,
-                            )
+
+                            hasWatchlist -> {
+                                HomeWatchlistShelfSection(
+                                    items = uiState.watchlistItems,
+                                    hasRealDebridToken = uiState.hasRealDebridToken,
+                                    railFocusRequester = railFocusRequester,
+                                    upFocusRequester = contentFocusRequester,
+                                    downFocusRequester = trendingFirstRequester,
+                                    rowFirstRequester = firstShelfFocusRequester,
+                                    cardRequesters = watchlistRequesters,
+                                    onShelfFocusChanged = { hasFocus ->
+                                        if (hasFocus) {
+                                            watchlistHadFocus = true
+                                        } else if (!isOverlayActive) {
+                                            watchlistHadFocus = false
+                                        }
+                                    },
+                                    onOpenVodDetail = onOpenVodDetail,
+                                    onQuickActions = { item, requester ->
+                                        lastQuickActionRequester = requester
+                                        quickActionTarget = VodQuickActionTarget(
+                                            tmdbId = item.tmdbId,
+                                            mediaType = item.mediaType,
+                                            title = item.title,
+                                            subtitle = listOfNotNull(item.yearLabel, item.ratingLabel)
+                                                .joinToString(" • ")
+                                                .ifBlank { null },
+                                            posterUrl = item.posterUrl,
+                                            backdropUrl = item.backdropUrl,
+                                            releaseYear = item.yearLabel,
+                                            rawRating = item.rawRating,
+                                            isResume = item.progressFraction > 0.01f,
+                                        )
+                                    },
+                                )
+                            }
+
+                            else -> {
+                                HomePrimaryShelfSection(
+                                    uiState = uiState,
+                                    railFocusRequester = railFocusRequester,
+                                    heroFocusRequester = contentFocusRequester,
+                                    firstShelfFocusRequester = firstShelfFocusRequester,
+                                    cardRequesters = onDemandRequesters,
+                                    onSpotlightFocused = viewModel::selectSpotlight,
+                                    onOpenVodDetail = onOpenVodDetail,
+                                    onQuickActions = { item, requester ->
+                                        lastQuickActionRequester = requester
+                                        quickActionTarget = VodQuickActionTarget(
+                                            tmdbId = item.tmdbId,
+                                            mediaType = item.mediaType,
+                                            title = item.title,
+                                            subtitle = listOfNotNull(item.yearLabel, item.ratingLabel)
+                                                .joinToString(" • ")
+                                                .ifBlank { null },
+                                            posterUrl = item.posterUrl,
+                                            backdropUrl = item.backdropUrl,
+                                            releaseYear = item.yearLabel,
+                                            rawRating = item.rawRating,
+                                            isResume = item.progressFraction > 0.01f,
+                                        )
+                                    },
+                                    onNavigateToRoute = onNavigateToRoute,
+                                    onRetryTmdb = viewModel::retryTmdbFetch,
+                                    onResetFilter = viewModel::resetFilter,
+                                )
+                            }
                         }
                     }
                 }
 
-                if (uiState.continueWatchingItems.isNotEmpty()) {
+                if (hasCw && hasWatchlist) {
+                    item(key = "my_watchlist_section") {
+                        HomeWatchlistShelfSection(
+                            items = uiState.watchlistItems,
+                            hasRealDebridToken = uiState.hasRealDebridToken,
+                            railFocusRequester = railFocusRequester,
+                            upFocusRequester = firstShelfFocusRequester,
+                            downFocusRequester = trendingFirstRequester,
+                            rowFirstRequester = watchlistFirstRequester,
+                            cardRequesters = watchlistRequesters,
+                            onShelfFocusChanged = { hasFocus ->
+                                if (hasFocus) {
+                                    watchlistHadFocus = true
+                                } else if (!isOverlayActive) {
+                                    watchlistHadFocus = false
+                                }
+                            },
+                            onOpenVodDetail = onOpenVodDetail,
+                            onQuickActions = { item, requester ->
+                                lastQuickActionRequester = requester
+                                quickActionTarget = VodQuickActionTarget(
+                                    tmdbId = item.tmdbId,
+                                    mediaType = item.mediaType,
+                                    title = item.title,
+                                    subtitle = listOfNotNull(item.yearLabel, item.ratingLabel)
+                                        .joinToString(" • ")
+                                        .ifBlank { null },
+                                    posterUrl = item.posterUrl,
+                                    backdropUrl = item.backdropUrl,
+                                    releaseYear = item.yearLabel,
+                                    rawRating = item.rawRating,
+                                    isResume = item.progressFraction > 0.01f,
+                                )
+                            },
+                        )
+                    }
+                }
+
+                if (hasCw || hasWatchlist) {
                     item(key = "primary_trending_section") {
                         HomePrimaryShelfSection(
                             uiState = uiState,
                             railFocusRequester = railFocusRequester,
-                            heroFocusRequester = firstShelfFocusRequester,
-                            firstShelfFocusRequester = remember { FocusRequester() },
+                            heroFocusRequester = if (hasCw && hasWatchlist) watchlistFirstRequester else firstShelfFocusRequester,
+                            firstShelfFocusRequester = trendingFirstRequester,
                             cardRequesters = onDemandRequesters,
                             onSpotlightFocused = viewModel::selectSpotlight,
                             onOpenVodDetail = onOpenVodDetail,
@@ -384,7 +497,9 @@ fun HomeScreen(
                                     tmdbId = item.tmdbId,
                                     mediaType = item.mediaType,
                                     title = item.title,
-                                    subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
+                                    subtitle = listOfNotNull(item.yearLabel, item.ratingLabel)
+                                        .joinToString(" • ")
+                                        .ifBlank { null },
                                     posterUrl = item.posterUrl,
                                     backdropUrl = item.backdropUrl,
                                     releaseYear = item.yearLabel,
@@ -517,7 +632,26 @@ fun HomeScreen(
                         continueWatchingMediaKey = target.continueWatchingMediaKey,
                     )
                 },
-                onToggleWatchlist = { viewModel.toggleWatchlistByTarget(target) },
+                onToggleWatchlist = {
+                    val isWatchlistCard = lastQuickActionRequester in watchlistRequesters.values
+                    if (isInWatchlist && isWatchlistCard) {
+                        if (uiState.watchlistItems.size <= 1) {
+                            lastQuickActionRequester = when {
+                                uiState.continueWatchingItems.isNotEmpty() -> firstShelfFocusRequester
+                                uiState.onDemandItems.isNotEmpty() -> trendingFirstRequester
+                                else -> contentFocusRequester
+                            }
+                            watchlistHadFocus = false
+                        } else {
+                            lastQuickActionRequester = if (uiState.continueWatchingItems.isNotEmpty()) {
+                                watchlistFirstRequester
+                            } else {
+                                firstShelfFocusRequester
+                            }
+                        }
+                    }
+                    viewModel.toggleWatchlistByTarget(target)
+                },
                 onRemoveFromContinueWatching = target.continueWatchingMediaKey?.let { key ->
                     { viewModel.removeFromContinueWatching(key) }
                 },
@@ -645,7 +779,11 @@ private fun HomeHeroSpotlightBlock(
     val spotlight = uiState.spotlightItem
     val filterCount = uiState.filterState.activeFilterCount(includeMediaFilter = true)
     val filterBadge = filterCount.takeIf { it > 0 }?.toString()
-    val hasShelfTarget = uiState.onDemandItems.isNotEmpty() || !uiState.hasTmdbKey || uiState.tmdbError != null
+    val hasShelfTarget = uiState.onDemandItems.isNotEmpty() ||
+        uiState.continueWatchingItems.isNotEmpty() ||
+        uiState.watchlistItems.isNotEmpty() ||
+        !uiState.hasTmdbKey ||
+        uiState.tmdbError != null
 
     Column(
         modifier = Modifier
@@ -960,6 +1098,76 @@ private fun HomeHeroSpotlightBlock(
                         onClick = { onNavigateToRoute(NexTVRoute.Epg) },
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun HomeWatchlistShelfSection(
+    items: List<HomeOnDemandItem>,
+    hasRealDebridToken: Boolean,
+    railFocusRequester: FocusRequester,
+    upFocusRequester: FocusRequester,
+    downFocusRequester: FocusRequester?,
+    rowFirstRequester: FocusRequester,
+    cardRequesters: MutableMap<String, FocusRequester>,
+    onShelfFocusChanged: (Boolean) -> Unit = {},
+    onOpenVodDetail: (Long, String) -> Unit,
+    onQuickActions: (HomeOnDemandItem, FocusRequester) -> Unit,
+) {
+    Column(
+        modifier = Modifier.onFocusChanged { onShelfFocusChanged(it.hasFocus) },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        CinematicSectionHeader(
+            title = "MY WATCHLIST",
+            trailingLabel = "${items.size} saved • Hold OK for Options",
+        )
+        LazyRow(
+            modifier = Modifier.focusRestorer(rowFirstRequester),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
+        ) {
+            itemsIndexed(
+                items = items,
+                key = { _, item -> "watchlist:${item.key}" },
+            ) { index, item ->
+                val cardRequester = cardRequesters.getOrPut(item.key) { FocusRequester() }
+                CinematicPosterCard(
+                    title = item.title,
+                    posterUrl = item.posterUrl,
+                    fallbackIcon = if (item.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie,
+                    typeBadge = item.mediaTypeLabel,
+                    showDebridBadge = hasRealDebridToken,
+                    isWatched = item.isWatched,
+                    newEpisodeCount = item.newEpisodeCount,
+                    progressFraction = item.progressFraction,
+                    modifier = Modifier
+                        .size(width = 118.dp, height = 176.dp)
+                        .focusRequester(cardRequester)
+                        .then(
+                            if (index == 0) {
+                                Modifier
+                                    .focusRequester(rowFirstRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = upFocusRequester
+                                        if (downFocusRequester != null) down = downFocusRequester
+                                    }
+                            } else {
+                                Modifier.focusProperties {
+                                    up = upFocusRequester
+                                    if (downFocusRequester != null) down = downFocusRequester
+                                }
+                            },
+                        )
+                        .tvLongPressAndMenu(
+                            onTrigger = { onQuickActions(item, cardRequester) },
+                        ),
+                    onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
+                )
             }
         }
     }

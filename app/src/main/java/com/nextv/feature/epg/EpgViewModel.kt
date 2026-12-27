@@ -69,6 +69,7 @@ private data class EpgSnapshot(
     val categories: List<CategoryEntity> = emptyList(),
     val channels: List<ChannelEntity> = emptyList(),
     val activeTitlesByChannelId: Map<Long, String> = emptyMap(),
+    val pinnedCategories: List<String> = emptyList(),
 )
 
 data class EpgUiState(
@@ -144,9 +145,22 @@ class EpgViewModel internal constructor(
         categoryDao?.getAll() ?: flowOf(emptyList()),
         vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
         profileOverride,
-    ) { sources, categories, vaultProfileId, overrideProfileId ->
-        Triple(sources, categories, if (hasLocalProfileOverride) overrideProfileId else vaultProfileId)
+        vaultRepository?.playbackPrefs?.map { it.pinnedLiveCategories }?.distinctUntilChanged() ?: flowOf(emptyList()),
+    ) { sources, categories, vaultProfileId, overrideProfileId, pinnedCategories ->
+        EpgScopeData(
+            sources = sources,
+            categories = categories,
+            activeProfileId = if (hasLocalProfileOverride) overrideProfileId else vaultProfileId,
+            pinnedCategories = pinnedCategories,
+        )
     }
+
+    private data class EpgScopeData(
+        val sources: List<IptvSourceEntity>,
+        val categories: List<CategoryEntity>,
+        val activeProfileId: String?,
+        val pinnedCategories: List<String>,
+    )
 
     val uiState: StateFlow<EpgUiState> = combine(
         channelDao.getAll(),
@@ -154,7 +168,11 @@ class EpgViewModel internal constructor(
         focusState,
         interactiveFilter,
         scopeFilterFlow,
-    ) { rawChannels, _, currentFocus, filterInputs, (sources, categories, activeProfileId) ->
+    ) { rawChannels, _, currentFocus, filterInputs, scopeData ->
+        val sources = scopeData.sources
+        val categories = scopeData.categories
+        val activeProfileId = scopeData.activeProfileId
+        val pinnedCategories = scopeData.pinnedCategories
         val nowMs = nowProvider()
         val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
         val anchorEpochMs = currentFocus.anchorEpochMs ?: nowMs
@@ -192,6 +210,7 @@ class EpgViewModel internal constructor(
             categories = categories,
             channels = rawChannels,
             activeTitlesByChannelId = activeTitlesByChannelId,
+            pinnedCategories = pinnedCategories,
         )
 
         val filterState = LiveTvFilterState(
@@ -208,6 +227,7 @@ class EpgViewModel internal constructor(
             activeProgramTitlesByChannelId = activeTitlesByChannelId,
             filter = filterState,
             searchQuery = filterInputs.searchQuery,
+            pinnedCategories = pinnedCategories,
         )
         val channels = filterResult.matchingChannels.map { it.channel }
         val profileOptions = LiveTvFilterEngine.buildProfileOptions(sources)
@@ -301,6 +321,7 @@ class EpgViewModel internal constructor(
             categories = snap.categories,
             channels = snap.channels,
             profileId = profileId,
+            pinnedCategories = snap.pinnedCategories,
         )
     }
 

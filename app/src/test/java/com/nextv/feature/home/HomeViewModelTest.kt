@@ -111,7 +111,85 @@ class HomeViewModelTest {
             ),
             state.rowOrder,
         )
+        assertTrue(state.watchlistItems.isEmpty())
+        assertFalse(HomeRowType.MY_WATCHLIST in state.rowOrder)
         assertTrue(state.epgPreview.rows.isEmpty())
+    }
+
+    @Test
+    fun myWatchlist_isHiddenWhenEmpty_andPositionedBetweenContinueWatchingAndTrending() = runBlocking {
+        val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
+        val vault = FakeHomeVaultRepository(VaultSecrets())
+        val tmdbClient = createMockTmdbClient { respondJson("{}") }
+
+        database.watchProgressDao().upsert(
+            WatchProgressEntity(
+                mediaKey = "movie:10",
+                mediaType = "movie",
+                title = "In Progress Film",
+                positionMs = 600_000L,
+                durationMs = 3_600_000L,
+                updatedAtEpoch = nowMs,
+            ),
+        )
+
+        val viewModel = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = vault,
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { nowMs },
+            vodFavoriteDao = database.vodFavoriteDao(),
+        )
+
+        val emptyWatchlistState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.continueWatchingItems.size == 1 }
+        }
+        assertTrue(emptyWatchlistState.watchlistItems.isEmpty())
+        assertFalse(HomeRowType.MY_WATCHLIST in emptyWatchlistState.rowOrder)
+
+        val savedItem = HomeOnDemandItem(
+            key = "movie:777",
+            tmdbId = 777L,
+            mediaType = "movie",
+            title = "Saved Feature",
+            mediaTypeLabel = "MOVIE",
+            yearLabel = "2026",
+            ratingLabel = "★ 8.2",
+            posterUrl = "https://image.tmdb.org/t/p/w500/saved.jpg",
+            backdropUrl = "https://image.tmdb.org/t/p/w1280/saved_bg.jpg",
+            playbackRequest = com.nextv.player.PlaybackRequest.VodStream(
+                mediaKey = "movie:777",
+                title = "Saved Feature",
+                streamUrl = "",
+                mediaType = "movie",
+            ),
+            rawRating = 8.2,
+        )
+
+        viewModel.toggleWatchlist(savedItem)
+        val populatedState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.watchlistItems.size == 1 }
+        }
+        assertEquals(
+            listOf(
+                HomeRowType.CONTINUE_WATCHING,
+                HomeRowType.MY_WATCHLIST,
+                HomeRowType.TRENDING_RECOMMENDED,
+                HomeRowType.LIVE_IPTV,
+                HomeRowType.EPG_PREVIEW,
+            ),
+            populatedState.rowOrder,
+        )
+        assertEquals("Saved Feature", populatedState.watchlistItems.first().title)
+
+        viewModel.toggleWatchlist(savedItem)
+        val clearedState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.watchlistItems.isEmpty() }
+        }
+        assertFalse(HomeRowType.MY_WATCHLIST in clearedState.rowOrder)
     }
 
     @Test

@@ -31,6 +31,7 @@ data class LiveTvCategoryItem(
     val id: Long,
     val name: String,
     val channelCount: Int,
+    val isPinned: Boolean = false,
 )
 
 data class LiveTvChannelRowUi(
@@ -64,6 +65,7 @@ private data class LiveTvSnapshot(
     val categories: List<CategoryEntity> = emptyList(),
     val channels: List<ChannelEntity> = emptyList(),
     val activeProgramsByChannelId: Map<Long, EpgProgramEntity> = emptyMap(),
+    val pinnedCategories: List<String> = emptyList(),
 )
 
 private data class LiveTvInteractiveFilter(
@@ -114,8 +116,13 @@ class LiveTvViewModel internal constructor(
         iptvSourceDao?.getAll() ?: flowOf(emptyList()),
         vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
         profileOverride,
-    ) { sources, vaultProfileId, overrideProfileId ->
-        Triple(sources, if (hasLocalProfileOverride) overrideProfileId else vaultProfileId, vaultProfileId)
+        vaultRepository?.playbackPrefs?.map { it.pinnedLiveCategories }?.distinctUntilChanged() ?: flowOf(emptyList()),
+    ) { sources, vaultProfileId, overrideProfileId, pinnedCategories ->
+        Triple(
+            sources,
+            if (hasLocalProfileOverride) overrideProfileId else vaultProfileId,
+            pinnedCategories,
+        )
     }
 
     val uiState: StateFlow<LiveTvUiState> = combine(
@@ -124,7 +131,7 @@ class LiveTvViewModel internal constructor(
         epgProgramDao.observeCount(),
         interactiveFilter,
         profileScopeFlow,
-    ) { rawChannels, rawCategories, _, filterInputs, (sources, activeProfileId, _) ->
+    ) { rawChannels, rawCategories, _, filterInputs, (sources, activeProfileId, pinnedCategories) ->
         val allEnabledCount = ActiveIptvFilter.filter(
             sources = sources,
             categories = rawCategories,
@@ -160,6 +167,7 @@ class LiveTvViewModel internal constructor(
             categories = rawCategories,
             channels = rawChannels,
             activeProgramsByChannelId = activeProgramsByChannelId,
+            pinnedCategories = pinnedCategories,
         )
 
         val filterState = LiveTvFilterState(
@@ -177,6 +185,7 @@ class LiveTvViewModel internal constructor(
             activeProgramTitlesByChannelId = activeTitlesByChannelId,
             filter = filterState,
             searchQuery = filterInputs.searchQuery,
+            pinnedCategories = pinnedCategories,
         )
 
         val orderedIds = result.matchingChannels.map { it.channel.id }
@@ -267,7 +276,28 @@ class LiveTvViewModel internal constructor(
             categories = snap.categories,
             channels = snap.channels,
             profileId = profileId,
+            pinnedCategories = snap.pinnedCategories,
         )
+    }
+
+    fun togglePinCategory(categoryName: String) {
+        val cleanName = categoryName.trim()
+        if (cleanName.isEmpty()) return
+        val repo = vaultRepository ?: return
+        viewModelScope.launch {
+            repo.updatePlaybackPrefs { current ->
+                val exists = current.pinnedLiveCategories.any { it.equals(cleanName, ignoreCase = true) }
+                val updated = if (exists) {
+                    current.pinnedLiveCategories.filterNot { it.equals(cleanName, ignoreCase = true) }
+                } else {
+                    (current.pinnedLiveCategories + cleanName)
+                        .map { it.trim() }
+                        .filter { it.isNotEmpty() }
+                        .distinctBy { it.lowercase() }
+                }
+                current.copy(pinnedLiveCategories = updated)
+            }
+        }
     }
 
     fun countMatchingChannels(draft: LiveTvFilterState): Int {

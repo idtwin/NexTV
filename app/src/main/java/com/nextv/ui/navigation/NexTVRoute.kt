@@ -1,8 +1,9 @@
 package com.nextv.ui.navigation
 
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.CalendarViewWeek
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
@@ -56,6 +57,7 @@ data class NexTVNavItem(
     val label: String,
     val shortLabel: String,
     val icon: ImageVector,
+    val unselectedIcon: ImageVector = icon,
     val accentIsLiveRed: Boolean = false,
 )
 
@@ -99,9 +101,10 @@ val NexTVNavItems: List<NexTVNavItem> = listOf(
     ),
     NexTVNavItem(
         route = NexTVRoute.Favorites,
-        label = "Favorites",
-        shortLabel = "Favorites",
-        icon = Icons.Rounded.Favorite,
+        label = "Watchlist",
+        shortLabel = "Watchlist",
+        icon = Icons.Rounded.Bookmark,
+        unselectedIcon = Icons.Rounded.BookmarkBorder,
     ),
     NexTVNavItem(
         route = NexTVRoute.Settings,

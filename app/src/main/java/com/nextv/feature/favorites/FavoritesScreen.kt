@@ -16,12 +16,14 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
@@ -31,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -40,17 +43,20 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
@@ -60,20 +66,25 @@ import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.vod.VodGridPosterCard
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.EditorialUnderlineTabs
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.VodQuickActionTarget
 import com.nextv.ui.components.VodQuickActionsSheet
 import com.nextv.ui.components.tvLongPressAndMenu
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.CinematicMicroBadge
 import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVFocusRing
 import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+import com.nextv.ui.theme.appleTvFocusBloom
+
+enum class WatchlistTab(val label: String) {
+    MOVIES_AND_SERIES("Movies & Series"),
+    LIVE_CHANNELS("Live Channels"),
+    CONTINUE_WATCHING("Continue Watching"),
+}
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -89,9 +100,14 @@ fun FavoritesScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    val continueFirstPlayRequester = remember { FocusRequester() }
-    val favChannelsFirstRequester = remember { FocusRequester() }
-    val watchlistFirstRequester = remember { FocusRequester() }
+    var selectedTabName by rememberSaveable { mutableStateOf(WatchlistTab.MOVIES_AND_SERIES.name) }
+    val selectedTab = WatchlistTab.entries.firstOrNull { it.name == selectedTabName } ?: WatchlistTab.MOVIES_AND_SERIES
+
+    val tabRequesters = remember {
+        WatchlistTab.entries.associateWith { FocusRequester() }
+    }
+    val activeTabRequester = tabRequesters.getValue(selectedTab)
+    val firstContentRequester = remember { FocusRequester() }
     val cardRequesters = remember { mutableMapOf<String, FocusRequester>() }
     var quickActionTarget by remember { mutableStateOf<VodQuickActionTarget?>(null) }
     var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
@@ -113,7 +129,10 @@ fun FavoritesScreen(
         val isOpen = quickActionTarget != null
         if (wasQuickActionOpen && !isOpen && uiState.smartPlayCurtain == null) {
             withFrameNanos { }
-            runCatching { (lastQuickActionRequester ?: contentFocusRequester).requestFocus() }
+            val restored = runCatching { (lastQuickActionRequester ?: firstContentRequester).requestFocus() }.getOrElse { false }
+            if (!restored) {
+                runCatching { activeTabRequester.requestFocus() }
+            }
         }
         wasQuickActionOpen = isOpen
     }
@@ -124,221 +143,273 @@ fun FavoritesScreen(
 
     val isOverlayOpen = quickActionTarget != null || uiState.smartPlayCurtain != null
 
+    val effectiveTabRequesters = remember(selectedTab, contentFocusRequester, tabRequesters) {
+        tabRequesters.mapValues { (tab, req) ->
+            if (tab == selectedTab) contentFocusRequester else req
+        }
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground),
+            .background(CinematicGlass.ObsidianGround),
     ) {
-        LazyColumn(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isOverlayOpen },
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .focusProperties { canFocus = !isOverlayOpen }
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-        item(key = "favorites_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    text = "Favorites & Watchlist",
+                    text = "Watchlist",
                     style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
                     color = NexTVTextPrimary,
                 )
                 Text(
-                    text = "Resume VOD playback, jump into pinned Live TV channels, or open saved movies and series.",
+                    text = "Saved movies and series, favorite live channels, and in-progress playback.",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = CinematicGlass.MutedMeta,
                 )
             }
-        }
 
-        item(key = "continue_watching_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FavoritesSectionHeader(
-                    title = "CONTINUE WATCHING",
-                    accentColor = NexTVAmber,
-                    trailingLabel = uiState.continueWatching.takeIf { it.isNotEmpty() }?.let { "${it.size} item(s)" },
-                )
+            EditorialUnderlineTabs(
+                tabs = WatchlistTab.entries,
+                selectedTab = selectedTab,
+                labelProvider = { tab ->
+                    val count = when (tab) {
+                        WatchlistTab.MOVIES_AND_SERIES -> uiState.watchlistItems.size
+                        WatchlistTab.LIVE_CHANNELS -> uiState.favoriteChannels.size
+                        WatchlistTab.CONTINUE_WATCHING -> uiState.continueWatching.size
+                    }
+                    if (count > 0) "${tab.label} ($count)" else tab.label
+                },
+                onSelect = { tab -> selectedTabName = tab.name },
+                tabRequesters = effectiveTabRequesters,
+                leftFocusRequester = railFocusRequester,
+                downFocusRequester = firstContentRequester,
+                trailingHint = when (selectedTab) {
+                    WatchlistTab.MOVIES_AND_SERIES -> if (uiState.watchlistItems.isNotEmpty()) "Hold OK or Menu for Options" else null
+                    WatchlistTab.CONTINUE_WATCHING -> if (uiState.continueWatching.isNotEmpty()) "Hold OK or Menu for Options" else null
+                    WatchlistTab.LIVE_CHANNELS -> null
+                },
+            )
 
-                if (uiState.continueWatching.isEmpty()) {
-                    FavoritesEmptyCtaCard(
-                        title = "No In-Progress Playback Yet",
-                        description = "Start watching a movie or episode to resume right where you left off.",
-                        actionLabel = "Browse Movies",
-                        icon = Icons.Rounded.Movie,
-                        accentColor = NexTVAmber,
-                        modifier = Modifier
-                            .focusRequester(contentFocusRequester)
-                            .focusProperties { left = railFocusRequester },
-                        onClick = onOpenMovies,
-                    )
-                } else {
-                    LazyRow(
-                        modifier = Modifier.focusRestorer(continueFirstPlayRequester),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.continueWatching,
-                            key = { _, item -> item.mediaKey },
-                        ) { index, item ->
-                            val itemRequester = cardRequesters.getOrPut("cw:${item.mediaKey}") { FocusRequester() }
-                            ContinueWatchingCard(
-                                item = item,
-                                playModifier = Modifier
-                                    .focusRequester(itemRequester)
-                                    .then(
-                                        if (index == 0) {
-                                            Modifier
-                                                .focusRequester(continueFirstPlayRequester)
-                                                .focusRequester(contentFocusRequester)
-                                                .focusProperties { left = railFocusRequester }
-                                        } else {
-                                            Modifier
-                                        },
-                                    )
-                                    .tvLongPressAndMenu(
-                                        onTrigger = {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+            ) {
+                when (selectedTab) {
+                    WatchlistTab.MOVIES_AND_SERIES -> {
+                        if (uiState.watchlistItems.isEmpty()) {
+                            FavoritesEmptyCtaCard(
+                                title = "Your Watchlist Is Empty",
+                                description = "Open any Movie or TV Series detail screen and select Watchlist to bookmark it here.",
+                                actionLabel = "Browse Movies",
+                                icon = Icons.Rounded.BookmarkBorder,
+                                accentColor = Color.White,
+                                modifier = Modifier
+                                    .focusRequester(firstContentRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = contentFocusRequester
+                                    },
+                                onClick = onOpenMovies,
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 128.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRestorer(firstContentRequester),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(16.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
+                            ) {
+                                gridItemsIndexed(
+                                    items = uiState.watchlistItems,
+                                    key = { _, item -> item.mediaKey },
+                                ) { index, item ->
+                                    val isWatched = item.mediaType == "movie" &&
+                                        item.tmdbId > 0L &&
+                                        WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
+                                    val newEpCount = if (item.mediaType == "tv" && item.tmdbId > 0L) {
+                                        uiState.unwatchedEpisodeCounts[item.tmdbId.toInt()] ?: 0
+                                    } else {
+                                        0
+                                    }
+                                    val itemRequester = cardRequesters.getOrPut("wl:${item.mediaKey}") { FocusRequester() }
+                                    VodGridPosterCard(
+                                        item = item,
+                                        cardWidthDp = 126,
+                                        isWatched = isWatched,
+                                        newEpisodeCount = newEpCount,
+                                        modifier = Modifier
+                                            .focusRequester(itemRequester)
+                                            .then(
+                                                if (index == 0) {
+                                                    Modifier
+                                                        .focusRequester(firstContentRequester)
+                                                        .focusProperties {
+                                                            left = railFocusRequester
+                                                            up = contentFocusRequester
+                                                        }
+                                                } else if (index < 6) {
+                                                    Modifier.focusProperties { up = contentFocusRequester }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ),
+                                        onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
+                                        onQuickActions = {
                                             lastQuickActionRequester = itemRequester
                                             quickActionTarget = VodQuickActionTarget(
-                                                tmdbId = item.tmdbId?.toLong() ?: 0L,
+                                                tmdbId = item.tmdbId,
                                                 mediaType = item.mediaType,
                                                 title = item.title,
-                                                subtitle = item.remainingLabel,
+                                                subtitle = listOfNotNull(item.yearLabel, item.ratingLabel)
+                                                    .joinToString(" • ")
+                                                    .ifBlank { null },
                                                 posterUrl = item.posterUrl,
-                                                backdropUrl = item.posterUrl,
-                                                continueWatchingMediaKey = item.mediaKey,
-                                                isResume = true,
-                                                seasonNumber = item.seasonNumber,
-                                                episodeNumber = item.episodeNumber,
+                                                backdropUrl = item.backdropUrl,
+                                                releaseYear = item.yearLabel,
+                                                rawRating = item.rawRating,
+                                                isResume = item.progressFraction > 0.01f,
                                             )
                                         },
-                                    ),
-                                onPlay = { onLaunchPlayback(item.playbackRequest) },
-                                onRemove = { viewModel.removeWatchProgress(item.mediaKey) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "favorite_channels_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FavoritesSectionHeader(
-                    title = "FAVORITE LIVE CHANNELS",
-                    accentColor = NexTVLiveRed,
-                    trailingLabel = uiState.favoriteChannels.takeIf { it.isNotEmpty() }?.let { "${it.size} pinned" },
-                )
-
-                if (uiState.favoriteChannels.isEmpty()) {
-                    FavoritesEmptyCtaCard(
-                        title = "No Favorite Live Channels",
-                        description = "Press the star icon on any channel in Live TV to pin it here for instant access.",
-                        actionLabel = "Browse Live TV",
-                        icon = Icons.Rounded.LiveTv,
-                        accentColor = NexTVLiveRed,
-                        modifier = Modifier.focusProperties { left = railFocusRequester },
-                        onClick = onOpenLiveTv,
-                    )
-                } else {
-                    LazyRow(
-                        modifier = Modifier.focusRestorer(favChannelsFirstRequester),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.favoriteChannels,
-                            key = { _, card -> card.channel.id },
-                        ) { index, card ->
-                            FavoriteChannelCard(
-                                item = card,
-                                modifier = if (index == 0) {
-                                    Modifier
-                                        .focusRequester(favChannelsFirstRequester)
-                                        .focusProperties { left = railFocusRequester }
-                                } else {
-                                    Modifier
-                                },
-                                onClick = { onLaunchPlayback(card.playbackRequest) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        item(key = "vod_watchlist_section") {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FavoritesSectionHeader(
-                    title = "SAVED MOVIES & SERIES (WATCHLIST)",
-                    accentColor = NexTVAmber,
-                    trailingLabel = uiState.watchlistItems.takeIf { it.isNotEmpty() }?.let { "${it.size} saved" },
-                )
-
-                if (uiState.watchlistItems.isEmpty()) {
-                    FavoritesEmptyCtaCard(
-                        title = "Your Watchlist Is Empty",
-                        description = "Open any Movie or TV Series detail screen and select Add Watchlist to bookmark it here.",
-                        actionLabel = "Explore Movies",
-                        icon = Icons.Rounded.Bookmark,
-                        accentColor = NexTVAmber,
-                        modifier = Modifier.focusProperties { left = railFocusRequester },
-                        onClick = onOpenMovies,
-                    )
-                } else {
-                    LazyRow(
-                        modifier = Modifier.focusRestorer(watchlistFirstRequester),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.watchlistItems,
-                            key = { _, item -> item.mediaKey },
-                        ) { index, item ->
-                            val isWatched = item.mediaType == "movie" &&
-                                item.tmdbId > 0L &&
-                                WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
-                            val newEpCount = if (item.mediaType == "tv" && item.tmdbId > 0L) {
-                                uiState.unwatchedEpisodeCounts[item.tmdbId.toInt()] ?: 0
-                            } else {
-                                0
+                                    )
+                                }
                             }
-                            val itemRequester = cardRequesters.getOrPut("wl:${item.mediaKey}") { FocusRequester() }
-                            VodGridPosterCard(
-                                item = item,
-                                cardWidthDp = 122,
-                                isWatched = isWatched,
-                                newEpisodeCount = newEpCount,
+                        }
+                    }
+
+                    WatchlistTab.LIVE_CHANNELS -> {
+                        if (uiState.favoriteChannels.isEmpty()) {
+                            FavoritesEmptyCtaCard(
+                                title = "No Favorite Live Channels",
+                                description = "Press the star icon on any channel in Live TV to pin it here for instant access.",
+                                actionLabel = "Browse Live TV",
+                                icon = Icons.Rounded.LiveTv,
+                                accentColor = NexTVLiveRed,
                                 modifier = Modifier
-                                    .focusRequester(itemRequester)
-                                    .then(
-                                        if (index == 0) {
+                                    .focusRequester(firstContentRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = contentFocusRequester
+                                    },
+                                onClick = onOpenLiveTv,
+                            )
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Adaptive(minSize = 224.dp),
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRestorer(firstContentRequester),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                contentPadding = PaddingValues(top = 6.dp, bottom = 24.dp, start = 4.dp, end = 4.dp),
+                            ) {
+                                gridItemsIndexed(
+                                    items = uiState.favoriteChannels,
+                                    key = { _, card -> card.channel.id },
+                                ) { index, card ->
+                                    FavoriteChannelCard(
+                                        item = card,
+                                        modifier = if (index == 0) {
                                             Modifier
-                                                .focusRequester(watchlistFirstRequester)
-                                                .focusProperties { left = railFocusRequester }
+                                                .focusRequester(firstContentRequester)
+                                                .focusProperties {
+                                                    left = railFocusRequester
+                                                    up = contentFocusRequester
+                                                }
+                                        } else if (index < 3) {
+                                            Modifier.focusProperties { up = contentFocusRequester }
                                         } else {
                                             Modifier
                                         },
-                                    ),
-                                onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
-                                onQuickActions = {
-                                    lastQuickActionRequester = itemRequester
-                                    quickActionTarget = VodQuickActionTarget(
-                                        tmdbId = item.tmdbId,
-                                        mediaType = item.mediaType,
-                                        title = item.title,
-                                        subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
-                                        posterUrl = item.posterUrl,
-                                        backdropUrl = item.backdropUrl,
-                                        releaseYear = item.yearLabel,
-                                        rawRating = item.rawRating,
-                                        isResume = item.progressFraction > 0.01f,
+                                        onClick = { onLaunchPlayback(card.playbackRequest) },
                                     )
-                                },
+                                }
+                            }
+                        }
+                    }
+
+                    WatchlistTab.CONTINUE_WATCHING -> {
+                        if (uiState.continueWatching.isEmpty()) {
+                            FavoritesEmptyCtaCard(
+                                title = "No In-Progress Playback Yet",
+                                description = "Start watching a movie or episode to resume right where you left off.",
+                                actionLabel = "Browse Movies",
+                                icon = Icons.Rounded.Movie,
+                                accentColor = NexTVAmber,
+                                modifier = Modifier
+                                    .focusRequester(firstContentRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = contentFocusRequester
+                                    },
+                                onClick = onOpenMovies,
                             )
+                        } else {
+                            LazyRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRestorer(firstContentRequester),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                contentPadding = PaddingValues(top = 8.dp, start = 4.dp, end = 4.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = uiState.continueWatching,
+                                    key = { _, item -> item.mediaKey },
+                                ) { index, item ->
+                                    val itemRequester = cardRequesters.getOrPut("cw:${item.mediaKey}") { FocusRequester() }
+                                    ContinueWatchingCard(
+                                        item = item,
+                                        playModifier = Modifier
+                                            .focusRequester(itemRequester)
+                                            .then(
+                                                if (index == 0) {
+                                                    Modifier
+                                                        .focusRequester(firstContentRequester)
+                                                        .focusProperties {
+                                                            left = railFocusRequester
+                                                            up = contentFocusRequester
+                                                        }
+                                                } else {
+                                                    Modifier.focusProperties { up = contentFocusRequester }
+                                                },
+                                            )
+                                            .tvLongPressAndMenu(
+                                                onTrigger = {
+                                                    lastQuickActionRequester = itemRequester
+                                                    quickActionTarget = VodQuickActionTarget(
+                                                        tmdbId = item.tmdbId?.toLong() ?: 0L,
+                                                        mediaType = item.mediaType,
+                                                        title = item.title,
+                                                        subtitle = item.remainingLabel,
+                                                        posterUrl = item.posterUrl,
+                                                        backdropUrl = item.posterUrl,
+                                                        continueWatchingMediaKey = item.mediaKey,
+                                                        isResume = true,
+                                                        seasonNumber = item.seasonNumber,
+                                                        episodeNumber = item.episodeNumber,
+                                                    )
+                                                },
+                                            ),
+                                        clearModifier = Modifier.focusProperties { up = contentFocusRequester },
+                                        onPlay = { onLaunchPlayback(item.playbackRequest) },
+                                        onRemove = { viewModel.removeWatchProgress(item.mediaKey) },
+                                    )
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-    }
 
         quickActionTarget?.let { target ->
             val watchedKey = when {
@@ -399,23 +470,30 @@ fun FavoritesScreen(
 private fun ContinueWatchingCard(
     item: ContinueWatchingCardUi,
     playModifier: Modifier,
+    clearModifier: Modifier,
     onPlay: () -> Unit,
     onRemove: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(12.dp)
-    val btnShape = RoundedCornerShape(8.dp)
+    val cardShape = RoundedCornerShape(10.dp)
+    val btnShape = RoundedCornerShape(10.dp)
+    var isPlayFocused by remember { mutableStateOf(false) }
+    var isClearFocused by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
-            .width(256.dp)
+            .width(268.dp)
             .clip(cardShape)
-            .background(NexTVSurface)
-            .border(1.dp, NexTVBorder, cardShape),
+            .background(Color(0xFF101216))
+            .border(
+                CinematicGlass.TopLitGlassStrokeWidth,
+                CinematicGlass.TopLitGlassBorderBrush,
+                cardShape,
+            ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(92.dp),
+                .height(112.dp),
         ) {
             NexTVAsyncImage(
                 url = item.posterUrl,
@@ -431,7 +509,7 @@ private fun ContinueWatchingCard(
                         Brush.verticalGradient(
                             colors = listOf(
                                 Color.Transparent,
-                                NexTVBackground.copy(alpha = 0.88f),
+                                Color(0xE008090C),
                             ),
                         ),
                     ),
@@ -449,12 +527,13 @@ private fun ContinueWatchingCard(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
                     .fillMaxWidth()
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 Text(
                     text = item.title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -472,7 +551,7 @@ private fun ContinueWatchingCard(
                     Text(
                         text = item.remainingLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = NexTVTextSecondary,
+                        color = CinematicGlass.MutedMeta,
                     )
                 }
             }
@@ -482,7 +561,7 @@ private fun ContinueWatchingCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(3.dp)
-                .background(NexTVBorder),
+                .background(Color(0x1FFFFFFF)),
         ) {
             Box(
                 modifier = Modifier
@@ -495,25 +574,44 @@ private fun ContinueWatchingCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Surface(
                 onClick = onPlay,
                 modifier = playModifier
                     .weight(1f)
-                    .height(34.dp),
+                    .height(36.dp)
+                    .appleTvFocusBloom(
+                        isFocused = isPlayFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.03f,
+                        maxAlpha = 0.24f,
+                        spread = 7.dp,
+                    )
+                    .onFocusChanged { isPlayFocused = it.isFocused },
                 shape = ClickableSurfaceDefaults.shape(shape = btnShape),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = NexTVAmber.copy(alpha = 0.2f),
-                    contentColor = NexTVAmber,
-                    focusedContainerColor = NexTVAmber,
-                    focusedContentColor = NexTVBackground,
+                    containerColor = Color(0xFFF5F7FA),
+                    contentColor = CinematicGlass.ObsidianGround,
+                    focusedContainerColor = Color.White,
+                    focusedContentColor = CinematicGlass.ObsidianGround,
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, NexTVAmber), shape = btnShape),
-                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = btnShape),
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.TopLitGlassStrokeWidth,
+                            Color.White.copy(alpha = 0.65f),
+                        ),
+                        shape = btnShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = btnShape,
+                    ),
                 ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -526,27 +624,47 @@ private fun ContinueWatchingCard(
                         modifier = Modifier.size(16.dp),
                     )
                     Text(
-                        text = "Play",
+                        text = "Resume",
                         style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.SemiBold,
                     )
                 }
             }
 
             Surface(
                 onClick = onRemove,
-                modifier = Modifier.size(width = 76.dp, height = 34.dp),
+                modifier = clearModifier
+                    .size(width = 76.dp, height = 36.dp)
+                    .appleTvFocusBloom(
+                        isFocused = isClearFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.03f,
+                        maxAlpha = 0.20f,
+                        spread = 7.dp,
+                    )
+                    .onFocusChanged { isClearFocused = it.isFocused },
                 shape = ClickableSurfaceDefaults.shape(shape = btnShape),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = NexTVBackground,
+                    containerColor = Color(0x14FFFFFF),
                     contentColor = NexTVTextSecondary,
-                    focusedContainerColor = NexTVLiveRed,
-                    focusedContentColor = NexTVTextPrimary,
+                    focusedContainerColor = Color(0x28FFFFFF),
+                    focusedContentColor = Color.White,
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = btnShape),
-                    focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = btnShape),
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.TopLitGlassBorderBrush,
+                        ),
+                        shape = btnShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = btnShape,
+                    ),
                 ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
             ) {
                 Row(
                     modifier = Modifier.fillMaxSize(),
@@ -561,7 +679,7 @@ private fun ContinueWatchingCard(
                     Text(
                         text = "Clear",
                         style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -576,22 +694,43 @@ private fun FavoriteChannelCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 216.dp, height = 108.dp),
+        modifier = modifier
+            .height(112.dp)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.025f,
+                maxAlpha = 0.22f,
+                spread = 8.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
+            containerColor = Color(0xFF101216),
             contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            focusedContainerColor = Color(0xFF1B1E24),
+            focusedContentColor = Color.White,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Column(
             modifier = Modifier
@@ -611,30 +750,22 @@ private fun FavoriteChannelCard(
                     fallbackLabel = item.channel.effectiveName,
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(RoundedCornerShape(6.dp)),
+                        .clip(RoundedCornerShape(7.dp)),
                 )
                 Text(
                     text = item.channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(5.dp))
-                        .background(NexTVLiveRed.copy(alpha = 0.2f))
-                        .border(1.dp, NexTVLiveRed.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = "LIVE",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = NexTVLiveRed,
-                    )
-                }
+                CinematicMicroBadge(
+                    text = "LIVE",
+                    fillColor = NexTVLiveRed.copy(alpha = 0.25f),
+                    borderColor = NexTVLiveRed.copy(alpha = 0.72f),
+                )
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -648,7 +779,7 @@ private fun FavoriteChannelCard(
                 Text(
                     text = item.programSubtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = NexTVTextSecondary,
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -659,7 +790,7 @@ private fun FavoriteChannelCard(
                     .fillMaxWidth()
                     .height(3.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(NexTVBorder),
+                    .background(Color(0x1FFFFFFF)),
             ) {
                 if (item.hasGuideData && item.progressFraction > 0f) {
                     Box(
@@ -685,95 +816,80 @@ private fun FavoritesEmptyCtaCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.015f,
+                maxAlpha = 0.20f,
+                spread = 7.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = NexTVSurface,
+            containerColor = Color(0xFF101216),
             contentColor = NexTVTextPrimary,
-            focusedContainerColor = NexTVSurfaceElevated,
-            focusedContentColor = NexTVTextPrimary,
+            focusedContainerColor = Color(0xFF1B1E24),
+            focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 18.dp, vertical = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
                 tint = accentColor,
-                modifier = Modifier.size(24.dp),
+                modifier = Modifier.size(22.dp),
             )
             Column(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                 )
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = actionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = accentColor,
-            )
-        }
-    }
-}
-
-@Composable
-private fun FavoritesSectionHeader(
-    title: String,
-    accentColor: Color,
-    trailingLabel: String? = null,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(width = 4.dp, height = 14.dp)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(accentColor),
-            )
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                color = NexTVTextPrimary,
-            )
-        }
-        if (!trailingLabel.isNullOrBlank()) {
-            Text(
-                text = trailingLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = NexTVTextSecondary,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                fontWeight = FontWeight.Medium,
+                color = Color.White,
             )
         }
     }

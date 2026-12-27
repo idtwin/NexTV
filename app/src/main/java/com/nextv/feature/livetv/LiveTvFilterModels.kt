@@ -84,6 +84,7 @@ object LiveTvFilterEngine {
         categories: List<CategoryEntity>,
         channels: List<ChannelEntity>,
         profileId: String?,
+        pinnedCategories: List<String> = emptyList(),
     ): List<LiveTvCategoryItem> {
         val scoped = ActiveIptvFilter.filter(
             sources = sources,
@@ -91,7 +92,7 @@ object LiveTvFilterEngine {
             channels = channels,
             activeProfileId = profileId,
         )
-        return buildCategoryItems(scoped.categories, scoped.channels)
+        return buildCategoryItems(scoped.categories, scoped.channels, pinnedCategories)
     }
 
     fun filterAndSort(
@@ -101,6 +102,7 @@ object LiveTvFilterEngine {
         activeProgramTitlesByChannelId: Map<Long, String>,
         filter: LiveTvFilterState,
         searchQuery: String,
+        pinnedCategories: List<String> = emptyList(),
     ): LiveTvFilterResult {
         val scoped = ActiveIptvFilter.filter(
             sources = sources,
@@ -109,7 +111,7 @@ object LiveTvFilterEngine {
             activeProfileId = filter.profileId,
         )
         val profileChannels = scoped.channels
-        val categoryItems = buildCategoryItems(scoped.categories, profileChannels)
+        val categoryItems = buildCategoryItems(scoped.categories, profileChannels, pinnedCategories)
 
         val resolvedCategoryId = if (categoryItems.any { it.id == filter.categoryId }) {
             filter.categoryId
@@ -185,12 +187,35 @@ object LiveTvFilterEngine {
     private fun buildCategoryItems(
         dbCategories: List<CategoryEntity>,
         allChannels: List<ChannelEntity>,
+        pinnedCategories: List<String> = emptyList(),
     ): List<LiveTvCategoryItem> {
         val countsByCat = allChannels
             .mapNotNull { it.categoryId }
             .groupingBy { it }
             .eachCount()
         val favoritesCount = allChannels.count { it.isFavorite }
+        val pinnedSet = pinnedCategories
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .toSet()
+
+        val eligible = dbCategories.mapNotNull { cat ->
+            val count = countsByCat[cat.id] ?: 0
+            if (count > 0 || cat.type.equals("LIVE", ignoreCase = true)) {
+                val isPinned = cat.name.trim().lowercase() in pinnedSet
+                LiveTvCategoryItem(
+                    id = cat.id,
+                    name = cat.name,
+                    channelCount = count,
+                    isPinned = isPinned,
+                )
+            } else {
+                null
+            }
+        }
+        val (pinnedItems, unpinnedItems) = eligible.partition { it.isPinned }
+        val orderedCategories = pinnedItems.sortedBy { it.name.lowercase() } +
+            unpinnedItems.sortedBy { it.name.lowercase() }
 
         return buildList {
             add(
@@ -207,18 +232,7 @@ object LiveTvFilterEngine {
                     channelCount = favoritesCount,
                 ),
             )
-            dbCategories.forEach { cat ->
-                val count = countsByCat[cat.id] ?: 0
-                if (count > 0 || cat.type.equals("LIVE", ignoreCase = true)) {
-                    add(
-                        LiveTvCategoryItem(
-                            id = cat.id,
-                            name = cat.name,
-                            channelCount = count,
-                        ),
-                    )
-                }
-            }
+            addAll(orderedCategories)
         }
     }
 }

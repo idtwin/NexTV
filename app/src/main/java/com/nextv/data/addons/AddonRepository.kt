@@ -291,8 +291,15 @@ class AddonRepository internal constructor(
                                 manifestOrBaseUrl = addon.manifestUrl,
                                 type = type,
                                 id = id,
-                            )
+                            ).map { sub ->
+                                sub.copy(
+                                    addonId = sub.addonId.ifBlank { addon.id },
+                                    addonName = sub.addonName.ifBlank { addon.name },
+                                )
+                            }
                         }
+                    } catch (_: TimeoutCancellationException) {
+                        emptyList()
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (_: Throwable) {
@@ -302,9 +309,7 @@ class AddonRepository internal constructor(
             }.awaitAll().flatten()
         }
 
-        return collected
-            .filter { it.url.isNotBlank() }
-            .distinctBy { it.url.trim() }
+        return StremioSubtitleUtils.filterAndPrioritize(collected)
     }
 
     suspend fun getCatalogOptions(mediaType: String): List<StremioCatalogOption> {

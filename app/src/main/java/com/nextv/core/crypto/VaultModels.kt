@@ -21,6 +21,27 @@ enum class SubtitleScale {
     SMALL,
     MEDIUM,
     LARGE,
+    EXTRA_LARGE,
+}
+
+@Serializable
+enum class SubtitleColorPreset {
+    WHITE,
+    SOFT_YELLOW,
+}
+
+@Serializable
+enum class SubtitleEdgeStyle {
+    DROP_SHADOW,
+    OUTLINE,
+    NONE,
+}
+
+@Serializable
+enum class VideoAspectRatioMode {
+    FIT,
+    ZOOM,
+    FILL,
 }
 
 @Serializable
@@ -148,6 +169,12 @@ data class PlaybackPrefs(
     val preferredQuality: SmartQualityPref = SmartQualityPref.UHD_4K_HDR,
     val maxFileSizeGb: Int = 25,
     val excludeCamRips: Boolean = true,
+    val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+    val subtitleEdgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.DROP_SHADOW,
+    val subtitleBackgroundOpacity: Int = 70,
+    val subtitleBottomPaddingFraction: Float = 0.08f,
+    val defaultAspectRatio: VideoAspectRatioMode = VideoAspectRatioMode.FIT,
+    val pinnedLiveCategories: List<String> = emptyList(),
 )
 
 /**

@@ -57,6 +57,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Text
+import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.player.ui.CinematicChannelDrawer
 import com.nextv.player.ui.CinematicErrorOverlay
 import com.nextv.player.ui.CinematicGlassTokens
@@ -316,6 +317,10 @@ fun PlayerScreen(
                 viewModel.zapRelative(action.delta)
                 true
             }
+            PlayerKeyAction.FlipPreviousChannel -> {
+                viewModel.flipToPreviousChannel()
+                true
+            }
             PlayerKeyAction.OpenChannelSwitcher -> {
                 viewModel.toggleChannelDrawer(true)
                 true
@@ -482,7 +487,11 @@ fun PlayerScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .focusProperties { canFocus = false },
-                    contentScale = ContentScale.Fit,
+                    contentScale = if (isSidePip) {
+                        ContentScale.Fit
+                    } else {
+                        uiState.aspectRatioMode.toContentScale()
+                    },
                     keepContentOnReset = false,
                     shutter = {
                         Box(
@@ -533,15 +542,19 @@ fun PlayerScreen(
         }
 
         if (uiState.cues.isNotEmpty()) {
+            val baseUserPadding = (540f * uiState.subtitleBottomPaddingFraction.coerceIn(0.03f, 0.25f)).dp
             val bottomOffset = when {
-                uiMode == PlayerUiMode.HUD_VISIBLE -> 176.dp
-                quickSeekShowMiniProgress && quickSeekDeltaMs != 0L -> 108.dp
-                uiState.isLive && uiState.showLiveInfoBanner -> 172.dp
-                else -> 46.dp
+                uiMode == PlayerUiMode.HUD_VISIBLE -> maxOf(176.dp, baseUserPadding)
+                quickSeekShowMiniProgress && quickSeekDeltaMs != 0L -> maxOf(108.dp, baseUserPadding)
+                uiState.isLive && uiState.showLiveInfoBanner -> maxOf(172.dp, baseUserPadding)
+                else -> baseUserPadding
             }
             CinematicSubtitlesOverlay(
                 cues = uiState.cues,
                 scale = uiState.subtitleScale,
+                colorPreset = uiState.subtitleColor,
+                edgeStyle = uiState.subtitleEdgeStyle,
+                backgroundOpacity = uiState.subtitleBackgroundOpacity,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(start = 72.dp, end = 72.dp, bottom = bottomOffset),
@@ -655,10 +668,18 @@ fun PlayerScreen(
                     hudInteractionTick += 1
                 },
                 onOpenChannels = { viewModel.toggleChannelDrawer(true) },
+                onFlipPreviousChannel = {
+                    viewModel.flipToPreviousChannel()
+                    hudInteractionTick += 1
+                },
                 onOpenTvGuide = {
                     if (viewModel.minimizeToEpgPiP()) {
                         onOpenTvGuide()
                     }
+                },
+                onCycleAspectRatio = {
+                    viewModel.cycleAspectRatio()
+                    hudInteractionTick += 1
                 },
                 onOpenAudioSheet = { viewModel.openTrackPicker(TrackPickerTab.AUDIO) },
                 onOpenSubtitleSheet = { viewModel.openTrackPicker(TrackPickerTab.SUBTITLES) },
@@ -688,12 +709,15 @@ fun PlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = uiState.skipToastMessage != null,
+            visible = uiState.skipToastMessage != null &&
+                !uiState.showTrackPicker &&
+                !uiState.showChannelDrawer &&
+                !uiState.nextEpisodePicker.isOpen,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(top = 30.dp, end = 40.dp),
+                .align(Alignment.TopCenter)
+                .padding(top = 26.dp),
         ) {
             uiState.skipToastMessage?.let { msg ->
                 CinematicSkipToast(message = msg)
@@ -745,15 +769,36 @@ fun PlayerScreen(
         if (uiState.showTrackPicker) {
             CinematicTrackSheet(
                 selectedTab = uiState.selectedTrackTab,
+                isLive = uiState.isLive,
                 audioTracks = uiState.audioTracks,
                 subtitleTracks = uiState.subtitleTracks,
                 subtitleScale = uiState.subtitleScale,
+                subtitleColor = uiState.subtitleColor,
+                subtitleEdgeStyle = uiState.subtitleEdgeStyle,
+                subtitleBackgroundOpacity = uiState.subtitleBackgroundOpacity,
+                subtitleBottomPaddingFraction = uiState.subtitleBottomPaddingFraction,
+                subtitleDelayMs = uiState.subtitleDelayMs,
+                audioDelayMs = uiState.audioDelayMs,
+                onlineSubtitles = uiState.onlineSubtitles,
+                isLoadingOnlineSubtitles = uiState.isLoadingOnlineSubtitles,
+                onlineSubtitlesError = uiState.onlineSubtitlesError,
+                activeExternalSubtitleUrl = uiState.activeExternalSubtitleUrl,
                 liveCues = uiState.cues,
                 tabFocusRequester = trackTabRequester,
                 onSelectTab = viewModel::selectTrackTab,
                 onSelectAudio = viewModel::selectAudioTrack,
                 onSelectSubtitle = viewModel::selectSubtitleTrack,
                 onSelectSubtitleScale = viewModel::updateSubtitleScale,
+                onSelectSubtitleColor = viewModel::updateSubtitleColor,
+                onSelectSubtitleEdgeStyle = viewModel::updateSubtitleEdgeStyle,
+                onSelectSubtitleBackgroundOpacity = viewModel::updateSubtitleBackgroundOpacity,
+                onSelectSubtitleBottomPadding = viewModel::updateSubtitleBottomPaddingFraction,
+                onAdjustSubtitleDelay = viewModel::adjustSubtitleDelay,
+                onResetSubtitleDelay = viewModel::resetSubtitleDelay,
+                onAdjustAudioDelay = viewModel::adjustAudioDelay,
+                onResetAudioDelay = viewModel::resetAudioDelay,
+                onFetchOnlineSubtitles = { viewModel.fetchOnlineSubtitles(force = true) },
+                onSelectExternalSubtitle = viewModel::selectExternalSubtitle,
                 onClose = {
                     viewModel.toggleTrackPicker(false)
                     if (hudVisible) {
@@ -830,6 +875,12 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+private fun VideoAspectRatioMode.toContentScale(): ContentScale = when (this) {
+    VideoAspectRatioMode.FIT -> ContentScale.Fit
+    VideoAspectRatioMode.ZOOM -> ContentScale.Crop
+    VideoAspectRatioMode.FILL -> ContentScale.FillBounds
 }
 
 private const val HUD_AUTO_HIDE_MS = 5_000L
