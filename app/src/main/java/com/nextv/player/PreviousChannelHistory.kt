@@ -28,6 +28,26 @@ class PreviousChannelHistory {
         return prev.takeIf { it.id != currentChannel?.id }
     }
 
+    fun removeChannel(channelId: Long) {
+        if (previousChannel?.id == channelId) {
+            previousChannel = null
+        }
+        if (currentChannel?.id == channelId) {
+            currentChannel = null
+        }
+    }
+
+    fun pruneNotIn(visibleChannelIds: Set<Long>) {
+        val prev = previousChannel
+        if (prev != null && prev.id !in visibleChannelIds) {
+            previousChannel = null
+        }
+        val curr = currentChannel
+        if (curr != null && curr.id !in visibleChannelIds) {
+            currentChannel = null
+        }
+    }
+
     fun reset() {
         currentChannel = null
         previousChannel = null

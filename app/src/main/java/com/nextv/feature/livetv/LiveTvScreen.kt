@@ -33,6 +33,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -62,18 +63,26 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.AssignEpgGuideDialog
+import com.nextv.ui.components.ChannelQuickActionTarget
+import com.nextv.ui.components.ChannelQuickActionsSheet
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.ObsidianActionSheetDialog
 import com.nextv.ui.components.ObsidianActionSheetOption
 import com.nextv.ui.components.ObsidianBrowseHeaderBar
+import com.nextv.ui.components.ObsidianCenterToast
 import com.nextv.ui.components.ObsidianFilterDrawer
 import com.nextv.ui.components.ObsidianInlineSearchOverlay
 import com.nextv.ui.components.SettingsHairlineActionRow
 import com.nextv.ui.components.SettingsHairlineSelectRow
 import com.nextv.ui.components.SettingsHairlineToggleRow
 import com.nextv.ui.components.tvLongPressAndMenu
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
@@ -111,6 +120,7 @@ fun LiveTvScreen(
         return
     }
 
+    val coroutineScope = rememberCoroutineScope()
     var isFilterDrawerOpen by remember { mutableStateOf(false) }
     var wasFilterDrawerOpen by remember { mutableStateOf(false) }
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
@@ -120,10 +130,26 @@ fun LiveTvScreen(
     var focusedCategoryItem by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
     var lastCategoryPinRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var wasCategoryPinOpen by remember { mutableStateOf(false) }
+    var focusedChannelRow by remember { mutableStateOf<LiveTvChannelRowUi?>(null) }
+    var channelQuickActionTarget by remember { mutableStateOf<ChannelQuickActionTarget?>(null) }
+    var lastChannelActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasChannelActionOpen by remember { mutableStateOf(false) }
+    var assignEpgTarget by remember { mutableStateOf<ChannelEntity?>(null) }
+    var assignEpgEntries by remember { mutableStateOf<List<XmltvChannelEntry>>(emptyList()) }
+    var wasAssignEpgOpen by remember { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+    var pendingRemovalFocus by remember { mutableStateOf<Triple<Long, Long?, Boolean>?>(null) }
 
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
     val clearFiltersRequester = remember { FocusRequester() }
+
+    LaunchedEffect(toastMessage) {
+        if (!toastMessage.isNullOrBlank()) {
+            delay(2_400L)
+            toastMessage = null
+        }
+    }
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
@@ -224,24 +250,88 @@ fun LiveTvScreen(
         }
     }
     val entryOnHeader = !hasSearchMatches && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
-    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen || categoryPinTarget != null
+    val isInWindowOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val isAnyOverlayOpen = isInWindowOverlayOpen ||
+        categoryPinTarget != null ||
+        channelQuickActionTarget != null ||
+        assignEpgTarget != null
+
+    LaunchedEffect(channelQuickActionTarget, assignEpgTarget, pendingRemovalFocus) {
+        val quickOpen = channelQuickActionTarget != null
+        val assignOpen = assignEpgTarget != null
+        if ((wasChannelActionOpen || wasAssignEpgOpen) && !quickOpen && !assignOpen && pendingRemovalFocus == null) {
+            delay(60L)
+            withFrameNanos { }
+            val candidates = listOfNotNull(
+                lastChannelActionRequester,
+                targetChannelRequester,
+                activeCategoryRequester,
+            )
+            for (target in candidates) {
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasChannelActionOpen = quickOpen
+        wasAssignEpgOpen = assignOpen
+    }
+
+    LaunchedEffect(uiState.channels, pendingRemovalFocus, isAnyOverlayOpen) {
+        val pending = pendingRemovalFocus ?: return@LaunchedEffect
+        if (isAnyOverlayOpen) return@LaunchedEffect
+        val (removedId, survivingId, fallbackToCategory) = pending
+        if (uiState.channels.any { it.channel.id == removedId }) return@LaunchedEffect
+        pendingRemovalFocus = null
+        val target = when {
+            !fallbackToCategory && survivingId != null ->
+                channelRowRequesters[survivingId] ?: targetChannelRequester ?: activeCategoryRequester
+            else -> activeCategoryRequester
+        }
+        withFrameNanos { }
+        runCatching { target.requestFocus() }
+        delay(80L)
+        withFrameNanos { }
+        val focusLanded = if (!fallbackToCategory && survivingId != null) {
+            focusedChannelRow?.channel?.id == survivingId
+        } else {
+            focusedCategoryItem?.id == uiState.selectedCategoryId
+        }
+        if (!focusLanded) {
+            val retryTarget = if (!fallbackToCategory && survivingId != null) {
+                channelRowRequesters[survivingId] ?: targetChannelRequester ?: activeCategoryRequester
+            } else {
+                activeCategoryRequester
+            }
+            runCatching { retryTarget.requestFocus() }
+        }
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NexTVBackground)
             .onPreviewKeyEvent { keyEvent ->
-                if (!isOverlayOpen &&
+                if (!isAnyOverlayOpen &&
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.key == Key.Menu
                 ) {
+                    val activeRow = focusedChannelRow
                     val focusedRealCat = focusedCategoryItem?.takeIf { it.id > 0L }
-                    if (focusedRealCat != null) {
-                        lastCategoryPinRequester = categoryRequesters[focusedRealCat.id]
-                        categoryPinTarget = focusedRealCat
-                    } else {
-                        drawerRestoreTarget = filterButtonRequester
-                        isFilterDrawerOpen = true
+                    when {
+                        activeRow != null -> {
+                            lastChannelActionRequester = channelRowRequesters[activeRow.channel.id]
+                            channelQuickActionTarget = ChannelQuickActionTarget(
+                                channel = activeRow.channel,
+                                playbackRequest = activeRow.playbackRequest,
+                            )
+                        }
+                        focusedRealCat != null -> {
+                            lastCategoryPinRequester = categoryRequesters[focusedRealCat.id]
+                            categoryPinTarget = focusedRealCat
+                        }
+                        else -> {
+                            drawerRestoreTarget = filterButtonRequester
+                            isFilterDrawerOpen = true
+                        }
                     }
                     true
                 } else {
@@ -252,7 +342,7 @@ fun LiveTvScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isOverlayOpen }
+                .focusProperties { canFocus = !isInWindowOverlayOpen }
                 .padding(horizontal = 20.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -441,13 +531,33 @@ fun LiveTvScreen(
                                         .onFocusChanged { focusState ->
                                             if (focusState.isFocused) {
                                                 lastFocusedChannelId = row.channel.id
+                                                focusedChannelRow = row
+                                            } else if (focusedChannelRow?.channel?.id == row.channel.id) {
+                                                focusedChannelRow = null
                                             }
-                                        },
+                                        }
+                                        .tvLongPressAndMenu(
+                                            enabled = true,
+                                            onTrigger = {
+                                                lastChannelActionRequester = rowRequester
+                                                channelQuickActionTarget = ChannelQuickActionTarget(
+                                                    channel = row.channel,
+                                                    playbackRequest = row.playbackRequest,
+                                                )
+                                            },
+                                        ),
                                     onPlay = { onLaunchPlayback(row.playbackRequest) },
                                     onToggleFavorite = {
                                         viewModel.toggleFavorite(
                                             channelId = row.channel.id,
                                             isCurrentlyFavorite = row.channel.isFavorite,
+                                        )
+                                    },
+                                    onQuickActions = {
+                                        lastChannelActionRequester = rowRequester
+                                        channelQuickActionTarget = ChannelQuickActionTarget(
+                                            channel = row.channel,
+                                            playbackRequest = row.playbackRequest,
                                         )
                                     },
                                 )
@@ -612,6 +722,69 @@ fun LiveTvScreen(
                 onDismiss = { categoryPinTarget = null },
             )
         }
+
+        channelQuickActionTarget?.let { target ->
+            ChannelQuickActionsSheet(
+                target = target,
+                onPlay = { onLaunchPlayback(target.playbackRequest) },
+                onToggleFavorite = {
+                    viewModel.toggleFavorite(
+                        channelId = target.channel.id,
+                        isCurrentlyFavorite = target.channel.isFavorite,
+                    )
+                },
+                onAssignEpg = {
+                    val ch = target.channel
+                    assignEpgTarget = ch
+                    coroutineScope.launch {
+                        assignEpgEntries = viewModel.loadAssignableEpgChannels(ch.effectiveName)
+                    }
+                },
+                onRemoveFromPlaylist = {
+                    val ch = target.channel
+                    val currentList = uiState.channels
+                    val idx = currentList.indexOfFirst { it.channel.id == ch.id }
+                    val survivingId = if (idx >= 0) {
+                        currentList.getOrNull(idx + 1)?.channel?.id
+                            ?: currentList.getOrNull(idx - 1)?.channel?.id
+                    } else {
+                        null
+                    }
+                    lastFocusedChannelId = survivingId
+                    pendingRemovalFocus = Triple(ch.id, survivingId, survivingId == null)
+                    focusedChannelRow = null
+                    viewModel.hideChannel(ch.id)
+                    toastMessage = "Removed \"${ch.effectiveName}\""
+                },
+                onDismiss = { channelQuickActionTarget = null },
+            )
+        }
+
+        assignEpgTarget?.let { targetChannel ->
+            AssignEpgGuideDialog(
+                channel = targetChannel,
+                entries = assignEpgEntries,
+                onAssign = { xmltvId ->
+                    viewModel.assignCustomEpgChannelId(targetChannel.id, xmltvId)
+                    toastMessage = "Assigned EPG \"$xmltvId\""
+                },
+                onClearOverride = {
+                    viewModel.assignCustomEpgChannelId(targetChannel.id, null)
+                    toastMessage = "Cleared manual EPG override"
+                },
+                onDismiss = {
+                    assignEpgTarget = null
+                    assignEpgEntries = emptyList()
+                },
+            )
+        }
+
+        ObsidianCenterToast(
+            message = toastMessage,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 14.dp),
+        )
     }
 }
 
@@ -705,6 +878,7 @@ private fun ChannelBrowserRow(
     rowModifier: Modifier = Modifier,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onQuickActions: () -> Unit = {},
 ) {
     val rowShape = RoundedCornerShape(10.dp)
     var isRowFocused by remember { mutableStateOf(false) }
@@ -845,7 +1019,8 @@ private fun ChannelBrowserRow(
                     maxAlpha = 0.22f,
                     spread = 7.dp,
                 )
-                .onFocusChanged { isFavFocused = it.isFocused },
+                .onFocusChanged { isFavFocused = it.isFocused }
+                .tvLongPressAndMenu(enabled = true, onTrigger = onQuickActions),
             shape = ClickableSurfaceDefaults.shape(shape = favShape),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = Color(0xFF101216),

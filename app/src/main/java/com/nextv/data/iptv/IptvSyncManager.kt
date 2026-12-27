@@ -1,5 +1,6 @@
 package com.nextv.data.iptv
 
+import android.content.Context
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
 import com.nextv.core.crypto.PlaybackPrefs
@@ -15,12 +16,14 @@ import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
 import javax.inject.Inject
@@ -41,6 +44,9 @@ sealed interface IptvSyncState {
         val accountStatus: String? = null,
         val accountExpiryEpochSeconds: Long? = null,
         val profileId: String? = null,
+        val matchedChannelCount: Int = 0,
+        val visibleChannelCount: Int = 0,
+        val epgMatchSummary: String? = null,
     ) : IptvSyncState
 
     data class Error(
@@ -68,10 +74,13 @@ class IptvSyncManager internal constructor(
     private val xmltvParser: XmltvStreamingParser,
     private val nowProvider: () -> Long,
     private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
+    private val cacheDirProvider: () -> File = { File(System.getProperty("java.io.tmpdir") ?: ".") },
+    private val epgChannelIndex: EpgXmltvChannelIndex = EpgXmltvChannelIndex(),
 ) : IptvRepositoryContract {
 
     @Inject
     constructor(
+        @ApplicationContext context: Context,
         vaultRepository: VaultRepository,
         iptvSourceDao: IptvSourceDao,
         categoryDao: CategoryDao,
@@ -82,6 +91,7 @@ class IptvSyncManager internal constructor(
         m3uParser: M3uStreamingParser,
         xmltvParser: XmltvStreamingParser,
         localM3uPlaylistStore: LocalM3uPlaylistStore,
+        epgChannelIndex: EpgXmltvChannelIndex,
     ) : this(
         vaultRepository = vaultRepository,
         iptvSourceDao = iptvSourceDao,
@@ -94,6 +104,8 @@ class IptvSyncManager internal constructor(
         xmltvParser = xmltvParser,
         nowProvider = System::currentTimeMillis,
         localM3uPlaylistStore = localM3uPlaylistStore,
+        cacheDirProvider = { context.cacheDir },
+        epgChannelIndex = epgChannelIndex,
     )
 
     private val syncMutex = Mutex()
@@ -114,6 +126,7 @@ class IptvSyncManager internal constructor(
 
     suspend fun clearEpgAndReset() {
         epgProgramDao.deleteAll()
+        epgChannelIndex.clear()
         _syncState.value = IptvSyncState.Idle
         _syncingProfileId.value = null
     }
@@ -191,6 +204,8 @@ class IptvSyncManager internal constructor(
 
             var totalChannels = 0
             var totalPrograms = 0
+            var totalMatched = 0
+            var totalVisible = 0
             val warnings = mutableListOf<String>()
             var lastAccountStatus: String? = null
             var lastAccountExpiry: Long? = null
@@ -213,6 +228,8 @@ class IptvSyncManager internal constructor(
                     anySuccess = true
                     totalChannels += outcome.channelCount
                     totalPrograms += outcome.programCount
+                    totalMatched += outcome.matchedChannelCount
+                    totalVisible += outcome.visibleChannelCount
                     lastSyncedAt = outcome.syncedAtEpochMillis
                     if (!outcome.warning.isNullOrBlank()) {
                         warnings.add(
@@ -238,6 +255,11 @@ class IptvSyncManager internal constructor(
             }
 
             if (anySuccess) {
+                val summary = if (totalVisible > 0 && (totalPrograms > 0 || totalMatched > 0)) {
+                    "EPG matched $totalMatched / $totalVisible channels"
+                } else {
+                    null
+                }
                 _syncState.value = IptvSyncState.Success(
                     channelCount = totalChannels,
                     programCount = totalPrograms,
@@ -246,6 +268,9 @@ class IptvSyncManager internal constructor(
                     accountStatus = lastAccountStatus,
                     accountExpiryEpochSeconds = lastAccountExpiry,
                     profileId = enabledProfiles.singleOrNull()?.id,
+                    matchedChannelCount = totalMatched,
+                    visibleChannelCount = totalVisible,
+                    epgMatchSummary = summary,
                 )
             } else {
                 _syncState.value = IptvSyncState.Error(
@@ -289,6 +314,7 @@ class IptvSyncManager internal constructor(
             IptvMode.M3U -> syncM3uProfile(
                 sourceId = source.id,
                 profile = profile,
+                prefs = prefs,
                 categorySnapshot = categorySnapshot,
                 channelSnapshot = channelSnapshot,
                 epgCoordinator = epgCoordinator,
@@ -398,17 +424,14 @@ class IptvSyncManager internal constructor(
             )
         }
         val epgUrls = buildXmltvUrlList(primaryXmltv, profile.extraXmltvUrls)
-        val epgOutcome = if (epgUrls.isNotEmpty()) {
-            _syncState.value = IptvSyncState.SyncingEpg
-            syncXmltvUrlsNonFatal(
-                epgUrls = epgUrls,
-                nowMillis = nowMillis,
-                offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
-                epgCoordinator = epgCoordinator,
-            )
-        } else {
-            EpgSyncOutcome(programCount = 0, warning = null)
-        }
+        val epgOutcome = syncEpgWaterfall(
+            sourceId = sourceId,
+            providerEpgUrls = epgUrls,
+            prefs = prefs,
+            nowMillis = nowMillis,
+            offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
+            epgCoordinator = epgCoordinator,
+        )
 
         return IptvSyncState.Success(
             channelCount = channelEntities.size,
@@ -418,6 +441,9 @@ class IptvSyncManager internal constructor(
             accountStatus = accountInfo.userInfo?.status,
             accountExpiryEpochSeconds = accountInfo.userInfo?.expDate,
             profileId = profile.id,
+            matchedChannelCount = epgOutcome.matchedChannelCount,
+            visibleChannelCount = epgOutcome.visibleChannelCount,
+            epgMatchSummary = epgOutcome.matchSummary,
         )
     }
 
@@ -429,6 +455,7 @@ class IptvSyncManager internal constructor(
     private suspend fun syncM3uProfile(
         sourceId: Long,
         profile: IptvProfileSecret,
+        prefs: PlaybackPrefs,
         categorySnapshot: CategorySnapshot,
         channelSnapshot: ChannelSnapshot,
         epgCoordinator: EpgClearCoordinator,
@@ -468,17 +495,14 @@ class IptvSyncManager internal constructor(
         } else {
             importOutcome.headerEpgUrls.distinct()
         }
-        val epgOutcome = if (epgUrls.isNotEmpty()) {
-            _syncState.value = IptvSyncState.SyncingEpg
-            syncXmltvUrlsNonFatal(
-                epgUrls = epgUrls,
-                nowMillis = nowMillis,
-                offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
-                epgCoordinator = epgCoordinator,
-            )
-        } else {
-            EpgSyncOutcome(programCount = 0, warning = null)
-        }
+        val epgOutcome = syncEpgWaterfall(
+            sourceId = sourceId,
+            providerEpgUrls = epgUrls,
+            prefs = prefs,
+            nowMillis = nowMillis,
+            offsetMillis = profile.epgTimeOffsetMinutes.toLong() * 60_000L,
+            epgCoordinator = epgCoordinator,
+        )
 
         return IptvSyncState.Success(
             channelCount = importOutcome.channelCount,
@@ -486,6 +510,9 @@ class IptvSyncManager internal constructor(
             syncedAtEpochMillis = nowMillis,
             warning = epgOutcome.warning,
             profileId = profile.id,
+            matchedChannelCount = epgOutcome.matchedChannelCount,
+            visibleChannelCount = epgOutcome.visibleChannelCount,
+            epgMatchSummary = epgOutcome.matchSummary,
         )
     }
 
@@ -576,55 +603,242 @@ class IptvSyncManager internal constructor(
         )
     }
 
-    private suspend fun syncXmltvUrlsNonFatal(
-        epgUrls: List<String>,
+    private suspend fun syncEpgWaterfall(
+        sourceId: Long,
+        providerEpgUrls: List<String>,
+        prefs: PlaybackPrefs,
         nowMillis: Long,
         offsetMillis: Long,
         epgCoordinator: EpgClearCoordinator,
     ): EpgSyncOutcome {
-        var totalPrograms = 0
-        val warnings = mutableListOf<String>()
+        val visibleChannels = channelDao.getBySourceOnce(sourceId)
+            .filterNot { it.isHidden }
+            .toMutableList()
+        val categoryNamesById = categoryDao.getBySourceOnce(sourceId).associate { it.id to it.name }
+        val customBackupUrls = prefs.customBackupEpgUrls
+            .map { it.trim() }
+            .filter {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            .distinct()
 
-        for (epgUrl in epgUrls) {
-            val outcome = syncSingleXmltvNonFatal(
-                epgUrl = epgUrl,
+        val initialDetectedRegions = if (prefs.autoEpgFallbackEnabled && visibleChannels.isNotEmpty()) {
+            AutoEpgCatalog.detectPlaylistRegions(
+                channels = visibleChannels,
+                categoryNamesById = categoryNamesById,
+                maxRegions = AutoEpgCatalog.DEFAULT_MAX_REGIONS,
+            )
+        } else {
+            emptyList()
+        }
+
+        if (providerEpgUrls.isEmpty() && customBackupUrls.isEmpty() && initialDetectedRegions.isEmpty()) {
+            return EpgSyncOutcome(
+                programCount = 0,
+                warning = null,
+                matchedChannelCount = 0,
+                visibleChannelCount = visibleChannels.size,
+                matchSummary = null,
+            )
+        }
+
+        _syncState.value = IptvSyncState.SyncingEpg
+
+        val matchedChannelIds = HashSet<Long>()
+        val fetchedUrls = HashSet<String>()
+        var totalPrograms = 0
+        val providerWarnings = mutableListOf<String>()
+
+        suspend fun runFeed(
+            epgUrl: String,
+            strictChannelFilter: Boolean,
+        ): SingleFeedOutcome {
+            val cleanUrl = epgUrl.trim()
+            if (cleanUrl.isEmpty() || !fetchedUrls.add(cleanUrl.lowercase())) {
+                return SingleFeedOutcome(programCount = 0, warning = null, attempted = false)
+            }
+            return syncSingleXmltvTwoPassNonFatal(
+                epgUrl = cleanUrl,
+                visibleChannels = visibleChannels,
+                categoryNamesById = categoryNamesById,
+                matchedChannelIds = matchedChannelIds,
+                strictChannelFilter = strictChannelFilter,
                 nowMillis = nowMillis,
                 offsetMillis = offsetMillis,
                 epgCoordinator = epgCoordinator,
             )
+        }
+
+        // Stage 1: Provider / explicit XMLTV or M3U header EPG URLs
+        for (epgUrl in providerEpgUrls) {
+            val outcome = runFeed(epgUrl = epgUrl, strictChannelFilter = false)
             totalPrograms += outcome.programCount
             if (!outcome.warning.isNullOrBlank()) {
-                warnings.add(outcome.warning)
+                providerWarnings.add(outcome.warning)
             }
+        }
+
+        // Stage 2: User-configured custom backup XMLTV URLs (for still-unmatched visible channels)
+        if (customBackupUrls.isNotEmpty()) {
+            val unmatchedRemain = visibleChannels.any { it.id !in matchedChannelIds }
+            if (unmatchedRemain) {
+                for (backupUrl in customBackupUrls) {
+                    if (visibleChannels.none { it.id !in matchedChannelIds }) break
+                    val outcome = runFeed(epgUrl = backupUrl, strictChannelFilter = true)
+                    totalPrograms += outcome.programCount
+                }
+            }
+        }
+
+        // Stage 3: Auto-detected regional fallback feeds (top 3 unmatched regions, primary -> mirror)
+        if (prefs.autoEpgFallbackEnabled) {
+            val unmatchedChannels = visibleChannels.filter { it.id !in matchedChannelIds }
+            if (unmatchedChannels.isNotEmpty()) {
+                val regions = AutoEpgCatalog.detectPlaylistRegions(
+                    channels = unmatchedChannels,
+                    categoryNamesById = categoryNamesById,
+                    maxRegions = AutoEpgCatalog.DEFAULT_MAX_REGIONS,
+                )
+                for (regionCode in regions) {
+                    if (visibleChannels.none { it.id !in matchedChannelIds }) break
+                    val feedUrls = AutoEpgCatalog.getUrlsForRegion(regionCode)
+                    for (candidateUrl in feedUrls) {
+                        val outcome = runFeed(epgUrl = candidateUrl, strictChannelFilter = true)
+                        totalPrograms += outcome.programCount
+                        if (outcome.attempted && outcome.warning == null && outcome.programCount > 0) {
+                            break
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!epgCoordinator.hasCleared && totalPrograms == 0 && providerEpgUrls.isNotEmpty()) {
+            epgProgramDao.deleteExpiredBefore(
+                nowMillis - XmltvStreamingParser.TWO_PASS_PAST_WINDOW_MILLIS,
+            )
+        }
+
+        val matchedCount = visibleChannels.count { it.id in matchedChannelIds }
+        val matchSummary = if (visibleChannels.isNotEmpty() && (totalPrograms > 0 || matchedCount > 0)) {
+            "EPG matched $matchedCount / ${visibleChannels.size} channels"
+        } else {
+            null
+        }
+        val finalWarning = if (totalPrograms == 0 && providerWarnings.isNotEmpty()) {
+            providerWarnings.joinToString(" | ")
+        } else {
+            null
         }
 
         return EpgSyncOutcome(
             programCount = totalPrograms,
-            warning = warnings.takeIf { it.isNotEmpty() }?.joinToString(" | "),
+            warning = finalWarning,
+            matchedChannelCount = matchedCount,
+            visibleChannelCount = visibleChannels.size,
+            matchSummary = matchSummary,
         )
     }
 
-    private suspend fun syncSingleXmltvNonFatal(
+    private suspend fun syncSingleXmltvTwoPassNonFatal(
         epgUrl: String,
+        visibleChannels: MutableList<ChannelEntity>,
+        categoryNamesById: Map<Long, String>,
+        matchedChannelIds: MutableSet<Long>,
+        strictChannelFilter: Boolean,
         nowMillis: Long,
         offsetMillis: Long,
         epgCoordinator: EpgClearCoordinator,
-    ): EpgSyncOutcome = try {
+    ): SingleFeedOutcome = try {
         streamingHttpFetcher.getStream(epgUrl) { statusCode, stream ->
             if (statusCode !in 200..299) {
-                return@getStream EpgSyncOutcome(
+                return@getStream SingleFeedOutcome(
                     programCount = 0,
                     warning = "EPG unavailable (HTTP $statusCode); synced channels kept.",
+                    attempted = true,
                 )
             }
-            val totalPrograms = xmltvParser.parse(
+
+            val pendingAutoMatchByXmltvLower = HashMap<String, MutableList<Int>>()
+            val channelsByEffectiveEpgLower = HashMap<String, MutableList<Long>>()
+            visibleChannels.forEach { ch ->
+                ch.effectiveEpgChannelId?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.let { key ->
+                    channelsByEffectiveEpgLower.getOrPut(key) { mutableListOf() }.add(ch.id)
+                }
+            }
+            val matchedChannelIdsInThisFeed = HashSet<Long>()
+            val insertedXmltvIdsLower = HashSet<String>()
+
+            val totalPrograms = xmltvParser.parseTwoPassFromStream(
                 inputStream = stream,
+                cacheDir = cacheDirProvider(),
                 nowEpochMillis = nowMillis,
+                pastWindowMillis = XmltvStreamingParser.TWO_PASS_PAST_WINDOW_MILLIS,
+                futureWindowMillis = XmltvStreamingParser.TWO_PASS_FUTURE_WINDOW_MILLIS,
                 timeOffsetMillis = offsetMillis,
                 batchSize = EPG_BATCH_SIZE,
+                resolveAllowedChannelIds = { scanResult ->
+                    if (scanResult.channels.isNotEmpty()) {
+                        epgChannelIndex.recordChannels(scanResult.channels)
+                    }
+
+                    if (!scanResult.hasExplicitChannelTags) {
+                        if (strictChannelFilter) emptySet() else null
+                    } else {
+                        val candidates = visibleChannels.mapIndexedNotNull { idx, ch ->
+                            val hasManualOverride = !ch.customEpgChannelId.isNullOrBlank()
+                            if (ch.id in matchedChannelIds && !hasManualOverride) {
+                                null
+                            } else {
+                                EpgMatchCandidate(
+                                    channelKey = idx.toString(),
+                                    channelId = ch.id,
+                                    name = ch.effectiveName,
+                                    tvgId = ch.epgChannelId,
+                                    customEpgChannelId = ch.customEpgChannelId,
+                                    groupTitle = ch.categoryId?.let { categoryNamesById[it] },
+                                )
+                            }
+                        }
+
+                        val matchResult = EpgChannelMatcher.match(
+                            candidates = candidates,
+                            xmltvChannels = scanResult.channels,
+                        )
+                        val allowedIds = LinkedHashSet<String>()
+                        matchResult.matchesByChannelKey.values.forEach { match ->
+                            allowedIds.add(match.xmltvChannelId)
+                            val idx = match.channelKey.toIntOrNull() ?: return@forEach
+                            val channel = visibleChannels.getOrNull(idx) ?: return@forEach
+                            val keyLower = match.xmltvChannelId.lowercase()
+                            channelsByEffectiveEpgLower.getOrPut(keyLower) { mutableListOf() }.add(channel.id)
+                            if (match.pass != EpgMatchPass.MANUAL_OVERRIDE &&
+                                channel.customEpgChannelId.isNullOrBlank() &&
+                                channel.epgChannelId != match.xmltvChannelId
+                            ) {
+                                pendingAutoMatchByXmltvLower.getOrPut(keyLower) { mutableListOf() }.add(idx)
+                            }
+                        }
+
+                        // Also keep already-assigned effective EPG IDs present in this feed
+                        val xmltvByLower = scanResult.channels.associateBy { it.id.trim().lowercase() }
+                        visibleChannels.forEach { ch ->
+                            val eff = ch.effectiveEpgChannelId?.trim()?.lowercase() ?: return@forEach
+                            xmltvByLower[eff]?.let { allowedIds.add(it.id) }
+                        }
+
+                        allowedIds
+                    }
+                },
             ) { parsedBatch ->
                 epgCoordinator.prepareForInsert(epgProgramDao)
                 val entities = parsedBatch.map { program ->
+                    val idLower = program.channelId.trim().lowercase()
+                    insertedXmltvIdsLower.add(idLower)
+                    channelsByEffectiveEpgLower[idLower]?.forEach { chId ->
+                        matchedChannelIdsInThisFeed.add(chId)
+                    }
                     EpgProgramEntity(
                         epgChannelId = program.channelId,
                         title = program.title,
@@ -637,19 +851,36 @@ class IptvSyncManager internal constructor(
                 }
                 epgProgramDao.insertAll(entities)
             }
-            if (!epgCoordinator.hasCleared && totalPrograms == 0) {
-                epgProgramDao.deleteExpiredBefore(
-                    nowMillis - XmltvStreamingParser.DEFAULT_PAST_WINDOW_MILLIS,
-                )
+
+            // Persist auto-matched epgChannelId only when programmes were actually ingested for it
+            // and never overwrite a manual customEpgChannelId override.
+            for ((xmltvLower, channelIndices) in pendingAutoMatchByXmltvLower) {
+                if (xmltvLower !in insertedXmltvIdsLower) continue
+                val canonicalId = epgChannelIndex.allEntries()
+                    .firstOrNull { it.id.lowercase() == xmltvLower }?.id
+                    ?: continue
+                for (idx in channelIndices) {
+                    val ch = visibleChannels.getOrNull(idx) ?: continue
+                    if (!ch.customEpgChannelId.isNullOrBlank()) continue
+                    channelDao.updateAutoMatchedEpgChannelId(ch.id, canonicalId)
+                    visibleChannels[idx] = ch.copy(epgChannelId = canonicalId)
+                }
             }
-            EpgSyncOutcome(programCount = totalPrograms, warning = null)
+            matchedChannelIds.addAll(matchedChannelIdsInThisFeed)
+
+            SingleFeedOutcome(
+                programCount = totalPrograms,
+                warning = null,
+                attempted = true,
+            )
         }
     } catch (ce: CancellationException) {
         throw ce
     } catch (e: Exception) {
-        EpgSyncOutcome(
+        SingleFeedOutcome(
             programCount = 0,
             warning = "EPG unavailable (${SafeNetworkError.summarize(e)}); synced channels kept.",
+            attempted = true,
         )
     }
 
@@ -789,9 +1020,18 @@ class IptvSyncManager internal constructor(
         }
     }
 
+    private data class SingleFeedOutcome(
+        val programCount: Int,
+        val warning: String?,
+        val attempted: Boolean,
+    )
+
     private data class EpgSyncOutcome(
         val programCount: Int,
         val warning: String?,
+        val matchedChannelCount: Int = 0,
+        val visibleChannelCount: Int = 0,
+        val matchSummary: String? = null,
     )
 
     companion object {

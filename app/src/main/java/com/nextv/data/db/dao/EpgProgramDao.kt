@@ -56,4 +56,10 @@ interface EpgProgramDao {
 
     @Query("SELECT COUNT(*) FROM epg_programs")
     fun observeCount(): Flow<Int>
+
+    @Query("SELECT DISTINCT epgChannelId FROM epg_programs ORDER BY epgChannelId ASC")
+    suspend fun getDistinctChannelIds(): List<String>
+
+    @Query("SELECT COUNT(*) FROM epg_programs WHERE epgChannelId = :epgChannelId")
+    suspend fun countForChannel(epgChannelId: String): Int
 }

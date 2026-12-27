@@ -360,6 +360,33 @@ internal object PairingDashboardHtml {
                       <div id="profilesList"><p>Loading profiles...</p></div>
                     </div>
                   </div>
+
+                  <div class="grid-2">
+                    <div class="card">
+                      <h2>Auto-EPG &amp; Backup Feeds</h2>
+                      <p>Automatically match channels against compact regional XMLTV feeds when a provider guide is missing or incomplete.</p>
+                      <label class="check-row" for="autoEpgFallbackToggle">
+                        <input type="checkbox" id="autoEpgFallbackToggle" checked />
+                        <span>Enable regional Auto-EPG fallback (top 3 detected regions)</span>
+                      </label>
+                      <label for="customBackupEpgUrls">Custom Backup XMLTV URLs (one per line, optional)</label>
+                      <textarea id="customBackupEpgUrls" placeholder="https://epg.example/backup1.xml.gz&#10;https://epg.example/backup2.xml"></textarea>
+                      <div class="btn-row">
+                        <button type="button" class="btn btn-accent" onclick="saveEpgSettings()">Save EPG Settings</button>
+                      </div>
+                      <div id="epgSettingsBanner" class="status-banner"></div>
+                    </div>
+
+                    <div class="card">
+                      <div class="card-head">
+                        <h2>Hidden Channels <span id="hiddenChannelCount" style="color:#94A3B8;font-weight:400"></span></h2>
+                        <button type="button" class="btn btn-sm btn-primary" onclick="restoreAllHiddenChannels()">Restore All</button>
+                      </div>
+                      <p>Channels removed while browsing Live TV or TV Guide stay hidden across re-syncs until restored.</p>
+                      <div id="hiddenChannelsList"><p>No hidden channels.</p></div>
+                      <div id="hiddenChannelsBanner" class="status-banner"></div>
+                    </div>
+                  </div>
                 </div>
 
                 <!-- TAB 4: EPG & CHANNEL EDITOR -->
@@ -825,8 +852,76 @@ internal object PairingDashboardHtml {
                     profilesCache = d.profiles || [];
                     activeProfileId = d.activeProfileId || '';
                     renderProfiles();
+                    if (d.epgSettings) renderEpgSettings(d.epgSettings);
+                    renderHiddenChannels(d.hiddenChannels || []);
                     if (alsoRefreshEditor) populateEditorProfiles();
                   }).catch(function() {});
+                }
+
+                function renderEpgSettings(s) {
+                  var cb = document.getElementById('autoEpgFallbackToggle');
+                  if (cb) cb.checked = s.autoEpgFallbackEnabled !== false;
+                  var ta = document.getElementById('customBackupEpgUrls');
+                  if (ta) ta.value = (s.customBackupEpgUrls || []).join('\n');
+                }
+
+                function saveEpgSettings() {
+                  var cb = document.getElementById('autoEpgFallbackToggle');
+                  var ta = document.getElementById('customBackupEpgUrls');
+                  var payload = {
+                    autoEpgFallbackEnabled: !!(cb && cb.checked),
+                    customBackupEpgUrls: ta ? ta.value : ''
+                  };
+                  apiPostJson('/api/iptv/epg-settings', payload).then(function(res) {
+                    if (res && res.ok) {
+                      if (res.epgSettings) renderEpgSettings(res.epgSettings);
+                      showBanner('epgSettingsBanner', true, 'Auto-EPG settings saved. Re-sync to apply.');
+                    } else {
+                      showBanner('epgSettingsBanner', false, esc((res && res.error) || 'Failed to save EPG settings.'));
+                    }
+                  });
+                }
+
+                function renderHiddenChannels(items) {
+                  var countEl = document.getElementById('hiddenChannelCount');
+                  if (countEl) countEl.textContent = items.length > 0 ? '(' + items.length + ')' : '';
+                  var box = document.getElementById('hiddenChannelsList');
+                  if (!box) return;
+                  if (!items || items.length === 0) {
+                    box.innerHTML = '<p>No hidden channels.</p>';
+                    return;
+                  }
+                  var html = '';
+                  for (var i = 0; i < items.length; i++) {
+                    var ch = items[i];
+                    var meta = (ch.channelNumber != null ? '#' + ch.channelNumber : 'No #') +
+                      (ch.profileName ? ' &bull; ' + esc(ch.profileName) : '');
+                    html += '<div class="item-card" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px">' +
+                      '<div style="min-width:0;flex:1"><div class="item-title" style="font-size:13px">' + esc(ch.name) + '</div>' +
+                      '<div class="item-meta">' + meta + '</div></div>' +
+                      '<button type="button" class="btn btn-sm" onclick="restoreHiddenChannel(' + ch.id + ')">Restore</button></div>';
+                  }
+                  box.innerHTML = html;
+                }
+
+                function restoreHiddenChannel(id) {
+                  apiPostJson('/api/iptv/hidden-channels/restore', { channelId: id }).then(function(res) {
+                    if (res && res.ok) {
+                      renderHiddenChannels(res.hiddenChannels || []);
+                      if (res.profiles) { profilesCache = res.profiles; renderProfiles(); }
+                      showBanner('hiddenChannelsBanner', true, 'Channel restored to Live TV &amp; Guide.');
+                    }
+                  });
+                }
+
+                function restoreAllHiddenChannels() {
+                  apiPostJson('/api/iptv/hidden-channels/restore', { restoreAll: true }).then(function(res) {
+                    if (res && res.ok) {
+                      renderHiddenChannels(res.hiddenChannels || []);
+                      if (res.profiles) { profilesCache = res.profiles; renderProfiles(); }
+                      showBanner('hiddenChannelsBanner', true, 'All hidden channels restored.');
+                    }
+                  });
                 }
 
                 function renderProfiles() {
@@ -863,6 +958,9 @@ internal object PairingDashboardHtml {
                         '<span class="chip ' + (p.enabled ? 'ok' : 'warn') + '">' + (p.enabled ? 'Enabled' : 'Disabled') + '</span>' +
                         fileChip +
                         '<span class="chip">' + esc(p.channelCount || 0) + ' channels</span>' +
+                        (p.epgMatchedCount > 0 ? '<span class="chip ok">EPG ' + esc(p.epgMatchedCount) + ' / ' + esc(p.visibleChannelCount || p.channelCount || 0) + '</span>' : '') +
+                        (p.manualEpgOverrideCount > 0 ? '<span class="chip">' + esc(p.manualEpgOverrideCount) + ' pinned EPG</span>' : '') +
+                        (p.hiddenChannelCount > 0 ? '<span class="chip warn">' + esc(p.hiddenChannelCount) + ' hidden</span>' : '') +
                         '<span class="chip">' + esc(offsetLabel) + '</span>' +
                         (p.extraXmltvCount > 0 ? '<span class="chip">+' + esc(p.extraXmltvCount) + ' extra EPG</span>' : '') +
                         '<span class="chip">' + esc(p.status || 'READY') + '</span>' +

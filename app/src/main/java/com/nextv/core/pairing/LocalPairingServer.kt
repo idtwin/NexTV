@@ -17,9 +17,11 @@ import com.nextv.data.backup.VigilBackupManager
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
+import com.nextv.data.iptv.EpgXmltvChannelIndex
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.data.iptv.LocalM3uPlaylistStore
@@ -117,6 +119,8 @@ class LocalPairingServer internal constructor(
     private val stremioAccountImporter: StremioAccountImporter? = null,
     private val backupManager: VigilBackupManager? = null,
     private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
+    private val epgProgramDao: EpgProgramDao? = null,
+    private val epgChannelIndex: EpgXmltvChannelIndex? = null,
 ) {
     @Inject
     constructor(
@@ -132,6 +136,8 @@ class LocalPairingServer internal constructor(
         stremioAccountImporter: StremioAccountImporter,
         backupManager: VigilBackupManager,
         localM3uPlaylistStore: LocalM3uPlaylistStore,
+        epgProgramDao: EpgProgramDao,
+        epgChannelIndex: EpgXmltvChannelIndex,
     ) : this(
         vaultRepository = vaultRepository,
         lanAddressResolver = LanAddressResolver,
@@ -147,6 +153,8 @@ class LocalPairingServer internal constructor(
         stremioAccountImporter = stremioAccountImporter,
         backupManager = backupManager,
         localM3uPlaylistStore = localM3uPlaylistStore,
+        epgProgramDao = epgProgramDao,
+        epgChannelIndex = epgChannelIndex,
     )
 
     private val _state = MutableStateFlow<PairingServerState>(PairingServerState.Idle)
@@ -912,6 +920,105 @@ class LocalPairingServer internal constructor(
                         put("ok", true)
                         put("activeProfileId", secrets.activeIptvProfileId.orEmpty())
                         put("profiles", buildProfilesJsonArray())
+                        put("epgSettings", buildEpgSettingsJsonObject())
+                        put("hiddenChannels", buildHiddenChannelsJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/epg-settings" -> {
+                val autoEnabled = req.boolean("autoEpgFallbackEnabled")
+                val rawUrls = req.string("customBackupEpgUrls")
+                val parsedUrls = when {
+                    rawUrls != null -> rawUrls.lineSequence()
+                        .map { it.trim() }
+                        .filter {
+                            it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true)
+                        }
+                        .distinct()
+                        .toList()
+                    req.hasKey("customBackupEpgUrls") -> req.stringList("customBackupEpgUrls")
+                        .filter {
+                            it.startsWith("http://", ignoreCase = true) ||
+                                it.startsWith("https://", ignoreCase = true)
+                        }
+                        .distinct()
+                    else -> null
+                }
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(
+                        autoEpgFallbackEnabled = autoEnabled ?: current.autoEpgFallbackEnabled,
+                        customBackupEpgUrls = parsedUrls ?: current.customBackupEpgUrls,
+                    )
+                }
+                recordWaitingMutation(session, "Updated Auto-EPG settings")
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("epgSettings", buildEpgSettingsJsonObject())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/hidden-channels/restore" -> {
+                val restoreAll = req.boolean("restoreAll") == true
+                val channelId = req.long("channelId")
+                if (channelDao != null) {
+                    when {
+                        restoreAll -> {
+                            channelDao.restoreAllHidden()
+                            recordWaitingMutation(session, "Restored all hidden channels")
+                        }
+                        channelId != null -> {
+                            channelDao.setHidden(channelId, false)
+                            recordWaitingMutation(session, "Restored channel")
+                        }
+                    }
+                }
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("hiddenChannels", buildHiddenChannelsJsonArray())
+                        put("profiles", buildProfilesJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "GET" && path == "/api/iptv/epg-channels" -> {
+                val query = req.string("q").orEmpty()
+                val dbIds = runCatching { epgProgramDao?.getDistinctChannelIds().orEmpty() }.getOrDefault(emptyList())
+                val matches = (epgChannelIndex ?: EpgXmltvChannelIndex()).search(
+                    query = query,
+                    fallbackChannelIds = dbIds,
+                    limit = 100,
+                )
+                val channelsJson = buildJsonArray {
+                    matches.forEach { entry ->
+                        add(
+                            buildJsonObject {
+                                put("id", entry.id)
+                                put("name", entry.displayNames.firstOrNull().orEmpty().ifBlank { entry.id })
+                            },
+                        )
+                    }
+                }
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("channels", channelsJson)
                     },
                 )
                 false
@@ -1066,7 +1173,9 @@ class LocalPairingServer internal constructor(
                 val payload = when (st) {
                     is IptvSyncState.Success -> buildJsonObject {
                         put("ok", true)
-                        put("message", "Synced ${st.channelCount} channels, ${st.programCount} EPG programs." + (st.warning?.let { " ($it)" } ?: ""))
+                        val matchSuffix = st.epgMatchSummary?.let { " • $it" }.orEmpty()
+                        val warnSuffix = st.warning?.let { " ($it)" }.orEmpty()
+                        put("message", "Synced ${st.channelCount} channels, ${st.programCount} EPG programs.$matchSuffix$warnSuffix")
                         put("profiles", buildProfilesJsonArray())
                     }
                     is IptvSyncState.Error -> buildJsonObject {
@@ -1641,17 +1750,55 @@ class LocalPairingServer internal constructor(
         )
     }
 
+    private suspend fun buildEpgSettingsJsonObject(): JsonObject {
+        val prefs = vaultRepository.playbackPrefs.first()
+        return buildJsonObject {
+            put("autoEpgFallbackEnabled", prefs.autoEpgFallbackEnabled)
+            put("customBackupEpgUrls", JsonArray(prefs.customBackupEpgUrls.map(::JsonPrimitive)))
+        }
+    }
+
+    private suspend fun buildHiddenChannelsJsonArray(): JsonArray {
+        val dao = channelDao ?: return JsonArray(emptyList())
+        val sourcesById = iptvSourceDao?.getAllOnce()?.associateBy { it.id }.orEmpty()
+        val hidden = dao.getHiddenChannelsOnce()
+        return buildJsonArray {
+            hidden.forEach { ch ->
+                add(
+                    buildJsonObject {
+                        put("id", ch.id)
+                        put("name", ch.effectiveName)
+                        put("profileName", sourcesById[ch.sourceId]?.name.orEmpty())
+                        put("channelNumber", ch.effectiveChannelNumber?.let(::JsonPrimitive) ?: JsonNull)
+                        put("customEpgChannelId", ch.customEpgChannelId.orEmpty())
+                    },
+                )
+            }
+        }
+    }
+
     private suspend fun buildProfilesJsonArray(): JsonArray {
         val secrets = vaultRepository.currentSecrets()
         val profiles = secrets.effectiveIptvProfiles()
         val sourcesByPid = iptvSourceDao?.getAllOnce()?.associateBy { it.profileId }.orEmpty()
+        val knownEpgIdsLower = runCatching {
+            epgProgramDao?.getDistinctChannelIds().orEmpty().mapTo(HashSet()) { it.trim().lowercase() }
+        }.getOrDefault(emptySet())
         return buildJsonArray {
             profiles.forEach { profile ->
                 val source = sourcesByPid[profile.id]
-                val channelCount = if (source != null) {
-                    channelDao?.countAllBySource(source.id) ?: 0
+                val sourceChannels = if (source != null) {
+                    channelDao?.getBySourceOnce(source.id).orEmpty()
                 } else {
-                    0
+                    emptyList()
+                }
+                val visibleChannels = sourceChannels.filterNot { it.isHidden }
+                val channelCount = visibleChannels.size
+                val hiddenChannelCount = sourceChannels.size - visibleChannels.size
+                val manualEpgOverrideCount = visibleChannels.count { !it.customEpgChannelId.isNullOrBlank() }
+                val epgMatchedCount = visibleChannels.count { ch ->
+                    val eff = ch.effectiveEpgChannelId?.trim()?.lowercase()
+                    eff != null && eff in knownEpgIdsLower
                 }
                 val isLocalFile = profile.mode == IptvMode.M3U && profile.hasLocalM3u
                 val localExists = if (isLocalFile) localM3uPlaylistStore?.exists(profile.id) ?: false else false
@@ -1682,6 +1829,10 @@ class LocalPairingServer internal constructor(
                         put("epgTimeOffsetMinutes", profile.epgTimeOffsetMinutes)
                         put("enabled", profile.enabled)
                         put("channelCount", channelCount)
+                        put("visibleChannelCount", channelCount)
+                        put("hiddenChannelCount", hiddenChannelCount)
+                        put("epgMatchedCount", epgMatchedCount)
+                        put("manualEpgOverrideCount", manualEpgOverrideCount)
                         put("status", source?.status ?: "READY_TO_SYNC")
                     },
                 )
@@ -1933,6 +2084,9 @@ class LocalPairingServer internal constructor(
         private val formParams: Map<String, String>,
         private val jsonBody: JsonObject?,
     ) {
+        fun hasKey(key: String): Boolean =
+            jsonBody?.containsKey(key) == true || formParams.containsKey(key) || queryParams.containsKey(key)
+
         fun string(key: String): String? {
             jsonBody?.get(key)?.let { el ->
                 if (el is JsonNull) return null

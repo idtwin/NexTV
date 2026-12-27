@@ -366,6 +366,72 @@ class VigilBackupManagerTest {
             ),
         )
     }
+
+    @Test
+    fun phase20_backupRoundTripsAutoEpgPrefsHiddenChannelsAndManualOverrides_andReadsLegacyV1() = runBlocking {
+        // Legacy v1 JSON omitting autoEpgFallbackEnabled & customBackupEpgUrls must load safely with defaults
+        val legacyJson = """{"version":1,"playbackPrefs":{"smartPlayEnabled":true}}"""
+        val legacySummary = targetManager.importBackupJson(legacyJson)
+        assertTrue(legacySummary.playbackPrefsRestored)
+        val legacyPrefs = targetVault.playbackPrefs.first()
+        assertTrue(legacyPrefs.autoEpgFallbackEnabled)
+        assertTrue(legacyPrefs.customBackupEpgUrls.isEmpty())
+
+        // Round-trip Phase 20 fields + hidden channel + manual EPG override
+        seedRichSourceState()
+        sourceVault.updatePlaybackPrefs {
+            it.copy(
+                autoEpgFallbackEnabled = false,
+                customBackupEpgUrls = listOf(
+                    "https://epg.example.invalid/backup1.xml.gz",
+                    "ftp://invalid.example.invalid/ignored.xml",
+                ),
+            )
+        }
+        val srcId = sourceDb.iptvSourceDao().getByProfileId("prof-main")!!.id
+        val ch102 = sourceDb.channelDao().getBySourceOnce(srcId).first { it.externalId == "ext-102" }
+        sourceDb.channelDao().setHidden(ch102.id, true)
+        sourceDb.channelDao().updateCustomEpgChannelId(ch102.id, "pinned.epg.id")
+
+        // Pre-seed matching channel in targetDb
+        val targetSrcId = targetDb.iptvSourceDao().insert(
+            IptvSourceEntity(
+                profileId = "prof-main",
+                name = "Main Xtream",
+                type = "XTREAM",
+                serverUrl = "https://portal.example.invalid",
+                isEnabled = true,
+                createdAtEpoch = 1L,
+            ),
+        )
+        val targetCatId = targetDb.categoryDao().insert(
+            CategoryEntity(sourceId = targetSrcId, externalId = "news", name = "News", type = "LIVE"),
+        )
+        targetDb.channelDao().insert(
+            ChannelEntity(
+                sourceId = targetSrcId,
+                categoryId = targetCatId,
+                externalId = "ext-102",
+                name = "Unedited Channel",
+                streamUrl = "https://target.example.invalid/102.ts",
+                channelNumber = 2,
+            ),
+        )
+
+        val exported = sourceManager.exportBackupJson(includeSecrets = false)
+        targetManager.importBackupJson(exported)
+
+        val restoredPrefs = targetVault.playbackPrefs.first()
+        assertFalse(restoredPrefs.autoEpgFallbackEnabled)
+        assertEquals(
+            listOf("https://epg.example.invalid/backup1.xml.gz"),
+            restoredPrefs.customBackupEpgUrls,
+        )
+
+        val restoredCh = targetDb.channelDao().getBySourceOnce(targetSrcId).first { it.externalId == "ext-102" }
+        assertTrue(restoredCh.isHidden)
+        assertEquals("pinned.epg.id", restoredCh.customEpgChannelId)
+    }
 }
 
 private class InMemoryVaultRepository(

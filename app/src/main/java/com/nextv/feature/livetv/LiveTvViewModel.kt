@@ -13,9 +13,13 @@ import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.iptv.EpgXmltvChannelIndex
+import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.player.PlaybackRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -25,6 +29,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class LiveTvCategoryItem(
@@ -80,11 +85,13 @@ private data class LiveTvInteractiveFilter(
 class LiveTvViewModel internal constructor(
     private val channelDao: ChannelDao,
     categoryDao: CategoryDao,
-    epgProgramDao: EpgProgramDao,
+    private val epgProgramDao: EpgProgramDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val nowProvider: () -> Long,
     iptvSourceDao: IptvSourceDao? = null,
     private val vaultRepository: VaultRepository? = null,
+    private val epgChannelIndex: EpgXmltvChannelIndex = EpgXmltvChannelIndex(),
+    private val iptvSyncManager: IptvSyncManager? = null,
 ) : ViewModel() {
 
     @Inject
@@ -95,6 +102,8 @@ class LiveTvViewModel internal constructor(
         iptvSourceDao: IptvSourceDao,
         vaultRepository: VaultRepository,
         epgQueryHelper: EpgQueryHelper,
+        epgChannelIndex: EpgXmltvChannelIndex,
+        iptvSyncManager: IptvSyncManager,
     ) : this(
         channelDao = channelDao,
         categoryDao = categoryDao,
@@ -103,6 +112,8 @@ class LiveTvViewModel internal constructor(
         nowProvider = System::currentTimeMillis,
         iptvSourceDao = iptvSourceDao,
         vaultRepository = vaultRepository,
+        epgChannelIndex = epgChannelIndex,
+        iptvSyncManager = iptvSyncManager,
     )
 
     private val interactiveFilter = MutableStateFlow(LiveTvInteractiveFilter())
@@ -318,6 +329,39 @@ class LiveTvViewModel internal constructor(
             channelDao.setFavorite(channelId = channelId, isFavorite = !isCurrentlyFavorite)
         }
     }
+
+    fun hideChannel(channelId: Long) {
+        viewModelScope.launch {
+            channelDao.setHidden(channelId = channelId, isHidden = true)
+        }
+    }
+
+    fun assignCustomEpgChannelId(channelId: Long, xmltvChannelId: String?) {
+        val clean = xmltvChannelId?.trim()?.takeIf { it.isNotEmpty() }
+        viewModelScope.launch {
+            channelDao.updateCustomEpgChannelId(channelId = channelId, customEpgChannelId = clean)
+            val syncMgr = iptvSyncManager
+            if (clean != null && syncMgr != null && epgProgramDao.countForChannel(clean) == 0) {
+                val sourceId = channelDao.getById(channelId)?.sourceId
+                if (sourceId != null) {
+                    syncMgr.syncSource(sourceId)
+                } else {
+                    syncMgr.syncAllEnabledProfiles()
+                }
+            }
+        }
+    }
+
+    suspend fun loadAssignableEpgChannels(channelNameHint: String): List<XmltvChannelEntry> =
+        withContext(Dispatchers.IO) {
+            val dbIds = runCatching { epgProgramDao.getDistinctChannelIds() }.getOrDefault(emptyList())
+            epgChannelIndex.search(
+                query = "",
+                fallbackChannelIds = dbIds,
+                channelNameHint = channelNameHint,
+                limit = 200,
+            )
+        }
 
     private companion object {
         const val EPG_LOOKUP_PADDING_MS = 60L * 60L * 1_000L

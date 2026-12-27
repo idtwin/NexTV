@@ -175,6 +175,8 @@ data class PlaybackPrefs(
     val subtitleBottomPaddingFraction: Float = 0.08f,
     val defaultAspectRatio: VideoAspectRatioMode = VideoAspectRatioMode.FIT,
     val pinnedLiveCategories: List<String> = emptyList(),
+    val autoEpgFallbackEnabled: Boolean = true,
+    val customBackupEpgUrls: List<String> = emptyList(),
 )
 
 /**

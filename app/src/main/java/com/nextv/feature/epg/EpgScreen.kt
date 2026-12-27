@@ -80,18 +80,24 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.feature.livetv.LiveTvSortOption
 import com.nextv.feature.livetv.LiveTvUiState
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.AssignEpgGuideDialog
+import com.nextv.ui.components.ChannelQuickActionTarget
+import com.nextv.ui.components.ChannelQuickActionsSheet
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.ObsidianBrowseHeaderBar
+import com.nextv.ui.components.ObsidianCenterToast
 import com.nextv.ui.components.ObsidianFilterDrawer
 import com.nextv.ui.components.ObsidianInlineSearchOverlay
 import com.nextv.ui.components.SettingsHairlineActionRow
 import com.nextv.ui.components.SettingsHairlineSelectRow
 import com.nextv.ui.components.SettingsHairlineToggleRow
+import com.nextv.ui.components.tvLongPressAndMenu
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicPrimaryPillButton
@@ -106,6 +112,7 @@ import com.nextv.ui.theme.NexTVTextMuted
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
 import com.nextv.ui.theme.appleTvFocusBloom
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -147,6 +154,16 @@ fun EpgScreen(
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var wasSearchOverlayOpen by remember { mutableStateOf(false) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
+    var focusedGridRowForActions by remember { mutableStateOf<EpgChannelRow?>(null) }
+    var focusedGridCellKey by remember { mutableStateOf<String?>(null) }
+    var channelQuickActionTarget by remember { mutableStateOf<ChannelQuickActionTarget?>(null) }
+    var lastChannelActionCellKey by remember { mutableStateOf<String?>(null) }
+    var wasChannelActionOpen by remember { mutableStateOf(false) }
+    var assignEpgTarget by remember { mutableStateOf<ChannelEntity?>(null) }
+    var assignEpgEntries by remember { mutableStateOf<List<XmltvChannelEntry>>(emptyList()) }
+    var wasAssignEpgOpen by remember { mutableStateOf(false) }
+    var toastMessage by remember { mutableStateOf<String?>(null) }
+    var pendingRemovalFocus by remember { mutableStateOf<Triple<Long, String?, Boolean>?>(null) }
 
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
@@ -154,6 +171,13 @@ fun EpgScreen(
     val pipFullscreenRequester = remember { FocusRequester() }
     val pipStopRequester = remember { FocusRequester() }
     val isPipVisible = livePiPState.isEpgPipActive
+
+    LaunchedEffect(toastMessage) {
+        if (!toastMessage.isNullOrBlank()) {
+            delay(2_400L)
+            toastMessage = null
+        }
+    }
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
@@ -251,19 +275,86 @@ fun EpgScreen(
         }
     }
 
-    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val isInWindowOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val isAnyOverlayOpen = isInWindowOverlayOpen ||
+        channelQuickActionTarget != null ||
+        assignEpgTarget != null
+
+    LaunchedEffect(channelQuickActionTarget, assignEpgTarget, pendingRemovalFocus) {
+        val quickOpen = channelQuickActionTarget != null
+        val assignOpen = assignEpgTarget != null
+        if ((wasChannelActionOpen || wasAssignEpgOpen) && !quickOpen && !assignOpen && pendingRemovalFocus == null) {
+            delay(60L)
+            withFrameNanos { }
+            val candidates = listOfNotNull(
+                lastChannelActionCellKey?.let { cellFocusRequesters[it] },
+                visibleEntryCellKey?.let { cellFocusRequesters[it] },
+                filterButtonRequester,
+            )
+            for (target in candidates) {
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasChannelActionOpen = quickOpen
+        wasAssignEpgOpen = assignOpen
+    }
+
+    LaunchedEffect(uiState.rows, pendingRemovalFocus, isAnyOverlayOpen) {
+        val pending = pendingRemovalFocus ?: return@LaunchedEffect
+        if (isAnyOverlayOpen) return@LaunchedEffect
+        val (removedId, survivingCellKey, fallbackToHeader) = pending
+        if (uiState.rows.any { it.channel.id == removedId }) return@LaunchedEffect
+        pendingRemovalFocus = null
+        val target = when {
+            !fallbackToHeader && survivingCellKey != null ->
+                cellFocusRequesters[survivingCellKey] ?: filterButtonRequester
+            uiState.rows.isEmpty() && hasAnyFilterOrSearch -> clearFiltersRequester
+            else -> filterButtonRequester
+        }
+        withFrameNanos { }
+        runCatching { target.requestFocus() }
+        delay(80L)
+        withFrameNanos { }
+        if (!fallbackToHeader && survivingCellKey != null && focusedGridCellKey != survivingCellKey) {
+            val retryTarget = cellFocusRequesters[survivingCellKey] ?: filterButtonRequester
+            runCatching { retryTarget.requestFocus() }
+        }
+    }
+
+    val openRowQuickActions: (EpgChannelRow, EpgProgramCell?) -> Unit = { row, cell ->
+        lastChannelActionCellKey = cell?.cellKey ?: focusedGridCellKey
+        channelQuickActionTarget = ChannelQuickActionTarget(
+            channel = row.channel,
+            playbackRequest = PlaybackRequest.LiveChannel(
+                channelId = row.channel.id,
+                streamUrl = row.channel.streamUrl,
+                channelName = row.channel.effectiveName,
+                logoUrl = row.channel.logoUrl,
+                currentProgramTitle = cell?.title?.takeUnless { cell.isPlaceholder },
+                categoryId = row.channel.categoryId,
+                channelIdsOrder = uiState.rows.map { it.channel.id },
+            ),
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NexTVBackground)
             .onPreviewKeyEvent { keyEvent ->
-                if (!isOverlayOpen &&
+                if (!isAnyOverlayOpen &&
                     keyEvent.type == KeyEventType.KeyDown &&
                     keyEvent.key == Key.Menu
                 ) {
-                    drawerRestoreTarget = filterButtonRequester
-                    isFilterDrawerOpen = true
+                    val activeRow = focusedGridRowForActions
+                    if (activeRow != null) {
+                        val activeCell = activeRow.cells.firstOrNull { it.cellKey == focusedGridCellKey }
+                            ?: activeRow.cells.firstOrNull()
+                        openRowQuickActions(activeRow, activeCell)
+                    } else {
+                        drawerRestoreTarget = filterButtonRequester
+                        isFilterDrawerOpen = true
+                    }
                     true
                 } else {
                     false
@@ -273,7 +364,7 @@ fun EpgScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isOverlayOpen }
+                .focusProperties { canFocus = !isInWindowOverlayOpen }
                 .padding(horizontal = 20.dp, vertical = 2.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -558,6 +649,8 @@ fun EpgScreen(
                                                 )
                                                 .onFocusChanged { state ->
                                                     if (state.isFocused) {
+                                                        focusedGridRowForActions = row
+                                                        focusedGridCellKey = cell.cellKey
                                                         val preserve = preserveNextAnchor
                                                         preserveNextAnchor = false
                                                         viewModel.onCellFocused(
@@ -566,8 +659,17 @@ fun EpgScreen(
                                                             preserveAnchor = preserve,
                                                         )
                                                         ensureCellVisible(cell)
+                                                    } else if (focusedGridCellKey == cell.cellKey) {
+                                                        focusedGridCellKey = null
+                                                        if (focusedGridRowForActions?.channel?.id == row.channel.id) {
+                                                            focusedGridRowForActions = null
+                                                        }
                                                     }
                                                 }
+                                                .tvLongPressAndMenu(
+                                                    enabled = true,
+                                                    onTrigger = { openRowQuickActions(row, cell) },
+                                                )
                                                 .onPreviewKeyEvent { keyEvent ->
                                                     if (keyEvent.type != KeyEventType.KeyDown) {
                                                         return@onPreviewKeyEvent false
@@ -777,6 +879,75 @@ fun EpgScreen(
             onQueryChange = viewModel::updateSearchQuery,
             onClear = viewModel::clearSearchQuery,
             onDismiss = { isSearchOverlayOpen = false },
+        )
+
+        channelQuickActionTarget?.let { target ->
+            ChannelQuickActionsSheet(
+                target = target,
+                onPlay = { onLaunchPlayback(target.playbackRequest) },
+                onToggleFavorite = {
+                    viewModel.toggleFavorite(
+                        channelId = target.channel.id,
+                        isCurrentlyFavorite = target.channel.isFavorite,
+                    )
+                },
+                onAssignEpg = {
+                    val ch = target.channel
+                    assignEpgTarget = ch
+                    coroutineScope.launch {
+                        assignEpgEntries = viewModel.loadAssignableEpgChannels(ch.effectiveName)
+                    }
+                },
+                onRemoveFromPlaylist = {
+                    val ch = target.channel
+                    val currentRows = uiState.rows
+                    val idx = currentRows.indexOfFirst { it.channel.id == ch.id }
+                    val survivingRow = if (idx >= 0) {
+                        currentRows.getOrNull(idx + 1) ?: currentRows.getOrNull(idx - 1)
+                    } else {
+                        null
+                    }
+                    val survivingCellKey = survivingRow?.let { sRow ->
+                        val cellIdx = EpgGridBuilder.findBestCellIndexForAnchor(
+                            cells = sRow.cells,
+                            anchorEpochMs = uiState.anchorEpochMs,
+                        )
+                        sRow.cells.getOrNull(cellIdx)?.cellKey
+                    }
+                    pendingRemovalFocus = Triple(ch.id, survivingCellKey, survivingCellKey == null)
+                    focusedGridRowForActions = null
+                    focusedGridCellKey = null
+                    viewModel.hideChannel(ch.id)
+                    toastMessage = "Removed \"${ch.effectiveName}\""
+                },
+                onDismiss = { channelQuickActionTarget = null },
+            )
+        }
+
+        assignEpgTarget?.let { targetChannel ->
+            AssignEpgGuideDialog(
+                channel = targetChannel,
+                entries = assignEpgEntries,
+                onAssign = { xmltvId ->
+                    viewModel.assignCustomEpgChannelId(targetChannel.id, xmltvId)
+                    toastMessage = "Assigned EPG \"$xmltvId\""
+                },
+                onClearOverride = {
+                    viewModel.assignCustomEpgChannelId(targetChannel.id, null)
+                    toastMessage = "Cleared manual EPG override"
+                },
+                onDismiss = {
+                    assignEpgTarget = null
+                    assignEpgEntries = emptyList()
+                },
+            )
+        }
+
+        ObsidianCenterToast(
+            message = toastMessage,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 14.dp),
         )
     }
 }

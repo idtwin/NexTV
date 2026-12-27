@@ -80,6 +80,7 @@ import com.nextv.core.pairing.PairingServerState
 import com.nextv.core.pairing.PairingSession
 import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.AddonEntity
+import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.ui.components.MinimalFilterMenuOption
@@ -134,6 +135,8 @@ private enum class SettingsCategory(
 private enum class SettingsModal {
     MANUAL_IPTV,
     EPG_EDITOR,
+    HIDDEN_CHANNELS,
+    BACKUP_EPG_URLS,
     EDIT_DEBRID,
     EDIT_TMDB,
     ADD_ADDON,
@@ -293,11 +296,17 @@ fun SettingsScreen(
                         syncState = uiState.iptvSyncState,
                         syncedChannelCount = uiState.syncedChannelCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
+                        autoEpgFallbackEnabled = uiState.playbackPrefs.autoEpgFallbackEnabled,
+                        customBackupEpgUrlsCount = uiState.playbackPrefs.customBackupEpgUrls.size,
+                        hiddenChannelCount = uiState.hiddenChannels.size,
                         categoryFocusRequester = activeCategoryRequester,
                         entryFocusRequester = paneEntryFocusRequester,
                         onHelperChange = { helperText = it },
                         onAddPlaylist = { activeModal = SettingsModal.MANUAL_IPTV },
                         onSyncAll = viewModel::syncIptvNow,
+                        onAutoEpgFallbackChanged = viewModel::setAutoEpgFallbackEnabled,
+                        onOpenBackupEpgUrls = { activeModal = SettingsModal.BACKUP_EPG_URLS },
+                        onOpenHiddenChannels = { activeModal = SettingsModal.HIDDEN_CHANNELS },
                         onOpenProfileSheet = { item ->
                             activeSheet = ActiveActionSheet.Profile(item)
                         },
@@ -668,6 +677,19 @@ fun SettingsScreen(
             onDismiss = { activeModal = null },
         )
 
+        SettingsModal.HIDDEN_CHANNELS -> HiddenChannelsDialog(
+            hiddenChannels = uiState.hiddenChannels,
+            onRestoreChannel = viewModel::restoreHiddenChannel,
+            onRestoreAll = viewModel::restoreAllHiddenChannels,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.BACKUP_EPG_URLS -> BackupEpgUrlsDialog(
+            initialUrls = uiState.playbackPrefs.customBackupEpgUrls,
+            onSave = viewModel::setCustomBackupEpgUrls,
+            onDismiss = { activeModal = null },
+        )
+
         SettingsModal.EDIT_DEBRID -> SingleInputDialog(
             title = "Real-Debrid API Token",
             subtitle = "Encrypted locally with Android Keystore + Tink AEAD. Use one public IP at a time.",
@@ -995,11 +1017,17 @@ private fun LiveTvSettingsPane(
     syncState: IptvSyncState,
     syncedChannelCount: Int,
     lastSyncedEpoch: Long?,
+    autoEpgFallbackEnabled: Boolean,
+    customBackupEpgUrlsCount: Int,
+    hiddenChannelCount: Int,
     categoryFocusRequester: FocusRequester,
     entryFocusRequester: FocusRequester,
     onHelperChange: (String) -> Unit,
     onAddPlaylist: () -> Unit,
     onSyncAll: () -> Unit,
+    onAutoEpgFallbackChanged: (Boolean) -> Unit,
+    onOpenBackupEpgUrls: () -> Unit,
+    onOpenHiddenChannels: () -> Unit,
     onOpenProfileSheet: (IptvProfileUiItem) -> Unit,
     onClearAllProfiles: () -> Unit,
 ) {
@@ -1052,8 +1080,11 @@ private fun LiveTvSettingsPane(
                 onFocused = {
                     val detail = when (syncState) {
                         is IptvSyncState.Error -> syncState.message
-                        is IptvSyncState.Success -> syncState.warning
-                            ?: "Last sync loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs."
+                        is IptvSyncState.Success -> {
+                            val matchPart = syncState.epgMatchSummary?.let { " • $it" }.orEmpty()
+                            syncState.warning?.let { "$it$matchPart" }
+                                ?: "Last sync loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs$matchPart."
+                        }
                         else -> "Streams channels, categories, and XMLTV EPG updates while preserving edits."
                     }
                     onHelperChange(detail)
@@ -1090,7 +1121,46 @@ private fun LiveTvSettingsPane(
                     },
                 )
             }
+        }
 
+        item {
+            SettingsSectionHeader(title = "PROGRAM GUIDE (EPG)", topPadding = 24.dp)
+        }
+        item {
+            SettingsHairlineToggleRow(
+                title = "Auto-EPG Fallback",
+                checked = autoEpgFallbackEnabled,
+                onCheckedChange = onAutoEpgFallbackChanged,
+                leftFocusRequester = categoryFocusRequester,
+                onFocused = {
+                    onHelperChange("Automatically fetches compact regional XMLTV feeds for unmatched channels.")
+                },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Custom Backup EPG URLs",
+                statusText = if (customBackupEpgUrlsCount == 0) "None" else "$customBackupEpgUrlsCount URL(s)",
+                leftFocusRequester = categoryFocusRequester,
+                onClick = onOpenBackupEpgUrls,
+                onFocused = {
+                    onHelperChange("Optional XMLTV fallback feeds checked after provider EPG and before auto-detected regions.")
+                },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Hidden Channels",
+                statusText = if (hiddenChannelCount == 0) "None" else "$hiddenChannelCount removed",
+                leftFocusRequester = categoryFocusRequester,
+                onClick = onOpenHiddenChannels,
+                onFocused = {
+                    onHelperChange("Restore channels removed from Live TV or TV Guide.")
+                },
+            )
+        }
+
+        if (profiles.isNotEmpty()) {
             item {
                 SettingsSectionHeader(title = "DANGER ZONE", topPadding = 24.dp)
             }

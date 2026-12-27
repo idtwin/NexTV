@@ -107,4 +107,19 @@ interface ChannelDao {
 
     @Query("SELECT COUNT(*) FROM channels WHERE sourceId = :sourceId AND isHidden = 0")
     suspend fun countBySource(sourceId: Long): Int
+
+    @Query("SELECT * FROM channels WHERE isHidden = 1 ORDER BY name ASC")
+    fun getHiddenChannels(): Flow<List<ChannelEntity>>
+
+    @Query("SELECT * FROM channels WHERE isHidden = 1 ORDER BY name ASC")
+    suspend fun getHiddenChannelsOnce(): List<ChannelEntity>
+
+    @Query("UPDATE channels SET isHidden = 0 WHERE isHidden = 1")
+    suspend fun restoreAllHidden()
+
+    @Query("UPDATE channels SET epgChannelId = :epgChannelId WHERE id = :channelId")
+    suspend fun updateAutoMatchedEpgChannelId(channelId: Long, epgChannelId: String?)
+
+    @Query("UPDATE channels SET customEpgChannelId = :customEpgChannelId WHERE id = :channelId")
+    suspend fun updateCustomEpgChannelId(channelId: Long, customEpgChannelId: String?)
 }

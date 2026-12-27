@@ -193,6 +193,14 @@ class VigilBackupManager internal constructor(
                     .map { it.trim() }
                     .filter { it.isNotEmpty() }
                     .distinct(),
+                autoEpgFallbackEnabled = bundle.playbackPrefs.autoEpgFallbackEnabled,
+                customBackupEpgUrls = bundle.playbackPrefs.customBackupEpgUrls
+                    .map { it.trim() }
+                    .filter {
+                        it.startsWith("http://", ignoreCase = true) ||
+                            it.startsWith("https://", ignoreCase = true)
+                    }
+                    .distinct(),
             )
         }
 

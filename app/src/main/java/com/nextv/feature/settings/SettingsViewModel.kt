@@ -136,6 +136,7 @@ data class SettingsUiState(
     val syncedProgramCount: Int = 0,
     val lastSyncedEpoch: Long? = null,
     val iptvSourceStatus: String? = null,
+    val hiddenChannels: List<ChannelEntity> = emptyList(),
     val editorState: EpgEditorUiState = EpgEditorUiState(),
     val realDebridState: RealDebridAccountState = RealDebridAccountState.NotConfigured,
     val tmdbVerifyState: TmdbVerifyState = TmdbVerifyState.Idle,
@@ -337,6 +338,7 @@ class SettingsViewModel @Inject constructor(
             syncedProgramCount = backend.iptv.programCount,
             lastSyncedEpoch = backend.iptv.lastSyncedEpoch,
             iptvSourceStatus = backend.iptv.sourceStatus,
+            hiddenChannels = backend.iptv.allChannels.filter { it.isHidden }.sortedBy { it.effectiveName.lowercase() },
             editorState = EpgEditorUiState(
                 profileId = resolvedEditorPid,
                 selectedCategoryId = validCatId,
@@ -461,6 +463,37 @@ class SettingsViewModel @Inject constructor(
     fun toggleChannelHidden(channelId: Long, isHidden: Boolean) {
         viewModelScope.launch {
             channelDao.setHidden(channelId, isHidden)
+        }
+    }
+
+    fun restoreHiddenChannel(channelId: Long) {
+        viewModelScope.launch {
+            channelDao.setHidden(channelId, false)
+        }
+    }
+
+    fun restoreAllHiddenChannels() {
+        viewModelScope.launch {
+            channelDao.restoreAllHidden()
+        }
+    }
+
+    fun setAutoEpgFallbackEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(autoEpgFallbackEnabled = enabled) }
+        }
+    }
+
+    fun setCustomBackupEpgUrls(urls: List<String>) {
+        val clean = urls
+            .map { it.trim() }
+            .filter {
+                it.startsWith("http://", ignoreCase = true) ||
+                    it.startsWith("https://", ignoreCase = true)
+            }
+            .distinct()
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(customBackupEpgUrls = clean) }
         }
     }
 

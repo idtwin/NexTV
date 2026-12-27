@@ -393,6 +393,26 @@ class PlayerViewModel @Inject constructor(
                 }
             }
         }
+        viewModelScope.launch {
+            channelDao.getAll().collect { visibleChannels ->
+                val state = _uiState.value
+                if (!state.isLive || state.liveChannels.isEmpty()) return@collect
+                val visibleIds = visibleChannels.mapTo(HashSet(visibleChannels.size)) { it.id }
+                val filteredLive = state.liveChannels.filter { it.id in visibleIds }
+                if (filteredLive.size == state.liveChannels.size) return@collect
+                previousChannelHistory.pruneNotIn(visibleIds)
+                val updatedIdx = state.currentLiveChannel?.let { active ->
+                    filteredLive.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
+                } ?: 0
+                _uiState.update {
+                    it.copy(
+                        liveChannels = filteredLive,
+                        currentLiveChannelIndex = updatedIdx,
+                        previousLiveChannel = previousChannelHistory.flipTarget(),
+                    )
+                }
+            }
+        }
     }
 
     fun startPlayback(request: PlaybackRequest) {
@@ -456,6 +476,7 @@ class PlayerViewModel @Inject constructor(
 
         currentStreamUrl = activeChannel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
+        previousChannelHistory.pruneNotIn(allChannels.mapTo(HashSet(allChannels.size)) { it.id })
         previousChannelHistory.onChannelStarted(activeChannel)
         val normalizedRequest = request.copy(
             channelId = activeChannel.id,
@@ -794,8 +815,13 @@ class PlayerViewModel @Inject constructor(
         val state = _uiState.value
         if (!state.isLive) return
         val target = previousChannelHistory.flipTarget() ?: return
-        val index = state.liveChannels.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
-        switchLiveChannel(channel = target, index = index)
+        val index = state.liveChannels.indexOfFirst { it.id == target.id }
+        if (index < 0) {
+            previousChannelHistory.removeChannel(target.id)
+            _uiState.update { it.copy(previousLiveChannel = null) }
+            return
+        }
+        switchLiveChannel(channel = state.liveChannels[index], index = index)
     }
 
     private fun switchLiveChannel(
