@@ -8,8 +8,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,6 +52,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -148,7 +148,7 @@ fun AssignEpgGuideDialog(
     val closeRequester = remember { FocusRequester() }
     val firstItemRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
-    var sawFreshConfirmKeyDown by remember { mutableStateOf(false) }
+    var armedForConfirm by remember { mutableStateOf(false) }
 
     val filtered = remember(entries, query) {
         val clean = query.trim().lowercase()
@@ -185,36 +185,9 @@ fun AssignEpgGuideDialog(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.66f))
-                .onPreviewKeyEvent { keyEvent ->
-                    val isConfirm = keyEvent.key == Key.DirectionCenter ||
-                        keyEvent.key == Key.Enter ||
-                        keyEvent.key == Key.NumPadEnter
-                    when {
-                        keyEvent.type == KeyEventType.KeyDown &&
-                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) -> {
-                            onDismiss()
-                            true
-                        }
-                        isConfirm && keyEvent.type == KeyEventType.KeyDown -> {
-                            sawFreshConfirmKeyDown = true
-                            false
-                        }
-                        isConfirm && keyEvent.type == KeyEventType.KeyUp -> {
-                            if (!sawFreshConfirmKeyDown) {
-                                true
-                            } else {
-                                sawFreshConfirmKeyDown = false
-                                false
-                            }
-                        }
-                        else -> false
-                    }
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -228,11 +201,39 @@ fun AssignEpgGuideDialog(
                         CinematicGlass.TopLitGlassBorderBrush,
                         CinematicGlass.DialogShape,
                     )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    }
+                    .onPreviewKeyEvent { keyEvent ->
+                        val isConfirm = keyEvent.key == Key.DirectionCenter ||
+                            keyEvent.key == Key.Enter ||
+                            keyEvent.key == Key.NumPadEnter
+                        when {
+                            keyEvent.type == KeyEventType.KeyDown &&
+                                (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) -> {
+                                onDismiss()
+                                true
+                            }
+                            isConfirm && keyEvent.type == KeyEventType.KeyDown &&
+                                keyEvent.nativeKeyEvent.repeatCount > 0 -> {
+                                true
+                            }
+                            isConfirm && keyEvent.type == KeyEventType.KeyDown &&
+                                keyEvent.nativeKeyEvent.repeatCount == 0 -> {
+                                armedForConfirm = true
+                                false
+                            }
+                            isConfirm && keyEvent.type == KeyEventType.KeyUp -> {
+                                if (!armedForConfirm) {
+                                    true
+                                } else {
+                                    armedForConfirm = false
+                                    false
+                                }
+                            }
+                            else -> false
+                        }
+                    }
                     .padding(vertical = 14.dp),
             ) {
                 Row(

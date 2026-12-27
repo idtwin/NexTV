@@ -96,6 +96,8 @@ fun Modifier.tvLongPressAndMenu(
                                     suppressNextConfirmKeyUp = true
                                     currentOnTrigger()
                                     true
+                                } else if (isNodeFocused && native.repeatCount > 0 && holdJob != null) {
+                                    true
                                 } else {
                                     if (isNodeFocused && native.repeatCount == 0 && holdJob == null) {
                                         holdJob = scope.launch {
