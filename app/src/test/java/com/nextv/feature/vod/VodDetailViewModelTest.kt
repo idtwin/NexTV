@@ -40,6 +40,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -628,6 +629,188 @@ class VodDetailViewModelTest {
         assertEquals(1, rdPicker.streamPicker.options.size)
         assertTrue(rdPicker.streamPicker.needsRealDebridSetup)
         assertNotNull(rdPicker.streamPicker.errorMessage)
+    }
+
+    @Test
+    fun movieDetail_exposesCastCollectionMoreLikeThisTrailerActorFilmographyAndAutoPicker() = runBlocking {
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        var collectionPartsJson = """
+            [
+              {"id": 902, "title": "Ashen Horizon II", "release_date": "2028-05-01", "poster_path": "/p2.jpg"},
+              {"id": 901, "title": "Ashen Horizon", "release_date": "2026-04-01", "poster_path": "/p1.jpg"}
+            ]
+        """.trimIndent()
+
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/3/movie/901" -> respondJson(
+                        """
+                        {
+                          "id": 901,
+                          "title": "Ashen Horizon",
+                          "overview": "Deep-space survival.",
+                          "release_date": "2026-04-01",
+                          "runtime": 130,
+                          "vote_average": 8.5,
+                          "poster_path": "/p1.jpg",
+                          "backdrop_path": "/bg1.jpg",
+                          "belongs_to_collection": {"id": 77, "name": "Ashen Horizon Collection"},
+                          "credits": {
+                            "cast": [
+                              {"id": 11, "name": "Elena Rostova", "character": "Dr. Vance", "profile_path": "/elena.jpg", "order": 0},
+                              {"id": 12, "name": "Marcus Vance", "character": "Capt. Cole", "profile_path": null, "order": 1}
+                            ],
+                            "crew": [
+                              {"id": 21, "name": "Nadia Kova", "job": "Director"}
+                            ]
+                          },
+                          "recommendations": {"results": []},
+                          "similar": {
+                            "results": [
+                              {"id": 901, "title": "Ashen Horizon", "poster_path": "/p1.jpg"},
+                              {"id": 950, "title": "Orbital Echo", "release_date": "2025-11-11", "poster_path": "/echo.jpg"}
+                            ]
+                          },
+                          "videos": {
+                            "results": [
+                              {"key": "yt_official_901", "name": "Official Trailer", "site": "YouTube", "type": "Trailer", "official": true}
+                            ]
+                          },
+                          "images": {
+                            "logos": [
+                              {"file_path": "/ashen.png", "iso_639_1": "en", "vote_count": 20, "vote_average": 8.0, "width": 800}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    "/3/collection/77" -> respondJson(
+                        """{"id": 77, "name": "Ashen Horizon Collection", "parts": $collectionPartsJson}""",
+                    )
+                    "/3/person/11" -> respondJson(
+                        """
+                        {
+                          "id": 11,
+                          "name": "Elena Rostova",
+                          "biography": "Veteran sci-fi performer.",
+                          "known_for_department": "Acting",
+                          "profile_path": "/elena.jpg",
+                          "combined_credits": {
+                            "cast": [
+                              {"id": 901, "media_type": "movie", "title": "Ashen Horizon", "poster_path": "/p1.jpg", "release_date": "2026-04-01", "popularity": 90.0},
+                              {"id": 888, "media_type": "tv", "name": "Starlight", "poster_path": "/star.jpg", "first_air_date": "2024-02-10", "popularity": 70.0}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonRepo = AddonRepository(database.addonDao(), StremioAddonClient(mockHttp, json), json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key"))
+
+        val viewModel = VodDetailViewModel(
+            tmdbId = 901L,
+            rawMediaType = "movie",
+            tmdbApiClient = tmdbClient,
+            addonRepository = addonRepo,
+            realDebridResolver = rdResolver,
+            vaultRepository = vault,
+            vodFavoriteDao = database.vodFavoriteDao(),
+            addonDao = database.addonDao(),
+            autoOpenStreamPicker = true,
+        )
+
+        val loaded = withTimeout(5_000L) {
+            viewModel.uiState.first {
+                it.detail != null &&
+                    it.collection != null &&
+                    it.streamPicker.isOpen
+            }
+        }
+        val detail = loaded.detail!!
+        assertEquals("https://image.tmdb.org/t/p/w500/ashen.png", detail.clearLogoUrl)
+        assertEquals("yt_official_901", detail.trailerKey)
+        assertEquals("Directed by Nadia Kova", detail.directorOrCreatorLabel)
+        assertEquals(2, detail.cast.size)
+        assertEquals("MV", detail.cast[1].initials)
+        // Sorted chronologically by release date (901 in 2026 before 902 in 2028)
+        assertEquals(listOf(901L, 902L), loaded.collection?.parts?.map { it.tmdbId })
+        // Fallback to similar when recommendations is empty, excluding self
+        assertEquals(listOf(950L), detail.moreLikeThis.map { it.tmdbId })
+        assertTrue(loaded.streamPicker.isOpen)
+
+        // Actor Filmography overlay open, filter, close
+        viewModel.openActorFilmography(detail.cast.first())
+        val filmLoaded = withTimeout(5_000L) {
+            viewModel.uiState.first { it.actorFilmography.isOpen && !it.actorFilmography.isLoading }
+        }
+        assertEquals(2, filmLoaded.actorFilmography.filteredItems.size)
+        viewModel.selectActorFilmographyFilter(ActorFilmographyFilter.MOVIES)
+        assertEquals(listOf(901L), viewModel.uiState.value.actorFilmography.filteredItems.map { it.tmdbId })
+        viewModel.selectActorFilmographyFilter(ActorFilmographyFilter.SERIES)
+        assertEquals(listOf(888L), viewModel.uiState.value.actorFilmography.filteredItems.map { it.tmdbId })
+        viewModel.closeActorFilmography()
+        assertFalse(viewModel.uiState.value.actorFilmography.isOpen)
+    }
+
+    @Test
+    fun movieDetail_gracefullyHandlesMissingEnrichmentAndSinglePartCollection() = runBlocking {
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/3/movie/999" -> respondJson(
+                        """
+                        {
+                          "id": 999,
+                          "title": "Solo Film",
+                          "belongs_to_collection": {"id": 88, "name": "Single Film Collection"}
+                        }
+                        """.trimIndent(),
+                    )
+                    "/3/collection/88" -> respondJson(
+                        """{"id": 88, "name": "Single Film Collection", "parts": [{"id": 999, "title": "Solo Film", "poster_path": "/s.jpg"}]}""",
+                    )
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonRepo = AddonRepository(database.addonDao(), StremioAddonClient(mockHttp, json), json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key"))
+
+        val viewModel = VodDetailViewModel(
+            tmdbId = 999L,
+            rawMediaType = "movie",
+            tmdbApiClient = tmdbClient,
+            addonRepository = addonRepo,
+            realDebridResolver = rdResolver,
+            vaultRepository = vault,
+            vodFavoriteDao = database.vodFavoriteDao(),
+            addonDao = database.addonDao(),
+        )
+
+        val loaded = withTimeout(5_000L) {
+            viewModel.uiState.first { it.detail != null && !it.isLoadingDetail }
+        }
+        assertNull(loaded.detail?.trailerKey)
+        assertTrue(loaded.detail?.cast.isNullOrEmpty())
+        assertTrue(loaded.detail?.moreLikeThis.isNullOrEmpty())
+        // Single-part collection must NOT render
+        assertNull(loaded.collection)
     }
 
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =

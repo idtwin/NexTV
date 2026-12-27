@@ -35,10 +35,14 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
@@ -56,9 +60,13 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.appleTvFocusBloom
+import kotlin.math.pow
 
 /**
  * Neutral OLED obsidian palette tokens for the streamlined Phase 16 Settings experience.
@@ -70,11 +78,11 @@ object ObsidianSettingsTokens {
     val CategoryActive = Color(0xFF181B22)
     val CategoryFocused = Color(0xFF20242D)
     val RowFocused = Color(0x16FFFFFF)
-    val Hairline = Color(0x1AFFFFFF)
-    val VerticalDivider = Color(0x14FFFFFF)
+    val Hairline = Color(0x16FFFFFF)
+    val VerticalDivider = Color(0x16FFFFFF)
     val SectionLabel = Color(0xFF7E8594)
-    val HelperText = Color(0xFF8B92A0)
-    val ValueMuted = Color(0xFFB4B9C3)
+    val HelperText = Color(0xFF8E94A0)
+    val ValueMuted = Color(0xFF8E94A0)
     val TitlePrimary = Color(0xFFF2F4F7)
     val Destructive = Color(0xFFEF6C66)
     val DestructiveFocused = Color(0xFFFF8A85)
@@ -87,7 +95,7 @@ object ObsidianSettingsTokens {
 }
 
 /**
- * Slim capsule toggle switch (44.dp x 24.dp) with animated thumb slide, muted charcoal off-track,
+ * Slim capsule toggle switch (40.dp x 22.dp) with animated thumb slide, muted charcoal off-track,
  * and warm amber glow active track.
  */
 @Composable
@@ -96,7 +104,7 @@ fun ObsidianCapsuleSwitch(
     modifier: Modifier = Modifier,
 ) {
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 23.dp else 3.dp,
+        targetValue = if (checked) 21.dp else 3.dp,
         animationSpec = tween(durationMillis = 160),
         label = "capsuleThumbOffset",
     )
@@ -112,7 +120,7 @@ fun ObsidianCapsuleSwitch(
     )
     val borderColor by animateColorAsState(
         targetValue = if (checked) {
-            ObsidianSettingsTokens.SwitchAmberGlow.copy(alpha = 0.65f)
+            ObsidianSettingsTokens.SwitchAmberGlow.copy(alpha = 0.70f)
         } else {
             ObsidianSettingsTokens.SwitchOffBorder
         },
@@ -122,11 +130,28 @@ fun ObsidianCapsuleSwitch(
 
     Box(
         modifier = modifier
-            .width(44.dp)
-            .height(24.dp)
+            .drawBehind {
+                if (!checked) return@drawBehind
+                val spreadPx = 6.dp.toPx()
+                val baseCorner = size.height / 2f
+                val passes = 4
+                for (step in passes downTo 1) {
+                    val t = step.toFloat() / passes.toFloat()
+                    val exp = spreadPx * t
+                    val alpha = (0.28f * (1f - t).coerceAtLeast(0.08f).pow(1.8f) * 0.5f).coerceIn(0f, 1f)
+                    drawRoundRect(
+                        color = ObsidianSettingsTokens.SwitchAmber.copy(alpha = alpha),
+                        topLeft = Offset(-exp, -exp),
+                        size = Size(size.width + exp * 2f, size.height + exp * 2f),
+                        cornerRadius = CornerRadius(baseCorner + exp, baseCorner + exp),
+                    )
+                }
+            }
+            .width(40.dp)
+            .height(22.dp)
             .clip(CircleShape)
             .background(Brush.horizontalGradient(listOf(trackStart, trackEnd)))
-            .border(1.dp, borderColor, CircleShape),
+            .border(CinematicGlass.TopLitGlassStrokeWidth, borderColor, CircleShape),
         contentAlignment = Alignment.CenterStart,
     ) {
         if (checked) {
@@ -161,7 +186,7 @@ fun ObsidianCapsuleSwitch(
         Box(
             modifier = Modifier
                 .offset(x = thumbOffset)
-                .size(18.dp)
+                .size(16.dp)
                 .clip(CircleShape)
                 .background(thumbBrush),
         )
@@ -169,13 +194,13 @@ fun ObsidianCapsuleSwitch(
 }
 
 /**
- * Quiet uppercase letter-spaced section header paired with a 1.dp bottom hairline.
+ * Quiet uppercase letter-spaced section header paired with a 0.75.dp bottom hairline.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun SettingsSectionHeader(
     title: String,
-    topPadding: Dp = 20.dp,
+    topPadding: Dp = 18.dp,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -193,19 +218,19 @@ fun SettingsSectionHeader(
             color = ObsidianSettingsTokens.SectionLabel,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
         )
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(1.dp)
+                .height(0.75.dp)
                 .background(ObsidianSettingsTokens.Hairline),
         )
     }
 }
 
 /**
- * Single full-width hairline toggle row (54.dp) with an embedded [ObsidianCapsuleSwitch].
+ * Single full-width hairline toggle row (48.dp) with an embedded [ObsidianCapsuleSwitch].
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -229,7 +254,14 @@ fun SettingsHairlineToggleRow(
             enabled = enabled,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.015f,
+                    maxAlpha = 0.18f,
+                    spread = 7.dp,
+                )
+                .height(48.dp)
                 .then(
                     if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
                 )
@@ -253,8 +285,12 @@ fun SettingsHairlineToggleRow(
             ),
             border = ClickableSurfaceDefaults.border(
                 border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-                focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = shape),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = shape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
                 modifier = Modifier
@@ -266,7 +302,7 @@ fun SettingsHairlineToggleRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
                     ),
                     color = if (enabled) ObsidianSettingsTokens.TitlePrimary else ObsidianSettingsTokens.SectionLabel,
@@ -283,7 +319,7 @@ fun SettingsHairlineToggleRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
+                    .height(0.75.dp)
                     .background(if (isFocused) Color.Transparent else ObsidianSettingsTokens.Hairline),
             )
         }
@@ -291,7 +327,7 @@ fun SettingsHairlineToggleRow(
 }
 
 /**
- * Single full-width hairline selector row (54.dp) showing the active value and caret (`▾`).
+ * Single full-width hairline selector row (48.dp) showing the active value and caret (`▾`).
  * Pressing DPAD_CENTER opens [MinimalFilterMenuDialog]; DPAD_LEFT always exits cleanly back to
  * the left category list.
  */
@@ -331,7 +367,14 @@ fun <T> SettingsHairlineSelectRow(
             enabled = enabled,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.015f,
+                    maxAlpha = 0.18f,
+                    spread = 7.dp,
+                )
+                .height(48.dp)
                 .then(
                     if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
                 )
@@ -356,8 +399,12 @@ fun <T> SettingsHairlineSelectRow(
             ),
             border = ClickableSurfaceDefaults.border(
                 border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-                focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = shape),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = shape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
                 modifier = Modifier
@@ -369,7 +416,7 @@ fun <T> SettingsHairlineSelectRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
                     ),
                     color = if (enabled) ObsidianSettingsTokens.TitlePrimary else ObsidianSettingsTokens.SectionLabel,
@@ -382,7 +429,7 @@ fun <T> SettingsHairlineSelectRow(
                 Text(
                     text = "$valueLabel  ▾",
                     style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.sp,
+                        fontSize = 13.5.sp,
                         fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
                     ),
                     color = when {
@@ -399,7 +446,7 @@ fun <T> SettingsHairlineSelectRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
+                    .height(0.75.dp)
                     .background(if (isFocused) Color.Transparent else ObsidianSettingsTokens.Hairline),
             )
         }
@@ -423,7 +470,7 @@ fun <T> SettingsHairlineSelectRow(
 }
 
 /**
- * Single full-width hairline action row (54.dp) with optional concise right-side status and chevron (`▸`).
+ * Single full-width hairline action row (48.dp) with optional concise right-side status and chevron (`▸`).
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -471,7 +518,14 @@ fun SettingsHairlineActionRow(
             enabled = enabled,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.015f,
+                    maxAlpha = 0.18f,
+                    spread = 7.dp,
+                )
+                .height(48.dp)
                 .then(
                     if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier,
                 )
@@ -495,8 +549,12 @@ fun SettingsHairlineActionRow(
             ),
             border = ClickableSurfaceDefaults.border(
                 border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-                focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = shape),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = shape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
                 modifier = Modifier
@@ -508,7 +566,7 @@ fun SettingsHairlineActionRow(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.bodyLarge.copy(
-                        fontSize = 15.sp,
+                        fontSize = 14.sp,
                         fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
                     ),
                     color = titleColor,
@@ -536,7 +594,7 @@ fun SettingsHairlineActionRow(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(1.dp)
+                    .height(0.75.dp)
                     .background(if (isFocused) Color.Transparent else ObsidianSettingsTokens.Hairline),
             )
         }
@@ -564,6 +622,7 @@ fun ObsidianActionSheetDialog(
 ) {
     val firstEnabledIndex = options.indexOfFirst { it.enabled }.coerceAtLeast(0)
     val initialRequester = remember { FocusRequester() }
+    var sawFreshConfirmKeyDown by remember { mutableStateOf(false) }
 
     LaunchedEffect(options.size) {
         withFrameNanos { }
@@ -584,13 +643,28 @@ fun ObsidianActionSheetDialog(
                 .fillMaxSize()
                 .background(Color.Black.copy(alpha = 0.62f))
                 .onPreviewKeyEvent { keyEvent ->
-                    if (keyEvent.type == KeyEventType.KeyDown &&
-                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
-                    ) {
-                        onDismiss()
-                        true
-                    } else {
-                        false
+                    val isConfirmKey = keyEvent.key == Key.DirectionCenter ||
+                        keyEvent.key == Key.Enter ||
+                        keyEvent.key == Key.NumPadEnter
+                    when {
+                        keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape) -> {
+                            onDismiss()
+                            true
+                        }
+                        isConfirmKey && keyEvent.type == KeyEventType.KeyDown -> {
+                            sawFreshConfirmKeyDown = true
+                            false
+                        }
+                        isConfirmKey && keyEvent.type == KeyEventType.KeyUp -> {
+                            if (!sawFreshConfirmKeyDown) {
+                                true
+                            } else {
+                                sawFreshConfirmKeyDown = false
+                                false
+                            }
+                        }
+                        else -> false
                     }
                 }
                 .clickable(
@@ -604,15 +678,19 @@ fun ObsidianActionSheetDialog(
                 modifier = Modifier
                     .width(380.dp)
                     .heightIn(max = 460.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(CinematicGlass.DialogShape)
                     .background(Color(0xF5101216))
-                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        CinematicGlass.DialogShape,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     )
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 10.dp),
             ) {
                 Column(
                     modifier = Modifier
@@ -623,7 +701,7 @@ fun ObsidianActionSheetDialog(
                     Text(
                         text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 16.sp,
+                            fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
                         ),
                         color = ObsidianSettingsTokens.TitlePrimary,
@@ -645,7 +723,7 @@ fun ObsidianActionSheetDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 8.dp)
-                        .height(1.dp)
+                        .height(0.75.dp)
                         .background(ObsidianSettingsTokens.Hairline),
                 )
 
@@ -665,6 +743,7 @@ fun ObsidianActionSheetDialog(
                             enabled = option.enabled,
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 42.dp)
                                 .then(
                                     if (index == firstEnabledIndex) {
                                         Modifier.focusRequester(initialRequester)
@@ -684,20 +763,23 @@ fun ObsidianActionSheetDialog(
                             ),
                             border = ClickableSurfaceDefaults.border(
                                 border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = rowShape),
-                                focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White.copy(alpha = 0.65f)), shape = rowShape),
+                                focusedBorder = Border(
+                                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                    shape = rowShape,
+                                ),
                             ),
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 20.dp, vertical = 13.dp),
+                                        .padding(horizontal = 20.dp, vertical = 10.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp),
                                 ) {
                                     Text(
                                         text = option.label,
                                         style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 14.5.sp,
+                                            fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                         ),
                                         maxLines = 1,
@@ -718,7 +800,7 @@ fun ObsidianActionSheetDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 20.dp)
-                                            .height(1.dp)
+                                            .height(0.75.dp)
                                             .background(Color(0x14FFFFFF)),
                                     )
                                 }
@@ -785,9 +867,13 @@ fun ObsidianConfirmDialog(
             Column(
                 modifier = Modifier
                     .width(420.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(CinematicGlass.DialogShape)
                     .background(Color(0xF5101216))
-                    .border(1.dp, Color(0x24FFFFFF), RoundedCornerShape(14.dp))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        CinematicGlass.DialogShape,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
@@ -799,14 +885,14 @@ fun ObsidianConfirmDialog(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium.copy(
-                        fontSize = 18.sp,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = ObsidianSettingsTokens.TitlePrimary,
                 )
                 Text(
                     text = message,
-                    style = MaterialTheme.typography.bodyMedium,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
                     color = ObsidianSettingsTokens.ValueMuted,
                 )
                 Row(
@@ -816,31 +902,56 @@ fun ObsidianConfirmDialog(
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 ) {
                     val btnShape = RoundedCornerShape(10.dp)
+                    var isCancelFocused by remember { mutableStateOf(false) }
+                    var isConfirmFocused by remember { mutableStateOf(false) }
+
                     Surface(
                         onClick = onDismiss,
                         modifier = Modifier
-                            .height(40.dp)
-                            .focusRequester(cancelFocus),
+                            .appleTvFocusBloom(
+                                isFocused = isCancelFocused,
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.03f,
+                                maxAlpha = 0.22f,
+                                spread = 8.dp,
+                            )
+                            .height(39.dp)
+                            .focusRequester(cancelFocus)
+                            .onFocusChanged { isCancelFocused = it.isFocused },
                         shape = ClickableSurfaceDefaults.shape(shape = btnShape),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                         colors = ClickableSurfaceDefaults.colors(
-                            containerColor = Color(0x14FFFFFF),
+                            containerColor = CinematicGlass.GlassButtonFill,
                             contentColor = ObsidianSettingsTokens.TitlePrimary,
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = ObsidianSettingsTokens.Ground,
+                            focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                            focusedContentColor = Color.White,
                         ),
                         border = ClickableSurfaceDefaults.border(
-                            border = Border(border = BorderStroke(1.dp, ObsidianSettingsTokens.Hairline), shape = btnShape),
-                            focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = btnShape),
+                            border = Border(
+                                border = BorderStroke(
+                                    CinematicGlass.TopLitGlassStrokeWidth,
+                                    CinematicGlass.TopLitGlassBorderBrush,
+                                ),
+                                shape = btnShape,
+                            ),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = btnShape,
+                            ),
                         ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 18.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = cancelLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.5.sp,
+                                    letterSpacing = 0.1.sp,
+                                    fontWeight = FontWeight.Medium,
+                                ),
                             )
                         }
                     }
@@ -850,33 +961,58 @@ fun ObsidianConfirmDialog(
                             onDismiss()
                             onConfirm()
                         },
-                        modifier = Modifier.height(40.dp),
+                        modifier = Modifier
+                            .appleTvFocusBloom(
+                                isFocused = isConfirmFocused,
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.03f,
+                                glowColor = if (isDestructive) Color(0xFFEF6C66) else Color.White,
+                                maxAlpha = 0.26f,
+                                spread = 9.dp,
+                            )
+                            .height(39.dp)
+                            .onFocusChanged { isConfirmFocused = it.isFocused },
                         shape = ClickableSurfaceDefaults.shape(shape = btnShape),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                         colors = ClickableSurfaceDefaults.colors(
-                            containerColor = if (isDestructive) Color(0x28E53935) else Color.White,
+                            containerColor = if (isDestructive) Color(0x28E53935) else CinematicGlass.PrimaryCtaFill,
                             contentColor = if (isDestructive) ObsidianSettingsTokens.DestructiveFocused else ObsidianSettingsTokens.Ground,
-                            focusedContainerColor = if (isDestructive) Color(0xFFE53935) else Color.White,
+                            focusedContainerColor = if (isDestructive) Color(0xFFE53935) else CinematicGlass.PrimaryCtaFill,
                             focusedContentColor = if (isDestructive) Color.White else ObsidianSettingsTokens.Ground,
                         ),
                         border = ClickableSurfaceDefaults.border(
                             border = Border(
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isDestructive) ObsidianSettingsTokens.Destructive.copy(alpha = 0.55f) else Color.White,
-                                ),
+                                border = if (isDestructive) {
+                                    BorderStroke(
+                                        CinematicGlass.TopLitGlassStrokeWidth,
+                                        ObsidianSettingsTokens.Destructive.copy(alpha = 0.55f),
+                                    )
+                                } else {
+                                    BorderStroke(
+                                        CinematicGlass.TopLitGlassStrokeWidth,
+                                        CinematicGlass.TopLitGlassBorderStrongBrush,
+                                    )
+                                },
                                 shape = btnShape,
                             ),
-                            focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = btnShape),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = btnShape,
+                            ),
                         ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
                     ) {
                         Box(
-                            modifier = Modifier.padding(horizontal = 18.dp),
+                            modifier = Modifier.padding(horizontal = 16.dp),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = confirmLabel,
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontSize = 13.5.sp,
+                                    letterSpacing = 0.1.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
                             )
                         }
                     }

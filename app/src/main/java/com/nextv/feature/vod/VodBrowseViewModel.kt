@@ -43,6 +43,7 @@ data class PendingVodDetailNav(
     val mediaType: String,
     val stremioId: String? = null,
     val stremioAddonId: String? = null,
+    val autoOpenStreamPicker: Boolean = false,
 )
 
 data class VodBrowseUiState(
@@ -62,6 +63,7 @@ data class VodBrowseUiState(
     val focusedItem: VodPosterItem? = null,
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
+    val focusedClearLogoUrl: String? = null,
     val favoriteKeys: Set<String> = emptySet(),
     val watchedKeys: Set<String> = emptySet(),
     val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
@@ -98,6 +100,7 @@ private data class VodCatalogRawState(
     val isDraftPreviewLoading: Boolean = false,
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
+    val focusedClearLogoUrl: String? = null,
     val pendingDetailNav: PendingVodDetailNav? = null,
     val smartPlayCurtain: SmartPlayCurtainUi? = null,
     val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
@@ -113,7 +116,7 @@ class VodBrowseViewModel internal constructor(
     private val addonRepository: AddonRepository? = null,
     private val nowDateProvider: () -> LocalDate = LocalDate::now,
     private val previewDebounceMs: Long = PREVIEW_DEBOUNCE_MS,
-    watchTrackingRepository: WatchTrackingRepository? = null,
+    private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
 ) : ViewModel() {
 
@@ -149,6 +152,8 @@ class VodBrowseViewModel internal constructor(
     private var previewJob: Job? = null
     private var resolveDetailJob: Job? = null
     private var smartPlayJob: Job? = null
+    private var clearLogoJob: Job? = null
+    private val clearLogoCache = mutableMapOf<String, String?>()
     private var cachedApiKey: String = ""
 
     private val trackingSignalsFlow = combine(
@@ -196,6 +201,7 @@ class VodBrowseViewModel internal constructor(
             focusedItem = focusedItem,
             lastFocusedMediaKey = raw.lastFocusedMediaKey,
             lastFocusedTmdbId = raw.lastFocusedTmdbId,
+            focusedClearLogoUrl = raw.focusedClearLogoUrl,
             favoriteKeys = favorites.mapTo(HashSet(favorites.size)) { it.mediaKey },
             watchedKeys = watchedKeys,
             unwatchedEpisodeCounts = unwatchedCounts,
@@ -463,7 +469,59 @@ class VodBrowseViewModel internal constructor(
         }
     }
 
-    fun onPosterClicked(item: VodPosterItem) {
+    /**
+     * Lazily fetches and caches the TMDB clearlogo PNG for the currently focused spotlight item.
+     * Triggered strictly from Compose LaunchedEffect so catalog loading stays single-request.
+     */
+    fun loadFocusedClearLogo(item: VodPosterItem) {
+        clearLogoJob?.cancel()
+        val apiKey = cachedApiKey
+        if (item.tmdbId <= 0L || apiKey.isEmpty()) {
+            if (rawState.value.focusedClearLogoUrl != null) {
+                rawState.update { it.copy(focusedClearLogoUrl = null) }
+            }
+            return
+        }
+        val mediaKey = item.mediaKey
+        if (clearLogoCache.containsKey(mediaKey)) {
+            val cached = clearLogoCache[mediaKey]
+            if (rawState.value.focusedClearLogoUrl != cached) {
+                rawState.update { it.copy(focusedClearLogoUrl = cached) }
+            }
+            return
+        }
+        if (rawState.value.focusedClearLogoUrl != null) {
+            rawState.update { it.copy(focusedClearLogoUrl = null) }
+        }
+        clearLogoJob = viewModelScope.launch {
+            delay(180L)
+            val logoUrl = try {
+                tmdbApiClient.getClearLogoUrl(
+                    apiKeyOrToken = apiKey,
+                    mediaType = item.mediaType,
+                    tmdbId = item.tmdbId,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            clearLogoCache[mediaKey] = logoUrl
+            rawState.update { current ->
+                val activeKey = current.lastFocusedMediaKey ?: current.items.firstOrNull()?.mediaKey
+                if (activeKey == mediaKey) {
+                    current.copy(focusedClearLogoUrl = logoUrl)
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    fun onPosterClicked(
+        item: VodPosterItem,
+        autoOpenStreamPicker: Boolean = false,
+    ) {
         rememberFocusedItem(item)
         if (item.tmdbId > 0L) {
             rawState.update {
@@ -471,6 +529,7 @@ class VodBrowseViewModel internal constructor(
                     pendingDetailNav = PendingVodDetailNav(
                         tmdbId = item.tmdbId,
                         mediaType = item.mediaType,
+                        autoOpenStreamPicker = autoOpenStreamPicker,
                     ),
                 )
             }
@@ -502,6 +561,7 @@ class VodBrowseViewModel internal constructor(
                             PendingVodDetailNav(
                                 tmdbId = resolvedTmdbId,
                                 mediaType = item.mediaType,
+                                autoOpenStreamPicker = autoOpenStreamPicker,
                             )
                         } else {
                             PendingVodDetailNav(
@@ -509,6 +569,7 @@ class VodBrowseViewModel internal constructor(
                                 mediaType = item.mediaType,
                                 stremioId = stremioId,
                                 stremioAddonId = item.stremioAddonId,
+                                autoOpenStreamPicker = autoOpenStreamPicker,
                             )
                         },
                     )
@@ -522,8 +583,25 @@ class VodBrowseViewModel internal constructor(
                         mediaType = item.mediaType,
                         stremioId = stremioId,
                         stremioAddonId = item.stremioAddonId,
+                        autoOpenStreamPicker = autoOpenStreamPicker,
                     ),
                 )
+            }
+        }
+    }
+
+    fun onChooseSourceClicked(item: VodPosterItem) {
+        onPosterClicked(item, autoOpenStreamPicker = true)
+    }
+
+    fun toggleWatched(item: VodPosterItem) {
+        val repo = watchTrackingRepository ?: return
+        if (item.tmdbId <= 0L) return
+        viewModelScope.launch {
+            if (normalizeVodMediaType(item.mediaType) == "movie") {
+                repo.toggleMovieWatched(item.tmdbId.toInt())
+            } else {
+                repo.toggleSeriesWatched(item.tmdbId.toInt())
             }
         }
     }

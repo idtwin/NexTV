@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -58,10 +59,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.appleTvFocusBloom
 import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.LiveStreamFormat
@@ -196,22 +200,22 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(ObsidianSettingsTokens.Ground),
     ) {
-        // Left Category Column (250.dp)
+        // Left Category Column (236.dp)
         Column(
             modifier = Modifier
-                .width(250.dp)
+                .width(236.dp)
                 .fillMaxHeight()
-                .padding(start = 24.dp, end = 20.dp, top = 16.dp, bottom = 20.dp),
+                .padding(start = 20.dp, end = 16.dp, top = 12.dp, bottom = 18.dp),
         ) {
             Text(
                 text = "Settings",
                 style = MaterialTheme.typography.headlineMedium.copy(
-                    fontSize = 28.sp,
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = (-0.3).sp,
                 ),
                 color = ObsidianSettingsTokens.TitlePrimary,
-                modifier = Modifier.padding(start = 12.dp, bottom = 22.dp),
+                modifier = Modifier.padding(start = 12.dp, bottom = 20.dp),
             )
 
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -246,7 +250,7 @@ fun SettingsScreen(
         // Single vertical hairline divider
         Box(
             modifier = Modifier
-                .width(1.dp)
+                .width(0.75.dp)
                 .fillMaxHeight()
                 .background(ObsidianSettingsTokens.VerticalDivider),
         )
@@ -256,7 +260,7 @@ fun SettingsScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .padding(start = 36.dp, end = 36.dp, top = 22.dp, bottom = 18.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 16.dp),
         ) {
             val activeCategoryRequester = categoryFocusRequesters.getValue(selectedCategory)
 
@@ -701,7 +705,14 @@ private fun CategoryNavRow(
         onClick = onSelect,
         modifier = modifier
             .fillMaxWidth()
-            .height(46.dp)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.03f,
+                maxAlpha = 0.20f,
+                spread = 8.dp,
+            )
+            .height(42.dp)
             .focusRequester(focusRequester)
             .focusProperties {
                 left = railFocusRequester
@@ -734,27 +745,31 @@ private fun CategoryNavRow(
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
-            focusedBorder = Border(border = BorderStroke(1.5.dp, Color.White), shape = shape),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp),
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
                 imageVector = category.icon,
                 contentDescription = null,
                 tint = if (isSelected || isFocused) Color.White else ObsidianSettingsTokens.SectionLabel,
-                modifier = Modifier.size(19.dp),
+                modifier = Modifier.size(17.dp),
             )
             Text(
                 text = category.label,
                 style = MaterialTheme.typography.titleSmall.copy(
-                    fontSize = 14.5.sp,
-                    fontWeight = if (isSelected || isFocused) FontWeight.Medium else FontWeight.Normal,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -821,7 +836,10 @@ private fun PlaybackPane(
         )
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
         item {
             SettingsSectionHeader(title = "SMART PLAY", topPadding = 0.dp)
         }
@@ -987,7 +1005,10 @@ private fun LiveTvSettingsPane(
         }
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
         item {
             SettingsSectionHeader(title = "PLAYLISTS", topPadding = 0.dp)
         }
@@ -1109,7 +1130,10 @@ private fun AccountsAndAddonsPane(
         AddonRefreshState.Idle -> "${addons.size} installed"
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
         item {
             SettingsSectionHeader(title = "ACCOUNTS", topPadding = 0.dp)
         }
@@ -1234,7 +1258,10 @@ private fun WebQrSetupPane(
         else -> "Server stopped"
     }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
         item {
             SettingsSectionHeader(title = "WEB & QR COMPANION", topPadding = 0.dp)
         }
@@ -1243,9 +1270,13 @@ private fun WebQrSetupPane(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 18.dp, bottom = 20.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(CinematicGlass.DialogShape)
                     .background(ObsidianSettingsTokens.Surface)
-                    .border(1.dp, ObsidianSettingsTokens.Hairline, RoundedCornerShape(14.dp))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        CinematicGlass.DialogShape,
+                    )
                     .padding(20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(24.dp),
@@ -1402,7 +1433,10 @@ private fun BackupAndAboutPane(
 ) {
     val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
 
-    LazyColumn(modifier = Modifier.fillMaxSize()) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
         item {
             SettingsSectionHeader(title = "BACKUP & MIGRATION", topPadding = 0.dp)
         }

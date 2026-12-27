@@ -181,8 +181,95 @@ class HomeViewModelTest {
         }
 
         assertEquals(HomeRowType.CONTINUE_WATCHING, state.rowOrder.first())
-        assertEquals("S01 E02 • 20m left", state.continueWatchingItems.first().subtitle)
+        assertEquals("S1 E2 • 20m left", state.continueWatchingItems.first().subtitle)
         assertEquals(4, state.continueWatchingItems.first().newEpisodeCount)
+    }
+
+    @Test
+    fun continueWatchingCaptionAndRemove_preservesWatchedItemsAndUpdatesRowOne() = runBlocking {
+        assertEquals(
+            "Resume • 42m left",
+            HomeViewModel.formatContinueWatchingCaption(
+                mediaKey = "movie:550",
+                mediaType = "movie",
+                positionMs = 18 * 60_000L,
+                durationMs = 60 * 60_000L,
+            ),
+        )
+        assertEquals(
+            "Resume",
+            HomeViewModel.formatContinueWatchingCaption(
+                mediaKey = "movie:550",
+                mediaType = "movie",
+                positionMs = 18 * 60_000L,
+                durationMs = 0L,
+            ),
+        )
+        assertEquals(
+            "S1 E4 • 18m left",
+            HomeViewModel.formatContinueWatchingCaption(
+                mediaKey = "tv:456:s1:e4",
+                mediaType = "tv",
+                positionMs = 22 * 60_000L,
+                durationMs = 40 * 60_000L,
+            ),
+        )
+        assertEquals(
+            "S1 E4",
+            HomeViewModel.formatContinueWatchingCaption(
+                mediaKey = "tv:456:s1:e4",
+                mediaType = "tv",
+                positionMs = 22 * 60_000L,
+                durationMs = 0L,
+            ),
+        )
+
+        val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
+        val vault = FakeHomeVaultRepository(VaultSecrets())
+        val tmdbClient = createMockTmdbClient { respondJson("{}") }
+
+        database.watchProgressDao().upsert(
+            WatchProgressEntity(
+                mediaKey = "movie:550",
+                mediaType = "movie",
+                title = "Horizon Film",
+                positionMs = 18 * 60_000L,
+                durationMs = 60 * 60_000L,
+                updatedAtEpoch = nowMs,
+            ),
+        )
+        database.watchedItemDao().upsert(
+            WatchedItemEntity(
+                mediaKey = "movie:999",
+                tmdbId = 999,
+                mediaType = "movie",
+                watchedAtEpoch = nowMs,
+            ),
+        )
+
+        val viewModel = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = vault,
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { nowMs },
+        )
+
+        val loaded = withTimeout(5_000L) {
+            viewModel.uiState.first { it.continueWatchingItems.size == 1 }
+        }
+        assertEquals("Resume • 42m left", loaded.continueWatchingItems.first().subtitle)
+        assertEquals(550, loaded.continueWatchingItems.first().tmdbId)
+
+        viewModel.removeFromContinueWatching("movie:550")
+        val afterRemove = withTimeout(5_000L) {
+            viewModel.uiState.first { it.continueWatchingItems.isEmpty() }
+        }
+        assertTrue(afterRemove.continueWatchingItems.isEmpty())
+        // watched_items must remain untouched
+        assertNotNull(database.watchedItemDao().getByMediaKey("movie:999"))
     }
 
     @Test

@@ -43,6 +43,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -51,17 +56,21 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.player.PlaybackRequest
-import com.nextv.ui.components.HairlineFilterItem
-import com.nextv.ui.components.HairlineFilterStrip
-import com.nextv.ui.components.MinimalFilterMenuDialog
 import com.nextv.ui.components.MinimalFilterMenuOption
-import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.ObsidianBrowseHeaderBar
+import com.nextv.ui.components.ObsidianFilterDrawer
+import com.nextv.ui.components.ObsidianInlineSearchOverlay
+import com.nextv.ui.components.SettingsHairlineActionRow
+import com.nextv.ui.components.SettingsHairlineSelectRow
+import com.nextv.ui.components.SettingsHairlineToggleRow
+import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
@@ -73,6 +82,7 @@ import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextMuted
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+import com.nextv.ui.theme.appleTvFocusBloom
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -97,90 +107,63 @@ fun LiveTvScreen(
         return
     }
 
-    var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
-    var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
-    var wasFilterMenuOpen by remember { mutableStateOf(false) }
-    val searchFocusRequester = remember { FocusRequester() }
-    val filterItemRequesters = remember {
-        mapOf(
-            "profile" to FocusRequester(),
-            "category" to FocusRequester(),
-            "favorites" to FocusRequester(),
-            "liveEpg" to FocusRequester(),
-            "sort" to FocusRequester(),
-        )
-    }
-    val profileFilterRequester = filterItemRequesters.getValue("profile")
+    var isFilterDrawerOpen by remember { mutableStateOf(false) }
+    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    var isSearchOverlayOpen by remember { mutableStateOf(false) }
+    var wasSearchOverlayOpen by remember { mutableStateOf(false) }
+    var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
+
+    val filterButtonRequester = remember { FocusRequester() }
+    val searchButtonRequester = remember { FocusRequester() }
     val clearFiltersRequester = remember { FocusRequester() }
 
-    LaunchedEffect(activeFilterMenuId) {
-        val isOpen = activeFilterMenuId != null
-        if (wasFilterMenuOpen && !isOpen) {
-            withFrameNanos { }
-            val target = lastFilterMenuTriggerId?.let { filterItemRequesters[it] } ?: profileFilterRequester
-            runCatching { target.requestFocus() }
+    LaunchedEffect(isFilterDrawerOpen) {
+        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            val target = drawerRestoreTarget ?: filterButtonRequester
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
         }
-        wasFilterMenuOpen = isOpen
+        wasFilterDrawerOpen = isFilterDrawerOpen
     }
 
-    val hasActiveFilterOrSearch = !uiState.filterState.isDefault || uiState.searchQuery.isNotBlank()
+    LaunchedEffect(isSearchOverlayOpen) {
+        if (wasSearchOverlayOpen && !isSearchOverlayOpen) {
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { searchButtonRequester.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasSearchOverlayOpen = isSearchOverlayOpen
+    }
+
+    val hasActiveFilter = !uiState.filterState.isDefault
+    val hasActiveSearch = uiState.searchQuery.isNotBlank()
+    val hasAnyFilterOrSearch = hasActiveFilter || hasActiveSearch
     val activeProfileName = remember(uiState.profileOptions, uiState.filterState.profileId) {
         uiState.profileOptions.firstOrNull { it.id == uiState.filterState.profileId }?.name
     }
     val activeCategoryName = remember(uiState.categories, uiState.selectedCategoryId) {
         uiState.categories.firstOrNull { it.id == uiState.selectedCategoryId }?.name ?: "All Channels"
     }
-    val hairlineItems = listOf(
-        HairlineFilterItem(
-            id = "profile",
-            label = "Profile: ${activeProfileName ?: "All"}",
-            isActive = uiState.filterState.profileId != null,
-            onClick = {
-                lastFilterMenuTriggerId = "profile"
-                activeFilterMenuId = "profile"
-            },
-        ),
-        HairlineFilterItem(
-            id = "category",
-            label = "Category: $activeCategoryName",
-            isActive = uiState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID,
-            onClick = {
-                lastFilterMenuTriggerId = "category"
-                activeFilterMenuId = "category"
-            },
-        ),
-        HairlineFilterItem(
-            id = "favorites",
-            label = if (uiState.filterState.favoritesOnly) "Favorites: On" else "Favorites: Off",
-            isActive = uiState.filterState.favoritesOnly,
-            showCaret = false,
-            onClick = {
-                viewModel.applyFilter(
-                    uiState.filterState.copy(favoritesOnly = !uiState.filterState.favoritesOnly),
-                )
-            },
-        ),
-        HairlineFilterItem(
-            id = "liveEpg",
-            label = if (uiState.filterState.hasLiveEpgOnly) "Live EPG: Only" else "Live EPG: All",
-            isActive = uiState.filterState.hasLiveEpgOnly,
-            showCaret = false,
-            onClick = {
-                viewModel.applyFilter(
-                    uiState.filterState.copy(hasLiveEpgOnly = !uiState.filterState.hasLiveEpgOnly),
-                )
-            },
-        ),
-        HairlineFilterItem(
-            id = "sort",
-            label = "Sort: ${uiState.filterState.sortOption.label}",
-            isActive = uiState.filterState.sortOption != LiveTvSortOption.CHANNEL_NUMBER,
-            onClick = {
-                lastFilterMenuTriggerId = "sort"
-                activeFilterMenuId = "sort"
-            },
-        ),
-    )
+    val activeFilterChips = remember(uiState.filterState, activeProfileName, activeCategoryName, uiState.searchQuery) {
+        buildList {
+            if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
+                add(activeProfileName)
+            }
+            if (uiState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID) {
+                add(activeCategoryName)
+            }
+            if (uiState.filterState.favoritesOnly) add("Favorites")
+            if (uiState.filterState.hasLiveEpgOnly) add("Live EPG")
+            if (uiState.filterState.sortOption != LiveTvSortOption.CHANNEL_NUMBER) {
+                add(uiState.filterState.sortOption.label)
+            }
+            val cleanQuery = uiState.searchQuery.trim()
+            if (cleanQuery.isNotEmpty()) add("\"$cleanQuery\"")
+        }
+    }
 
     val categoryListState = rememberLazyListState()
     val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
@@ -220,83 +203,52 @@ fun LiveTvScreen(
             }
         }
     }
-    val entryIsSearchBar = !hasSearchMatches && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
-    val activeSearchRequester = if (entryIsSearchBar) contentFocusRequester else searchFocusRequester
+    val entryOnHeader = !hasSearchMatches && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
+    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground),
+            .background(NexTVBackground)
+            .onPreviewKeyEvent { keyEvent ->
+                if (!isOverlayOpen &&
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.key == Key.Menu
+                ) {
+                    drawerRestoreTarget = filterButtonRequester
+                    isFilterDrawerOpen = true
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = activeFilterMenuId == null }
-                .padding(horizontal = 20.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .focusProperties { canFocus = !isOverlayOpen }
+                .padding(horizontal = 20.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp),
-                ) {
-                    Text(
-                        text = "Live TV Channels",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = NexTVTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val subtitle = buildList {
-                        add("${uiState.channels.size} showing • ${uiState.totalChannelCount} total")
-                        if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
-                            add(activeProfileName)
-                        }
-                        if (uiState.searchQuery.isNotBlank()) {
-                            add("Search: \"${uiState.searchQuery.trim()}\"")
-                        }
-                    }.joinToString(" • ")
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NexTVTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                MinimalUnderlineSearchBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = viewModel::updateSearchQuery,
-                    onClear = viewModel::clearSearchQuery,
-                    placeholder = "Channel, #, or show...",
-                    searchFocusRequester = activeSearchRequester,
-                    leftFocusRequester = railFocusRequester,
-                    downFocusRequester = profileFilterRequester,
-                    height = 34.dp,
-                    modifier = Modifier.width(280.dp),
-                )
-            }
-
-            HairlineFilterStrip(
-                items = hairlineItems,
-                itemRequesters = filterItemRequesters,
+            ObsidianBrowseHeaderBar(
+                title = "Live TV",
+                activeFilterChips = activeFilterChips,
+                hasActiveFilter = hasActiveFilter,
+                hasActiveSearch = hasActiveSearch,
+                filterFocusRequester = if (entryOnHeader) contentFocusRequester else filterButtonRequester,
+                searchFocusRequester = searchButtonRequester,
                 leftFocusRequester = railFocusRequester,
-                showReset = hasActiveFilterOrSearch,
-                onReset = viewModel::resetFilters,
-                upFocusRequester = activeSearchRequester,
                 downFocusRequester = if (uiState.channels.isEmpty()) {
                     clearFiltersRequester
                 } else {
                     targetChannelRequester ?: activeCategoryRequester
                 },
-                height = 28.dp,
+                onOpenFilter = {
+                    drawerRestoreTarget = filterButtonRequester
+                    isFilterDrawerOpen = true
+                },
+                onOpenSearch = { isSearchOverlayOpen = true },
+                modifier = Modifier.padding(end = 88.dp),
             )
 
             Row(
@@ -311,7 +263,7 @@ fun LiveTvScreen(
                         .width(204.dp)
                         .fillMaxHeight(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 ) {
                     itemsIndexed(
                         items = uiState.categories,
@@ -319,7 +271,7 @@ fun LiveTvScreen(
                     ) { index, category ->
                         val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
                         val isSelected = category.id == uiState.selectedCategoryId
-                        val isEntryCategory = !hasSearchMatches && !entryIsSearchBar && category.id == entryCategoryId
+                        val isEntryCategory = !hasSearchMatches && !entryOnHeader && category.id == entryCategoryId
                         val isLast = index == uiState.categories.lastIndex
 
                         CategoryFilterCard(
@@ -339,7 +291,7 @@ fun LiveTvScreen(
                                 .focusProperties {
                                     left = railFocusRequester
                                     if (index == 0) {
-                                        up = profileFilterRequester
+                                        up = filterButtonRequester
                                     }
                                     right = when {
                                         uiState.channels.isNotEmpty() && targetChannelRequester != null ->
@@ -373,10 +325,9 @@ fun LiveTvScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            val hasActiveFilterOrSearch = uiState.searchQuery.isNotBlank() || !uiState.filterState.isDefault
                             Text(
                                 text = when {
-                                    hasActiveFilterOrSearch -> "No matching channels"
+                                    hasAnyFilterOrSearch -> "No matching channels"
                                     uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID ->
                                         "No favorite channels yet"
                                     else -> "No channels in this category"
@@ -385,7 +336,7 @@ fun LiveTvScreen(
                                 color = NexTVTextPrimary,
                             )
                             Text(
-                                text = if (hasActiveFilterOrSearch) {
+                                text = if (hasAnyFilterOrSearch) {
                                     "Try adjusting your search query, profile, or category filters."
                                 } else {
                                     "Select the star icon on any channel row to pin it to Favorites."
@@ -393,17 +344,17 @@ fun LiveTvScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = NexTVTextSecondary,
                             )
-                            if (hasActiveFilterOrSearch) {
+                            if (hasAnyFilterOrSearch) {
                                 CinematicPrimaryPillButton(
                                     label = "Clear Filters",
                                     icon = Icons.Rounded.RestartAlt,
                                     onClick = viewModel::resetFilters,
-                                    height = 36.dp,
+                                    height = 38.dp,
                                     modifier = Modifier
                                         .focusRequester(clearFiltersRequester)
                                         .focusProperties {
                                             left = activeCategoryRequester
-                                            up = profileFilterRequester
+                                            up = filterButtonRequester
                                         },
                                 )
                             }
@@ -421,6 +372,7 @@ fun LiveTvScreen(
                                         Modifier
                                     },
                                 ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             itemsIndexed(
@@ -443,7 +395,7 @@ fun LiveTvScreen(
                                         )
                                         .then(
                                             if (index == 0) {
-                                                Modifier.focusProperties { up = profileFilterRequester }
+                                                Modifier.focusProperties { up = filterButtonRequester }
                                             } else {
                                                 Modifier
                                             },
@@ -468,16 +420,39 @@ fun LiveTvScreen(
             }
         }
 
-        when (activeFilterMenuId) {
-            "profile" -> {
-                val options = remember(uiState.profileOptions) {
-                    uiState.profileOptions.map { option ->
-                        MinimalFilterMenuOption(value = option.id, label = option.name)
-                    }
-                }
-                MinimalFilterMenuDialog(
-                    title = "IPTV Profile",
-                    options = options,
+        val profileOptions = remember(uiState.profileOptions) {
+            uiState.profileOptions.map { option ->
+                MinimalFilterMenuOption(value = option.id, label = option.name)
+            }
+        }
+        val categoriesForProfile = remember(uiState.filterState.profileId, uiState.categories) {
+            viewModel.getCategoriesForProfile(uiState.filterState.profileId)
+        }
+        val categoryOptions = remember(categoriesForProfile) {
+            categoriesForProfile.map { cat ->
+                MinimalFilterMenuOption(
+                    value = cat.id,
+                    label = cat.name,
+                    subtitle = "${cat.channelCount} channels",
+                )
+            }
+        }
+        val sortOptions = remember {
+            LiveTvSortOption.entries.map { sort ->
+                MinimalFilterMenuOption(value = sort, label = sort.label)
+            }
+        }
+
+        ObsidianFilterDrawer(
+            isOpen = isFilterDrawerOpen,
+            subtitle = "Live TV",
+            onDismiss = { isFilterDrawerOpen = false },
+        ) { firstItemRequester ->
+            item(key = "live_filter_profile") {
+                SettingsHairlineSelectRow(
+                    title = "Profile",
+                    valueLabel = activeProfileName ?: "All",
+                    options = profileOptions,
                     selectedValue = uiState.filterState.profileId,
                     onSelect = { profileId ->
                         viewModel.applyFilter(
@@ -487,49 +462,79 @@ fun LiveTvScreen(
                             ),
                         )
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    focusRequester = firstItemRequester,
+                    leftFocusRequester = FocusRequester.Cancel,
                 )
             }
-            "category" -> {
-                val categories = remember(uiState.filterState.profileId, uiState.categories) {
-                    viewModel.getCategoriesForProfile(uiState.filterState.profileId)
-                }
-                val options = remember(categories) {
-                    categories.map { cat ->
-                        MinimalFilterMenuOption(
-                            value = cat.id,
-                            label = cat.name,
-                            subtitle = "${cat.channelCount} channels",
-                        )
-                    }
-                }
-                MinimalFilterMenuDialog(
+            item(key = "live_filter_category") {
+                SettingsHairlineSelectRow(
                     title = "Category",
-                    options = options,
+                    valueLabel = activeCategoryName,
+                    options = categoryOptions,
                     selectedValue = uiState.selectedCategoryId,
                     onSelect = { categoryId ->
                         viewModel.applyFilter(uiState.filterState.copy(categoryId = categoryId))
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    leftFocusRequester = FocusRequester.Cancel,
                 )
             }
-            "sort" -> {
-                val options = remember {
-                    LiveTvSortOption.entries.map { sort ->
-                        MinimalFilterMenuOption(value = sort, label = sort.label)
-                    }
-                }
-                MinimalFilterMenuDialog(
-                    title = "Sort Channels",
-                    options = options,
+            item(key = "live_filter_favorites") {
+                SettingsHairlineToggleRow(
+                    title = "Favorites Only",
+                    checked = uiState.filterState.favoritesOnly,
+                    onCheckedChange = { checked ->
+                        viewModel.applyFilter(uiState.filterState.copy(favoritesOnly = checked))
+                    },
+                    leftFocusRequester = FocusRequester.Cancel,
+                )
+            }
+            item(key = "live_filter_epg") {
+                SettingsHairlineToggleRow(
+                    title = "With Live EPG Only",
+                    checked = uiState.filterState.hasLiveEpgOnly,
+                    onCheckedChange = { checked ->
+                        viewModel.applyFilter(uiState.filterState.copy(hasLiveEpgOnly = checked))
+                    },
+                    leftFocusRequester = FocusRequester.Cancel,
+                )
+            }
+            item(key = "live_filter_sort") {
+                SettingsHairlineSelectRow(
+                    title = "Sort",
+                    valueLabel = uiState.filterState.sortOption.label,
+                    options = sortOptions,
                     selectedValue = uiState.filterState.sortOption,
                     onSelect = { sortOption ->
                         viewModel.applyFilter(uiState.filterState.copy(sortOption = sortOption))
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    leftFocusRequester = FocusRequester.Cancel,
+                    showBottomDivider = hasAnyFilterOrSearch,
                 )
             }
+            if (hasAnyFilterOrSearch) {
+                item(key = "live_filter_reset") {
+                    SettingsHairlineActionRow(
+                        title = "Reset All Filters",
+                        showChevron = false,
+                        leftFocusRequester = FocusRequester.Cancel,
+                        showBottomDivider = false,
+                        onClick = {
+                            viewModel.resetFilters()
+                            isFilterDrawerOpen = false
+                        },
+                    )
+                }
+            }
         }
+
+        ObsidianInlineSearchOverlay(
+            isOpen = isSearchOverlayOpen,
+            query = uiState.searchQuery,
+            placeholder = "Search channels, #, or airing shows...",
+            onQueryChange = viewModel::updateSearchQuery,
+            onClear = viewModel::clearSearchQuery,
+            onDismiss = { isSearchOverlayOpen = false },
+        )
     }
 }
 
@@ -542,9 +547,19 @@ private fun CategoryFilterCard(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.02f,
+                maxAlpha = 0.20f,
+                spread = 7.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (isSelected) NexTVSurface else Color.Transparent,
@@ -552,14 +567,25 @@ private fun CategoryFilterCard(
             focusedContainerColor = NexTVSurfaceElevated,
             focusedContentColor = NexTVTextPrimary,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(1.dp, if (isSelected) NexTVBorder else Color.Transparent),
+                border = if (isSelected) {
+                    BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    )
+                } else {
+                    BorderStroke(0.dp, Color.Transparent)
+                },
                 shape = shape,
             ),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
@@ -571,6 +597,7 @@ private fun CategoryFilterCard(
             Text(
                 text = category.name,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -578,7 +605,7 @@ private fun CategoryFilterCard(
             Text(
                 text = category.channelCount.toString(),
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isSelected) NexTVAmber else NexTVTextMuted,
+                color = if (isSelected) NexTVAmber else CinematicGlass.MutedMeta,
                 modifier = Modifier.padding(start = 8.dp),
             )
         }
@@ -595,6 +622,9 @@ private fun ChannelBrowserRow(
     onToggleFavorite: () -> Unit,
 ) {
     val rowShape = RoundedCornerShape(10.dp)
+    var isRowFocused by remember { mutableStateOf(false) }
+    var isFavFocused by remember { mutableStateOf(false) }
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -604,8 +634,16 @@ private fun ChannelBrowserRow(
             onClick = onPlay,
             modifier = rowModifier
                 .weight(1f)
+                .appleTvFocusBloom(
+                    isFocused = isRowFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.015f,
+                    maxAlpha = 0.20f,
+                    spread = 7.dp,
+                )
                 .height(68.dp)
-                .focusProperties { left = categoryFocusRequester },
+                .focusProperties { left = categoryFocusRequester }
+                .onFocusChanged { isRowFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = rowShape),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = Color(0xFF101216),
@@ -613,11 +651,21 @@ private fun ChannelBrowserRow(
                 focusedContainerColor = Color(0xFF1B1E24),
                 focusedContentColor = Color.White,
             ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.012f),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = rowShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = rowShape),
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = rowShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = rowShape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
                 modifier = Modifier
@@ -650,6 +698,7 @@ private fun ChannelBrowserRow(
                     Text(
                         text = row.channel.effectiveName,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Medium,
                         color = NexTVTextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -664,7 +713,7 @@ private fun ChannelBrowserRow(
                         Text(
                             text = row.currentProgramTitle,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = if (row.hasGuideData) NexTVTextSecondary else NexTVTextMuted,
+                            color = CinematicGlass.MutedMeta,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
@@ -673,7 +722,7 @@ private fun ChannelBrowserRow(
                             Text(
                                 text = row.currentProgramTimeRange,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = NexTVTextSecondary,
+                                color = CinematicGlass.MutedMeta,
                                 modifier = Modifier.padding(start = 8.dp),
                             )
                         }
@@ -702,7 +751,16 @@ private fun ChannelBrowserRow(
         val favShape = RoundedCornerShape(10.dp)
         Surface(
             onClick = onToggleFavorite,
-            modifier = Modifier.size(width = 52.dp, height = 68.dp),
+            modifier = Modifier
+                .size(width = 52.dp, height = 68.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFavFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.03f,
+                    maxAlpha = 0.22f,
+                    spread = 7.dp,
+                )
+                .onFocusChanged { isFavFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = favShape),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = Color(0xFF101216),
@@ -710,11 +768,21 @@ private fun ChannelBrowserRow(
                 focusedContainerColor = Color(0xFF1B1E24),
                 focusedContentColor = NexTVAmber,
             ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = favShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = favShape),
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = favShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = favShape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -723,7 +791,7 @@ private fun ChannelBrowserRow(
                 Icon(
                     imageVector = if (row.channel.isFavorite) Icons.Rounded.Star else Icons.Rounded.StarOutline,
                     contentDescription = if (row.channel.isFavorite) "Remove favorite" else "Add favorite",
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
@@ -740,7 +808,9 @@ private fun LiveTvEmptyState(
     railFocusRequester: FocusRequester,
     onAction: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = CinematicGlass.DialogShape
+    var isFocused by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -752,9 +822,18 @@ private fun LiveTvEmptyState(
             onClick = onAction,
             modifier = Modifier
                 .width(560.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.02f,
+                    maxAlpha = 0.22f,
+                    spread = 10.dp,
+                )
                 .focusRequester(contentFocusRequester)
-                .focusProperties { left = railFocusRequester },
+                .focusProperties { left = railFocusRequester }
+                .onFocusChanged { isFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = NexTVSurface,
                 contentColor = NexTVTextPrimary,
@@ -762,9 +841,19 @@ private fun LiveTvEmptyState(
                 focusedContentColor = NexTVTextPrimary,
             ),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = cardShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = cardShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = cardShape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),

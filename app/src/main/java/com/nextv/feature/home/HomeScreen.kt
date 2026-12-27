@@ -63,12 +63,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,12 +86,19 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import com.nextv.data.db.entity.vodMediaKey
+import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.vod.CinematicFilterBrowseDrawer
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.ContinueWatchingLandscapeCard
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.VodQuickActionTarget
+import com.nextv.ui.components.VodQuickActionsSheet
+import com.nextv.ui.components.launchYouTubeTrailer
 import com.nextv.ui.components.rememberHdBackdropImageRequest
+import com.nextv.ui.components.tvLongPressAndMenu
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
@@ -97,6 +106,7 @@ import com.nextv.ui.theme.CinematicMicroBadge
 import com.nextv.ui.theme.CinematicPosterCard
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.theme.appleTvFocusBloom
 
 @OptIn(ExperimentalFoundationApi::class)
 private val HomeZeroPivotBringIntoViewSpec = object : BringIntoViewSpec {
@@ -121,9 +131,11 @@ fun HomeScreen(
     railFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
+    onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit = onOpenVodDetail,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
 ) {
+    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val isScrolledBelowFold by remember {
@@ -137,9 +149,15 @@ fun HomeScreen(
 
     var isFilterDrawerOpen by remember { mutableStateOf(false) }
     var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    var quickActionTarget by remember { mutableStateOf<VodQuickActionTarget?>(null) }
+    var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasQuickActionOpen by remember { mutableStateOf(false) }
+    var statusBannerMessage by remember { mutableStateOf<String?>(null) }
     val filterButtonRequester = remember { FocusRequester() }
     val firstShelfFocusRequester = remember { FocusRequester() }
     val epgNowCellFocusRequester = remember { FocusRequester() }
+    val continueWatchingRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    val onDemandRequesters = remember { mutableMapOf<String, FocusRequester>() }
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
@@ -147,6 +165,34 @@ fun HomeScreen(
             runCatching { filterButtonRequester.requestFocus() }
         }
         wasFilterDrawerOpen = isFilterDrawerOpen
+    }
+
+    LaunchedEffect(quickActionTarget) {
+        val isOpen = quickActionTarget != null
+        if (wasQuickActionOpen && !isOpen && uiState.smartPlayCurtain == null) {
+            withFrameNanos { }
+            runCatching { (lastQuickActionRequester ?: firstShelfFocusRequester).requestFocus() }
+        }
+        wasQuickActionOpen = isOpen
+    }
+
+    LaunchedEffect(statusBannerMessage) {
+        if (statusBannerMessage != null) {
+            kotlinx.coroutines.delay(3_200L)
+            statusBannerMessage = null
+        }
+    }
+
+    LaunchedEffect(uiState.continueWatchingItems.map { it.mediaKey }, uiState.hasTmdbKey) {
+        if (uiState.hasTmdbKey && uiState.continueWatchingItems.isNotEmpty()) {
+            viewModel.loadContinueWatchingArtwork(uiState.continueWatchingItems)
+        }
+    }
+
+    LaunchedEffect(uiState.spotlightItem?.key, uiState.hasTmdbKey) {
+        if (uiState.hasTmdbKey) {
+            viewModel.loadSpotlightTrailer(uiState.spotlightItem)
+        }
     }
 
     LaunchedEffect(uiState.pendingPlaybackRequest) {
@@ -161,11 +207,18 @@ fun HomeScreen(
         viewModel.consumePendingDetailFallback()
     }
 
+    LaunchedEffect(uiState.pendingPickerDetail) {
+        val (tmdbId, mediaType) = uiState.pendingPickerDetail ?: return@LaunchedEffect
+        onOpenVodDetailWithPicker(tmdbId, mediaType)
+        viewModel.consumePendingPickerDetail()
+    }
+
     BackHandler(enabled = uiState.smartPlayCurtain != null) {
         viewModel.cancelSmartPlay()
     }
 
     val activeBackdropUrl = uiState.spotlightItem?.backdropUrl
+    val isOverlayActive = isFilterDrawerOpen || uiState.smartPlayCurtain != null || quickActionTarget != null
 
     Box(
         modifier = Modifier
@@ -182,7 +235,7 @@ fun HomeScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(top = 56.dp)
-                .focusProperties { canFocus = !isFilterDrawerOpen && uiState.smartPlayCurtain == null },
+                .focusProperties { canFocus = !isOverlayActive },
         ) {
             CompositionLocalProvider(LocalBringIntoViewSpec provides HomeZeroPivotBringIntoViewSpec) {
                 LazyColumn(
@@ -206,6 +259,13 @@ fun HomeScreen(
                             downShelfRequester = firstShelfFocusRequester,
                             onOpenVodDetail = onOpenVodDetail,
                             onSmartPlaySpotlight = viewModel::smartPlaySpotlight,
+                            onWatchTrailer = { trailerKey ->
+                                launchYouTubeTrailer(
+                                    context = context,
+                                    youtubeKey = trailerKey,
+                                    onUnavailable = { message -> statusBannerMessage = message },
+                                )
+                            },
                             onLaunchPlayback = onLaunchPlayback,
                             onOpenFilterDrawer = { isFilterDrawerOpen = true },
                             onToggleWatchlist = viewModel::toggleWatchlist,
@@ -220,31 +280,59 @@ fun HomeScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 CinematicSectionHeader(
                                     title = "CONTINUE WATCHING",
-                                    trailingLabel = "${uiState.continueWatchingItems.size} saved",
+                                    trailingLabel = "Hold OK or Menu for Options",
                                 )
                                 LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+                                    modifier = Modifier.focusRestorer(firstShelfFocusRequester),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                                 ) {
                                     itemsIndexed(
                                         items = uiState.continueWatchingItems,
                                         key = { _, item -> item.mediaKey },
                                     ) { index, item ->
-                                        ContinueWatchingGlassCard(
-                                            item = item,
-                                            modifier = if (index == 0) {
-                                                Modifier
-                                                    .focusRequester(firstShelfFocusRequester)
-                                                    .focusProperties {
-                                                        left = railFocusRequester
-                                                        up = contentFocusRequester
-                                                    }
-                                            } else {
-                                                Modifier.focusProperties {
-                                                    up = contentFocusRequester
-                                                }
+                                        val cardRequester = continueWatchingRequesters.getOrPut(item.mediaKey) {
+                                            FocusRequester()
+                                        }
+                                        ContinueWatchingLandscapeCard(
+                                            title = item.title,
+                                            caption = item.subtitle,
+                                            backdropUrl = item.backdropUrl ?: item.imageUrl,
+                                            clearLogoUrl = item.clearLogoUrl,
+                                            progressFraction = item.progressFraction,
+                                            newEpisodeCount = item.newEpisodeCount,
+                                            modifier = Modifier
+                                                .focusRequester(cardRequester)
+                                                .then(
+                                                    if (index == 0) {
+                                                        Modifier
+                                                            .focusRequester(firstShelfFocusRequester)
+                                                            .focusProperties {
+                                                                left = railFocusRequester
+                                                                up = contentFocusRequester
+                                                            }
+                                                    } else {
+                                                        Modifier.focusProperties {
+                                                            up = contentFocusRequester
+                                                        }
+                                                    },
+                                                ),
+                                            onClick = { viewModel.smartPlayContinueWatching(item) },
+                                            onQuickActions = {
+                                                lastQuickActionRequester = cardRequester
+                                                quickActionTarget = VodQuickActionTarget(
+                                                    tmdbId = item.tmdbId?.toLong() ?: 0L,
+                                                    mediaType = item.mediaType,
+                                                    title = item.title,
+                                                    subtitle = item.subtitle,
+                                                    posterUrl = item.imageUrl,
+                                                    backdropUrl = item.backdropUrl ?: item.imageUrl,
+                                                    continueWatchingMediaKey = item.mediaKey,
+                                                    isResume = true,
+                                                    seasonNumber = item.seasonNumber,
+                                                    episodeNumber = item.episodeNumber,
+                                                )
                                             },
-                                            onClick = { onLaunchPlayback(item.playbackRequest) },
                                         )
                                     }
                                 }
@@ -255,8 +343,23 @@ fun HomeScreen(
                                 railFocusRequester = railFocusRequester,
                                 heroFocusRequester = contentFocusRequester,
                                 firstShelfFocusRequester = firstShelfFocusRequester,
+                                cardRequesters = onDemandRequesters,
                                 onSpotlightFocused = viewModel::selectSpotlight,
                                 onOpenVodDetail = onOpenVodDetail,
+                                onQuickActions = { item, requester ->
+                                    lastQuickActionRequester = requester
+                                    quickActionTarget = VodQuickActionTarget(
+                                        tmdbId = item.tmdbId,
+                                        mediaType = item.mediaType,
+                                        title = item.title,
+                                        subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
+                                        posterUrl = item.posterUrl,
+                                        backdropUrl = item.backdropUrl,
+                                        releaseYear = item.yearLabel,
+                                        rawRating = item.rawRating,
+                                        isResume = item.progressFraction > 0.01f,
+                                    )
+                                },
                                 onNavigateToRoute = onNavigateToRoute,
                                 onRetryTmdb = viewModel::retryTmdbFetch,
                                 onResetFilter = viewModel::resetFilter,
@@ -272,8 +375,23 @@ fun HomeScreen(
                             railFocusRequester = railFocusRequester,
                             heroFocusRequester = firstShelfFocusRequester,
                             firstShelfFocusRequester = remember { FocusRequester() },
+                            cardRequesters = onDemandRequesters,
                             onSpotlightFocused = viewModel::selectSpotlight,
                             onOpenVodDetail = onOpenVodDetail,
+                            onQuickActions = { item, requester ->
+                                lastQuickActionRequester = requester
+                                quickActionTarget = VodQuickActionTarget(
+                                    tmdbId = item.tmdbId,
+                                    mediaType = item.mediaType,
+                                    title = item.title,
+                                    subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
+                                    posterUrl = item.posterUrl,
+                                    backdropUrl = item.backdropUrl,
+                                    releaseYear = item.yearLabel,
+                                    rawRating = item.rawRating,
+                                    isResume = item.progressFraction > 0.01f,
+                                )
+                            },
                             onNavigateToRoute = onNavigateToRoute,
                             onRetryTmdb = viewModel::retryTmdbFetch,
                             onResetFilter = viewModel::resetFilter,
@@ -307,7 +425,7 @@ fun HomeScreen(
                         } else {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                contentPadding = PaddingValues(vertical = 4.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                             ) {
                                 itemsIndexed(
                                     items = uiState.nowOnAirChannels,
@@ -360,6 +478,75 @@ fun HomeScreen(
             onReset = viewModel::resetFilter,
             onDismiss = { isFilterDrawerOpen = false },
         )
+
+        quickActionTarget?.let { target ->
+            val watchedKey = when {
+                target.continueWatchingMediaKey != null -> {
+                    val coords = WatchTrackingKeys.parseEpisodeCoords(target.continueWatchingMediaKey)
+                    if (coords != null) {
+                        WatchTrackingKeys.episodeKey(coords.first, coords.second, coords.third)
+                    } else {
+                        WatchTrackingKeys.movieKey(target.tmdbId)
+                    }
+                }
+                target.mediaType == "tv" -> WatchTrackingKeys.seriesKey(target.tmdbId)
+                else -> WatchTrackingKeys.movieKey(target.tmdbId)
+            }
+            val isWatched = target.tmdbId > 0L && watchedKey in uiState.watchedKeys
+            val isInWatchlist = target.tmdbId > 0L &&
+                vodMediaKey(target.mediaType, target.tmdbId) in uiState.favoriteVodKeys
+            VodQuickActionsSheet(
+                target = target,
+                isWatched = isWatched,
+                isInWatchlist = isInWatchlist,
+                onPlayBestSource = { viewModel.smartPlayQuickAction(target) },
+                onChooseSource = {
+                    if (target.tmdbId > 0L) {
+                        viewModel.openPickerDetail(target.tmdbId, target.mediaType)
+                    }
+                },
+                onOpenDetails = {
+                    if (target.tmdbId > 0L) {
+                        onOpenVodDetail(target.tmdbId, target.mediaType)
+                    }
+                },
+                onToggleWatched = {
+                    viewModel.toggleWatched(
+                        tmdbId = target.tmdbId,
+                        mediaType = target.mediaType,
+                        continueWatchingMediaKey = target.continueWatchingMediaKey,
+                    )
+                },
+                onToggleWatchlist = { viewModel.toggleWatchlistByTarget(target) },
+                onRemoveFromContinueWatching = target.continueWatchingMediaKey?.let { key ->
+                    { viewModel.removeFromContinueWatching(key) }
+                },
+                onDismiss = { quickActionTarget = null },
+            )
+        }
+
+        statusBannerMessage?.let { message ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 26.dp)
+                    .clip(CinematicGlass.ButtonShape)
+                    .background(Color(0xEB121418))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderStrongBrush,
+                        CinematicGlass.ButtonShape,
+                    )
+                    .padding(horizontal = 18.dp, vertical = 10.dp),
+            ) {
+                Text(
+                    text = message,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color(0xFFF2F4F7),
+                    maxLines = 1,
+                )
+            }
+        }
 
         uiState.smartPlayCurtain?.let { curtain ->
             NexTVCinemaCurtain(
@@ -447,6 +634,7 @@ private fun HomeHeroSpotlightBlock(
     downShelfRequester: FocusRequester,
     onOpenVodDetail: (Long, String) -> Unit,
     onSmartPlaySpotlight: (HomeOnDemandItem) -> Unit,
+    onWatchTrailer: (String) -> Unit,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     onOpenFilterDrawer: () -> Unit,
     onToggleWatchlist: (HomeOnDemandItem) -> Unit,
@@ -527,6 +715,18 @@ private fun HomeHeroSpotlightBlock(
                                 if (hasShelfTarget) down = downShelfRequester
                             },
                     )
+
+                    val spotlightTrailerKey = uiState.spotlightTrailerKey
+                    if (!spotlightTrailerKey.isNullOrBlank()) {
+                        CinematicGlassPillButton(
+                            label = "Trailer",
+                            leadingIcon = null,
+                            onClick = { onWatchTrailer(spotlightTrailerKey) },
+                            modifier = Modifier.focusProperties {
+                                if (hasShelfTarget) down = downShelfRequester
+                            },
+                        )
+                    }
 
                     CinematicGlassPillButton(
                         label = "Filter & Browse",
@@ -772,8 +972,10 @@ private fun HomePrimaryShelfSection(
     railFocusRequester: FocusRequester,
     heroFocusRequester: FocusRequester,
     firstShelfFocusRequester: FocusRequester,
+    cardRequesters: MutableMap<String, FocusRequester>,
     onSpotlightFocused: (String) -> Unit,
     onOpenVodDetail: (Long, String) -> Unit,
+    onQuickActions: (HomeOnDemandItem, FocusRequester) -> Unit,
     onNavigateToRoute: (NexTVRoute) -> Unit,
     onRetryTmdb: () -> Unit,
     onResetFilter: () -> Unit,
@@ -799,12 +1001,13 @@ private fun HomePrimaryShelfSection(
             uiState.onDemandItems.isNotEmpty() -> {
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 ) {
                     itemsIndexed(
                         items = uiState.onDemandItems,
                         key = { _, item -> item.key },
                     ) { index, item ->
+                        val cardRequester = cardRequesters.getOrPut(item.key) { FocusRequester() }
                         CinematicPosterCard(
                             title = item.title,
                             posterUrl = item.posterUrl,
@@ -816,6 +1019,7 @@ private fun HomePrimaryShelfSection(
                             progressFraction = item.progressFraction,
                             modifier = Modifier
                                 .size(width = 118.dp, height = 176.dp)
+                                .focusRequester(cardRequester)
                                 .then(
                                     if (index == 0) {
                                         Modifier
@@ -829,6 +1033,9 @@ private fun HomePrimaryShelfSection(
                                             up = heroFocusRequester
                                         }
                                     },
+                                )
+                                .tvLongPressAndMenu(
+                                    onTrigger = { onQuickActions(item, cardRequester) },
                                 )
                                 .onFocusChanged { focusState ->
                                     if (focusState.isFocused) {
@@ -924,7 +1131,7 @@ private fun HomePrimaryShelfSection(
                 )
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    contentPadding = PaddingValues(vertical = 4.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 ) {
                     itemsIndexed(onboardingCards) { index, card ->
                         OnboardingGlassTileCard(
@@ -964,11 +1171,22 @@ private fun OnboardingGlassTileCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 198.dp, height = 136.dp),
+        modifier = modifier
+            .size(width = 198.dp, height = 136.dp)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.04f,
+                maxAlpha = 0.22f,
+                spread = 9.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = CinematicGlass.GlassSurfaceCard,
             contentColor = Color.White,
@@ -976,12 +1194,19 @@ private fun OnboardingGlassTileCard(
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
-            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = CinematicGlass.CardShape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = CinematicGlass.CardShape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = CinematicGlass.CardShape,
+            ),
         ),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
-        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Column(
             modifier = Modifier
@@ -994,7 +1219,11 @@ private fun OnboardingGlassTileCard(
                     .size(32.dp)
                     .clip(CircleShape)
                     .background(Color.White.copy(alpha = 0.14f))
-                    .border(1.dp, Color.White.copy(alpha = 0.22f), CircleShape),
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderStrongBrush,
+                        CircleShape,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1009,7 +1238,7 @@ private fun OnboardingGlassTileCard(
                 Text(
                     text = tile.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Medium,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1017,101 +1246,10 @@ private fun OnboardingGlassTileCard(
                 Text(
                     text = tile.subtitle,
                     style = MaterialTheme.typography.bodyMedium.copy(fontSize = 11.sp, lineHeight = 15.sp),
-                    color = Color.White.copy(alpha = 0.70f),
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun ContinueWatchingGlassCard(
-    item: HomeContinueWatchingItem,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.size(width = 228.dp, height = 108.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = CinematicGlass.GlassSurfaceCard,
-            contentColor = Color.White,
-            focusedContainerColor = CinematicGlass.GlassSurfaceCardFocused,
-            focusedContentColor = Color.White,
-        ),
-        border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
-            focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = CinematicGlass.CardShape),
-        ),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
-        ),
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            NexTVAsyncImage(
-                url = item.imageUrl,
-                contentDescription = item.title,
-                fallbackIcon = Icons.Rounded.Movie,
-                fallbackLabel = item.title,
-                modifier = Modifier.fillMaxSize(),
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.0f to Color.Black.copy(alpha = 0.25f),
-                            0.45f to Color.Black.copy(alpha = 0.58f),
-                            1.0f to Color.Black.copy(alpha = 0.92f),
-                        ),
-                    ),
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    CinematicMicroBadge(text = item.mediaTypeLabel)
-                    if (item.newEpisodeCount > 0) {
-                        NewEpisodesCornerBadge(
-                            count = item.newEpisodeCount,
-                            expanded = false,
-                        )
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = item.title,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = item.subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.74f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    GlassLinearProgressBar(
-                        fraction = item.progressFraction,
-                        fillColor = Color.White,
-                    )
-                }
             }
         }
     }
@@ -1124,11 +1262,22 @@ private fun LiveChannelGlassCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 216.dp, height = 112.dp),
+        modifier = modifier
+            .size(width = 216.dp, height = 112.dp)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.04f,
+                maxAlpha = 0.22f,
+                spread = 9.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = CinematicGlass.GlassSurfaceCard,
             contentColor = Color.White,
@@ -1136,12 +1285,19 @@ private fun LiveChannelGlassCard(
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
-            focusedBorder = Border(border = BorderStroke(2.5.dp, Color.White), shape = CinematicGlass.CardShape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = CinematicGlass.CardShape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = CinematicGlass.CardShape,
+            ),
         ),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(elevationColor = CinematicGlass.GlassGlowSecondary, elevation = 12.dp),
-        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Column(
             modifier = Modifier
@@ -1166,6 +1322,7 @@ private fun LiveChannelGlassCard(
                 Text(
                     text = item.channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1190,7 +1347,7 @@ private fun LiveChannelGlassCard(
                 Text(
                     text = item.programSubtitle,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.68f),
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1233,7 +1390,11 @@ private fun GlassEpgPreviewPanel(
             .fillMaxWidth()
             .clip(CinematicGlass.CardShape)
             .background(CinematicGlass.GlassSurfaceCard)
-            .border(1.dp, CinematicGlass.GlassBorder, CinematicGlass.CardShape)
+            .border(
+                CinematicGlass.TopLitGlassStrokeWidth,
+                CinematicGlass.TopLitGlassBorderBrush,
+                CinematicGlass.CardShape,
+            )
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
@@ -1290,11 +1451,19 @@ private fun GlassEpgPreviewPanel(
                 }
 
                 row.cells.forEach { cell ->
-                    val cellShape = RoundedCornerShape(9.dp)
+                    val cellShape = RoundedCornerShape(10.dp)
+                    var isCellFocused by remember { mutableStateOf(false) }
                     Surface(
                         onClick = onOpenGuide,
                         modifier = Modifier
                             .weight(1f)
+                            .appleTvFocusBloom(
+                                isFocused = isCellFocused,
+                                cornerRadius = 10.dp,
+                                focusedScale = 1.015f,
+                                maxAlpha = 0.18f,
+                                spread = 6.dp,
+                            )
                             .height(40.dp)
                             .then(
                                 if (rowIndex == 0 && cell.slotIndex == 0) {
@@ -1309,8 +1478,10 @@ private fun GlassEpgPreviewPanel(
                                 } else {
                                     Modifier
                                 },
-                            ),
+                            )
+                            .onFocusChanged { isCellFocused = it.isFocused },
                         shape = ClickableSurfaceDefaults.shape(shape = cellShape),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                         colors = ClickableSurfaceDefaults.colors(
                             containerColor = if (cell.isLiveSlot && cell.hasGuideData) {
                                 Color.White.copy(alpha = 0.16f)
@@ -1324,17 +1495,21 @@ private fun GlassEpgPreviewPanel(
                         border = ClickableSurfaceDefaults.border(
                             border = Border(
                                 border = BorderStroke(
-                                    width = 1.dp,
+                                    width = CinematicGlass.TopLitGlassStrokeWidth,
                                     color = if (cell.isLiveSlot && cell.hasGuideData) {
-                                        Color.White.copy(alpha = 0.36f)
+                                        Color.White.copy(alpha = 0.32f)
                                     } else {
                                         Color.White.copy(alpha = 0.12f)
                                     },
                                 ),
                                 shape = cellShape,
                             ),
-                            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = cellShape),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = cellShape,
+                            ),
                         ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
                     ) {
                         Box(
                             modifier = Modifier
@@ -1367,11 +1542,22 @@ private fun GlassCtaRowCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.heightIn(min = 78.dp),
+        modifier = modifier
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.015f,
+                maxAlpha = 0.20f,
+                spread = 8.dp,
+            )
+            .heightIn(min = 78.dp)
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.CardShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.015f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = CinematicGlass.GlassSurfaceCard,
             contentColor = Color.White,
@@ -1379,9 +1565,19 @@ private fun GlassCtaRowCard(
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, CinematicGlass.GlassBorder), shape = CinematicGlass.CardShape),
-            focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = CinematicGlass.CardShape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = CinematicGlass.CardShape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = CinematicGlass.CardShape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
@@ -1395,7 +1591,7 @@ private fun GlassCtaRowCard(
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(accentColor.copy(alpha = 0.18f))
-                    .border(1.dp, accentColor.copy(alpha = 0.36f), CircleShape),
+                    .border(CinematicGlass.TopLitGlassStrokeWidth, accentColor.copy(alpha = 0.36f), CircleShape),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -1412,6 +1608,7 @@ private fun GlassCtaRowCard(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
                     color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1419,15 +1616,15 @@ private fun GlassCtaRowCard(
                 Text(
                     text = description,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.72f),
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = actionLabel,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                fontWeight = FontWeight.Medium,
                 color = Color.White,
             )
         }

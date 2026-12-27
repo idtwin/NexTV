@@ -1,5 +1,6 @@
 package com.nextv.feature.favorites
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,8 +27,12 @@ import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -50,11 +55,16 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.vod.VodGridPosterCard
 import com.nextv.player.PlaybackRequest
+import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.VodQuickActionTarget
+import com.nextv.ui.components.VodQuickActionsSheet
+import com.nextv.ui.components.tvLongPressAndMenu
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
 import com.nextv.ui.theme.NexTVBorder
@@ -73,6 +83,7 @@ fun FavoritesScreen(
     onOpenLiveTv: () -> Unit,
     onOpenMovies: () -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
+    onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit = onOpenVodDetail,
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     viewModel: FavoritesViewModel = hiltViewModel(),
 ) {
@@ -81,14 +92,50 @@ fun FavoritesScreen(
     val continueFirstPlayRequester = remember { FocusRequester() }
     val favChannelsFirstRequester = remember { FocusRequester() }
     val watchlistFirstRequester = remember { FocusRequester() }
+    val cardRequesters = remember { mutableMapOf<String, FocusRequester>() }
+    var quickActionTarget by remember { mutableStateOf<VodQuickActionTarget?>(null) }
+    var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasQuickActionOpen by remember { mutableStateOf(false) }
 
-    LazyColumn(
+    LaunchedEffect(uiState.pendingPlaybackRequest) {
+        val req = uiState.pendingPlaybackRequest ?: return@LaunchedEffect
+        onLaunchPlayback(req)
+        viewModel.consumePendingPlaybackRequest()
+    }
+
+    LaunchedEffect(uiState.pendingDetailFallback) {
+        val (tmdbId, mediaType) = uiState.pendingDetailFallback ?: return@LaunchedEffect
+        onOpenVodDetail(tmdbId, mediaType)
+        viewModel.consumePendingDetailFallback()
+    }
+
+    LaunchedEffect(quickActionTarget) {
+        val isOpen = quickActionTarget != null
+        if (wasQuickActionOpen && !isOpen && uiState.smartPlayCurtain == null) {
+            withFrameNanos { }
+            runCatching { (lastQuickActionRequester ?: contentFocusRequester).requestFocus() }
+        }
+        wasQuickActionOpen = isOpen
+    }
+
+    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+        viewModel.cancelSmartPlay()
+    }
+
+    val isOverlayOpen = quickActionTarget != null || uiState.smartPlayCurtain != null
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(NexTVBackground),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .focusProperties { canFocus = !isOverlayOpen },
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+        ) {
         item(key = "favorites_header") {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -133,9 +180,11 @@ fun FavoritesScreen(
                             items = uiState.continueWatching,
                             key = { _, item -> item.mediaKey },
                         ) { index, item ->
+                            val itemRequester = cardRequesters.getOrPut("cw:${item.mediaKey}") { FocusRequester() }
                             ContinueWatchingCard(
                                 item = item,
                                 playModifier = Modifier
+                                    .focusRequester(itemRequester)
                                     .then(
                                         if (index == 0) {
                                             Modifier
@@ -144,6 +193,23 @@ fun FavoritesScreen(
                                                 .focusProperties { left = railFocusRequester }
                                         } else {
                                             Modifier
+                                        },
+                                    )
+                                    .tvLongPressAndMenu(
+                                        onTrigger = {
+                                            lastQuickActionRequester = itemRequester
+                                            quickActionTarget = VodQuickActionTarget(
+                                                tmdbId = item.tmdbId?.toLong() ?: 0L,
+                                                mediaType = item.mediaType,
+                                                title = item.title,
+                                                subtitle = item.remainingLabel,
+                                                posterUrl = item.posterUrl,
+                                                backdropUrl = item.posterUrl,
+                                                continueWatchingMediaKey = item.mediaKey,
+                                                isResume = true,
+                                                seasonNumber = item.seasonNumber,
+                                                episodeNumber = item.episodeNumber,
+                                            )
                                         },
                                     ),
                                 onPlay = { onLaunchPlayback(item.playbackRequest) },
@@ -234,24 +300,96 @@ fun FavoritesScreen(
                             } else {
                                 0
                             }
+                            val itemRequester = cardRequesters.getOrPut("wl:${item.mediaKey}") { FocusRequester() }
                             VodGridPosterCard(
                                 item = item,
                                 cardWidthDp = 122,
                                 isWatched = isWatched,
                                 newEpisodeCount = newEpCount,
-                                modifier = if (index == 0) {
-                                    Modifier
-                                        .focusRequester(watchlistFirstRequester)
-                                        .focusProperties { left = railFocusRequester }
-                                } else {
-                                    Modifier
-                                },
+                                modifier = Modifier
+                                    .focusRequester(itemRequester)
+                                    .then(
+                                        if (index == 0) {
+                                            Modifier
+                                                .focusRequester(watchlistFirstRequester)
+                                                .focusProperties { left = railFocusRequester }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 onClick = { onOpenVodDetail(item.tmdbId, item.mediaType) },
+                                onQuickActions = {
+                                    lastQuickActionRequester = itemRequester
+                                    quickActionTarget = VodQuickActionTarget(
+                                        tmdbId = item.tmdbId,
+                                        mediaType = item.mediaType,
+                                        title = item.title,
+                                        subtitle = listOfNotNull(item.yearLabel, item.ratingLabel).joinToString(" • ").ifBlank { null },
+                                        posterUrl = item.posterUrl,
+                                        backdropUrl = item.backdropUrl,
+                                        releaseYear = item.yearLabel,
+                                        rawRating = item.rawRating,
+                                        isResume = item.progressFraction > 0.01f,
+                                    )
+                                },
                             )
                         }
                     }
                 }
             }
+        }
+    }
+
+        quickActionTarget?.let { target ->
+            val watchedKey = when {
+                target.continueWatchingMediaKey != null -> {
+                    val coords = WatchTrackingKeys.parseEpisodeCoords(target.continueWatchingMediaKey)
+                    if (coords != null) {
+                        WatchTrackingKeys.episodeKey(coords.first, coords.second, coords.third)
+                    } else {
+                        WatchTrackingKeys.movieKey(target.tmdbId)
+                    }
+                }
+                target.mediaType == "tv" -> WatchTrackingKeys.seriesKey(target.tmdbId)
+                else -> WatchTrackingKeys.movieKey(target.tmdbId)
+            }
+            val isWatched = target.tmdbId > 0L && watchedKey in uiState.watchedKeys
+            val isInWatchlist = target.tmdbId > 0L && uiState.watchlistItems.any {
+                it.mediaKey == vodMediaKey(target.mediaType, target.tmdbId)
+            }
+            VodQuickActionsSheet(
+                target = target,
+                isWatched = isWatched,
+                isInWatchlist = isInWatchlist,
+                onPlayBestSource = { viewModel.smartPlayQuickAction(target) },
+                onChooseSource = {
+                    if (target.tmdbId > 0L) {
+                        onOpenVodDetailWithPicker(target.tmdbId, target.mediaType)
+                    }
+                },
+                onOpenDetails = {
+                    if (target.tmdbId > 0L) {
+                        onOpenVodDetail(target.tmdbId, target.mediaType)
+                    }
+                },
+                onToggleWatched = { viewModel.toggleWatched(target) },
+                onToggleWatchlist = { viewModel.toggleWatchlist(target) },
+                onRemoveFromContinueWatching = target.continueWatchingMediaKey?.let { key ->
+                    { viewModel.removeWatchProgress(key) }
+                },
+                onDismiss = { quickActionTarget = null },
+            )
+        }
+
+        uiState.smartPlayCurtain?.let { curtain ->
+            NexTVCinemaCurtain(
+                visible = true,
+                title = curtain.title,
+                subtitle = curtain.subtitle,
+                backdropUrl = curtain.backdropUrl,
+                clearLogoUrl = curtain.clearLogoUrl,
+                stage = curtain.stage,
+            )
         }
     }
 }

@@ -35,6 +35,7 @@ import com.nextv.player.SmartResolveOutcome
 import com.nextv.player.SmartVodPlaybackResolver
 import com.nextv.player.formatDurationMs
 import com.nextv.player.ui.CurtainLoadStage
+import com.nextv.ui.components.VodQuickActionTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -94,6 +95,12 @@ data class HomeContinueWatchingItem(
     val playbackRequest: PlaybackRequest.VodStream,
     val tmdbId: Int? = null,
     val newEpisodeCount: Int = 0,
+    val mediaType: String = "movie",
+    val backdropUrl: String? = null,
+    val clearLogoUrl: String? = null,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val positionMs: Long = 0L,
 )
 
 data class HomeLiveChannelCard(
@@ -176,6 +183,13 @@ data class HomeUiState(
     val smartPlayCurtain: SmartPlayCurtainUi? = null,
     val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
     val pendingDetailFallback: Pair<Long, String>? = null,
+    val pendingPickerDetail: Pair<Long, String>? = null,
+    val spotlightTrailerKey: String? = null,
+)
+
+private data class ContinueWatchingArtwork(
+    val clearLogoUrl: String? = null,
+    val backdropUrl: String? = null,
 )
 
 private data class HomeTmdbCacheState(
@@ -195,13 +209,15 @@ private data class HomeInteractiveOverlay(
     val filterState: VodFilterState,
     val watchedKeys: Set<String> = emptySet(),
     val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
+    val continueWatchingArtwork: Map<String, ContinueWatchingArtwork> = emptyMap(),
+    val spotlightTrailer: Pair<String, String?>? = null,
 )
 
 @HiltViewModel
 class HomeViewModel internal constructor(
     channelDao: ChannelDao,
     epgProgramDao: EpgProgramDao,
-    watchProgressDao: WatchProgressDao,
+    private val watchProgressDao: WatchProgressDao,
     private val vaultRepository: VaultRepository,
     private val tmdbApiClient: TmdbApiClient,
     private val epgQueryHelper: EpgQueryHelper,
@@ -247,8 +263,13 @@ class HomeViewModel internal constructor(
     private val smartPlayCurtainFlow = MutableStateFlow<SmartPlayCurtainUi?>(null)
     private val pendingPlaybackFlow = MutableStateFlow<PlaybackRequest.VodStream?>(null)
     private val pendingDetailFallbackFlow = MutableStateFlow<Pair<Long, String>?>(null)
+    private val pendingPickerDetailFlow = MutableStateFlow<Pair<Long, String>?>(null)
+    private val continueWatchingArtworkFlow = MutableStateFlow<Map<String, ContinueWatchingArtwork>>(emptyMap())
+    private val spotlightTrailerFlow = MutableStateFlow<Pair<String, String?>?>(null)
     private var fetchJob: Job? = null
     private var smartPlayJob: Job? = null
+    private var trailerJob: Job? = null
+    private var artworkJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -305,9 +326,23 @@ class HomeViewModel internal constructor(
     private val watchSignalsFlow = combine(
         watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
         watchTrackingRepository?.observeUnwatchedEpisodeCounts() ?: flowOf(emptyMap()),
-    ) { watchedKeys, unwatchedCounts ->
-        watchedKeys to unwatchedCounts
+        continueWatchingArtworkFlow,
+        spotlightTrailerFlow,
+    ) { watchedKeys, unwatchedCounts, cwArtwork, spotlightTrailer ->
+        WatchAndArtworkSignals(
+            watchedKeys = watchedKeys,
+            unwatchedEpisodeCounts = unwatchedCounts,
+            continueWatchingArtwork = cwArtwork,
+            spotlightTrailer = spotlightTrailer,
+        )
     }
+
+    private data class WatchAndArtworkSignals(
+        val watchedKeys: Set<String> = emptySet(),
+        val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
+        val continueWatchingArtwork: Map<String, ContinueWatchingArtwork> = emptyMap(),
+        val spotlightTrailer: Pair<String, String?>? = null,
+    )
 
     private val localOverlayFlow = combine(
         tmdbCacheState,
@@ -315,14 +350,16 @@ class HomeViewModel internal constructor(
         selectedSpotlightKey,
         activeFilterState,
         watchSignalsFlow,
-    ) { tmdbState, favorites, focusedKey, filterState, (watchedKeys, unwatchedCounts) ->
+    ) { tmdbState, favorites, focusedKey, filterState, signals ->
         HomeInteractiveOverlay(
             tmdbState = tmdbState,
             favorites = favorites,
             selectedSpotlightKey = focusedKey,
             filterState = filterState,
-            watchedKeys = watchedKeys,
-            unwatchedEpisodeCounts = unwatchedCounts,
+            watchedKeys = signals.watchedKeys,
+            unwatchedEpisodeCounts = signals.unwatchedEpisodeCounts,
+            continueWatchingArtwork = signals.continueWatchingArtwork,
+            spotlightTrailer = signals.spotlightTrailer,
         )
     }
 
@@ -337,9 +374,17 @@ class HomeViewModel internal constructor(
         smartPlayCurtainFlow,
         pendingPlaybackFlow,
         pendingDetailFallbackFlow,
-    ) { curtain, pendingReq, fallback ->
-        Triple(curtain, pendingReq, fallback)
+        pendingPickerDetailFlow,
+    ) { curtain, pendingReq, fallback, pickerDetail ->
+        SmartPlayOverlayState(curtain, pendingReq, fallback, pickerDetail)
     }
+
+    private data class SmartPlayOverlayState(
+        val curtain: SmartPlayCurtainUi? = null,
+        val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
+        val pendingDetailFallback: Pair<Long, String>? = null,
+        val pendingPickerDetail: Pair<Long, String>? = null,
+    )
 
     val uiState: StateFlow<HomeUiState> = combine(
         combine(
@@ -354,7 +399,10 @@ class HomeViewModel internal constructor(
         localOverlayFlow,
     ) { (iptvData, smartOverlay), _, recentProgress, secrets, overlay ->
         val (rawChannels, sources, categories) = iptvData
-        val (smartCurtain, pendingReq, detailFallback) = smartOverlay
+        val smartCurtain = smartOverlay.curtain
+        val pendingReq = smartOverlay.pendingPlaybackRequest
+        val detailFallback = smartOverlay.pendingDetailFallback
+        val pickerDetail = smartOverlay.pendingPickerDetail
         val channels = ActiveIptvFilter.filter(
             sources = sources,
             categories = categories,
@@ -431,7 +479,17 @@ class HomeViewModel internal constructor(
 
         val continueWatchingItems = recentProgress
             .filterNot { it.isCompleted }
-            .map { entity -> toContinueWatchingItem(entity, unwatchedCounts) }
+            .map { entity ->
+                toContinueWatchingItem(
+                    entity = entity,
+                    unwatchedCounts = unwatchedCounts,
+                    artworkByKey = overlay.continueWatchingArtwork,
+                    onDemandItems = enrichedItems,
+                )
+            }
+        val activeSpotlightTrailerKey = spotlightItem?.let { item ->
+            overlay.spotlightTrailer?.takeIf { it.first == item.key }?.second
+        }
 
         val rowOrder = buildList {
             if (continueWatchingItems.isNotEmpty()) {
@@ -510,6 +568,8 @@ class HomeViewModel internal constructor(
             smartPlayCurtain = smartCurtain,
             pendingPlaybackRequest = pendingReq,
             pendingDetailFallback = detailFallback,
+            pendingPickerDetail = pickerDetail,
+            spotlightTrailerKey = activeSpotlightTrailerKey,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -570,6 +630,239 @@ class HomeViewModel internal constructor(
 
     fun consumePendingDetailFallback() {
         pendingDetailFallbackFlow.value = null
+    }
+
+    fun consumePendingPickerDetail() {
+        pendingPickerDetailFlow.value = null
+    }
+
+    fun removeFromContinueWatching(mediaKey: String) {
+        viewModelScope.launch {
+            watchProgressDao.deleteByItem(mediaKey)
+        }
+    }
+
+    fun smartPlayContinueWatching(item: HomeContinueWatchingItem) {
+        val resolver = smartVodPlaybackResolver
+        val tmdbIdLong = item.tmdbId?.toLong()
+        if (resolver == null) {
+            if (tmdbIdLong != null && tmdbIdLong > 0L) {
+                pendingDetailFallbackFlow.value = tmdbIdLong to item.mediaType
+            } else if (item.playbackRequest.streamUrl.isNotBlank()) {
+                pendingPlaybackFlow.value = item.playbackRequest
+            }
+            return
+        }
+        smartPlayJob?.cancel()
+        smartPlayJob = viewModelScope.launch {
+            if (!resolver.isSmartPlayEnabled()) {
+                if (tmdbIdLong != null && tmdbIdLong > 0L) {
+                    pendingDetailFallbackFlow.value = tmdbIdLong to item.mediaType
+                } else if (item.playbackRequest.streamUrl.isNotBlank()) {
+                    pendingPlaybackFlow.value = item.playbackRequest
+                }
+                return@launch
+            }
+            if (tmdbIdLong == null || tmdbIdLong <= 0L) {
+                if (item.playbackRequest.streamUrl.isNotBlank()) {
+                    pendingPlaybackFlow.value = item.playbackRequest
+                }
+                return@launch
+            }
+            smartPlayCurtainFlow.value = SmartPlayCurtainUi(
+                title = item.title,
+                subtitle = item.subtitle,
+                backdropUrl = item.backdropUrl ?: item.imageUrl,
+                clearLogoUrl = item.clearLogoUrl,
+                stage = CurtainLoadStage.FINDING_BEST_SOURCE,
+            )
+            val outcome = resolver.resolveForSpotlight(
+                tmdbId = tmdbIdLong,
+                mediaType = item.mediaType,
+                title = item.title,
+                posterUrl = item.imageUrl,
+                backdropUrl = item.backdropUrl ?: item.imageUrl,
+                preferredSeason = item.seasonNumber,
+                preferredEpisode = item.episodeNumber,
+                preferredResumeMs = item.positionMs,
+                onStage = { stage ->
+                    smartPlayCurtainFlow.value = smartPlayCurtainFlow.value?.copy(stage = stage)
+                },
+            )
+            smartPlayCurtainFlow.value = null
+            when (outcome) {
+                is SmartResolveOutcome.Ready -> pendingPlaybackFlow.value = outcome.request
+                is SmartResolveOutcome.FallbackNeeded -> {
+                    pendingDetailFallbackFlow.value = tmdbIdLong to item.mediaType
+                }
+            }
+        }
+    }
+
+    fun smartPlayQuickAction(target: VodQuickActionTarget) {
+        val cwKey = target.continueWatchingMediaKey
+        if (cwKey != null) {
+            val matchingCw = uiState.value.continueWatchingItems.firstOrNull { it.mediaKey == cwKey }
+            if (matchingCw != null) {
+                smartPlayContinueWatching(matchingCw)
+                return
+            }
+        }
+        val matchingOnDemand = uiState.value.onDemandItems.firstOrNull {
+            it.tmdbId == target.tmdbId && normalizeVodMediaType(it.mediaType) == normalizeVodMediaType(target.mediaType)
+        }
+        if (matchingOnDemand != null) {
+            smartPlaySpotlight(matchingOnDemand)
+            return
+        }
+        if (target.tmdbId > 0L) {
+            smartPlaySpotlight(
+                HomeOnDemandItem(
+                    key = vodMediaKey(target.mediaType, target.tmdbId),
+                    tmdbId = target.tmdbId,
+                    mediaType = normalizeVodMediaType(target.mediaType),
+                    title = target.title,
+                    mediaTypeLabel = if (normalizeVodMediaType(target.mediaType) == "tv") "SERIES" else "MOVIE",
+                    yearLabel = target.releaseYear,
+                    ratingLabel = target.rawRating?.let(::formatTmdbRating),
+                    posterUrl = target.posterUrl,
+                    backdropUrl = target.backdropUrl,
+                    playbackRequest = PlaybackRequest.VodStream(
+                        mediaKey = vodMediaKey(target.mediaType, target.tmdbId),
+                        title = target.title,
+                        streamUrl = "",
+                        posterUrl = target.posterUrl,
+                        backdropUrl = target.backdropUrl,
+                        mediaType = normalizeVodMediaType(target.mediaType),
+                    ),
+                    rawRating = target.rawRating,
+                ),
+            )
+        }
+    }
+
+    fun openPickerDetail(tmdbId: Long, mediaType: String) {
+        if (tmdbId > 0L) {
+            pendingPickerDetailFlow.value = tmdbId to normalizeVodMediaType(mediaType)
+        }
+    }
+
+    fun toggleWatched(
+        tmdbId: Long,
+        mediaType: String,
+        continueWatchingMediaKey: String? = null,
+    ) {
+        val repo = watchTrackingRepository ?: return
+        viewModelScope.launch {
+            if (continueWatchingMediaKey != null) {
+                val epCoords = WatchTrackingKeys.parseEpisodeCoords(continueWatchingMediaKey)
+                if (epCoords != null) {
+                    val markedWatched = repo.toggleEpisodeWatched(epCoords.first, epCoords.second, epCoords.third)
+                    if (markedWatched) {
+                        watchProgressDao.deleteByItem(continueWatchingMediaKey)
+                    }
+                    return@launch
+                }
+            }
+            if (tmdbId <= 0L) return@launch
+            if (normalizeVodMediaType(mediaType) == "movie") {
+                val markedWatched = repo.toggleMovieWatched(tmdbId.toInt())
+                if (markedWatched && continueWatchingMediaKey != null) {
+                    watchProgressDao.deleteByItem(continueWatchingMediaKey)
+                }
+            } else {
+                repo.toggleSeriesWatched(tmdbId.toInt())
+            }
+        }
+    }
+
+    fun toggleWatchlistByTarget(target: VodQuickActionTarget) {
+        val dao = vodFavoriteDao ?: return
+        if (target.tmdbId <= 0L) return
+        val normalizedType = normalizeVodMediaType(target.mediaType)
+        val favKey = vodMediaKey(normalizedType, target.tmdbId)
+        viewModelScope.launch {
+            val existing = dao.getByMediaKey(favKey)
+            if (existing != null) {
+                dao.deleteByMediaKey(favKey)
+            } else {
+                dao.upsert(
+                    VodFavoriteEntity(
+                        mediaKey = favKey,
+                        tmdbId = target.tmdbId,
+                        mediaType = normalizedType,
+                        title = target.title,
+                        posterUrl = target.posterUrl,
+                        backdropUrl = target.backdropUrl,
+                        releaseYear = target.releaseYear,
+                        rating = target.rawRating,
+                        addedAtEpoch = nowProvider(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun loadContinueWatchingArtwork(items: List<HomeContinueWatchingItem>) {
+        if (items.isEmpty()) return
+        val pending = items.filter { item ->
+            item.tmdbId != null && item.tmdbId > 0 && !continueWatchingArtworkFlow.value.containsKey(item.mediaKey)
+        }
+        if (pending.isEmpty()) return
+        artworkJob?.cancel()
+        artworkJob = viewModelScope.launch {
+            val apiKey = vaultRepository.currentSecrets().tmdbApiKey.trim()
+            if (apiKey.isEmpty()) return@launch
+            val updates = HashMap<String, ContinueWatchingArtwork>()
+            supervisorScope {
+                pending.map { item ->
+                    async {
+                        val id = item.tmdbId?.toLong() ?: return@async null
+                        val logo = runCatching {
+                            tmdbApiClient.getClearLogoUrl(apiKey, item.mediaType, id)
+                        }.getOrNull()
+                        val needsBackdrop = item.backdropUrl.isNullOrBlank() ||
+                            item.backdropUrl.contains("/w500/")
+                        val fetchedBackdrop = if (needsBackdrop) {
+                            runCatching {
+                                tmdbApiClient.getBackdropUrl(apiKey, item.mediaType, id)
+                            }.getOrNull()
+                        } else {
+                            item.backdropUrl
+                        }
+                        item.mediaKey to ContinueWatchingArtwork(
+                            clearLogoUrl = logo,
+                            backdropUrl = fetchedBackdrop ?: item.backdropUrl,
+                        )
+                    }
+                }.forEach { deferred ->
+                    deferred.await()?.let { (k, v) -> updates[k] = v }
+                }
+            }
+            if (updates.isNotEmpty()) {
+                continueWatchingArtworkFlow.value = continueWatchingArtworkFlow.value + updates
+            }
+        }
+    }
+
+    fun loadSpotlightTrailer(item: HomeOnDemandItem?) {
+        trailerJob?.cancel()
+        if (item == null || item.tmdbId <= 0L) {
+            spotlightTrailerFlow.value = null
+            return
+        }
+        if (spotlightTrailerFlow.value?.first == item.key) return
+        trailerJob = viewModelScope.launch {
+            val apiKey = vaultRepository.currentSecrets().tmdbApiKey.trim()
+            if (apiKey.isEmpty()) {
+                spotlightTrailerFlow.value = item.key to null
+                return@launch
+            }
+            val key = runCatching {
+                tmdbApiClient.getTrailerKey(apiKey, item.mediaType, item.tmdbId)
+            }.getOrNull()
+            spotlightTrailerFlow.value = item.key to key
+        }
     }
 
     fun applyFilter(filter: VodFilterState) {
@@ -786,33 +1079,41 @@ class HomeViewModel internal constructor(
     private fun toContinueWatchingItem(
         entity: WatchProgressEntity,
         unwatchedCounts: Map<Int, Int>,
+        artworkByKey: Map<String, ContinueWatchingArtwork> = emptyMap(),
+        onDemandItems: List<HomeOnDemandItem> = emptyList(),
     ): HomeContinueWatchingItem {
         val progressFraction = if (entity.durationMs > 0L) {
             (entity.positionMs.toFloat() / entity.durationMs.toFloat()).coerceIn(0f, 1f)
         } else {
             0.15f
         }
-        val remainingLabel = if (entity.durationMs > entity.positionMs) {
-            val leftMin = ((entity.durationMs - entity.positionMs) / 60_000L).coerceAtLeast(1L)
-            "${leftMin}m left"
-        } else {
-            "Resume ${formatDurationMs(entity.positionMs)}"
-        }
         val episodeCoords = WatchTrackingKeys.parseEpisodeCoords(entity.mediaKey)
-        val seriesTmdbId = episodeCoords?.first ?: WatchTrackingKeys.parseSeriesTmdbId(entity.mediaKey)
+        val resolvedTmdbId = episodeCoords?.first
+            ?: WatchTrackingKeys.parseSeriesTmdbId(entity.mediaKey)
+            ?: WatchTrackingKeys.parseMovieTmdbId(entity.mediaKey)
         val isSeries = episodeCoords != null ||
             entity.mediaType.equals("tv", ignoreCase = true) ||
             entity.mediaType.equals("series", ignoreCase = true)
-        val subtitle = if (episodeCoords != null) {
-            "S%02d E%02d • %s".format(episodeCoords.second, episodeCoords.third, remainingLabel)
-        } else {
-            remainingLabel
-        }
-        val newEpisodeCount = if (isSeries && seriesTmdbId != null) {
-            unwatchedCounts[seriesTmdbId] ?: 0
+        val normalizedMediaType = if (isSeries) "tv" else "movie"
+        val subtitle = formatContinueWatchingCaption(
+            mediaKey = entity.mediaKey,
+            mediaType = normalizedMediaType,
+            positionMs = entity.positionMs,
+            durationMs = entity.durationMs,
+        )
+        val newEpisodeCount = if (isSeries && resolvedTmdbId != null) {
+            unwatchedCounts[resolvedTmdbId] ?: 0
         } else {
             0
         }
+        val artwork = artworkByKey[entity.mediaKey]
+        val matchingCatalogItem = resolvedTmdbId?.let { id ->
+            onDemandItems.firstOrNull { it.tmdbId == id.toLong() && it.mediaType == normalizedMediaType }
+        }
+        val landscapeBackdrop = artwork?.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: matchingCatalogItem?.backdropUrl?.takeIf { it.isNotBlank() }
+            ?: entity.posterUrl?.takeUnless { it.contains("/w500/") }
+            ?: entity.posterUrl
         return HomeContinueWatchingItem(
             mediaKey = entity.mediaKey,
             title = entity.title,
@@ -825,12 +1126,22 @@ class HomeViewModel internal constructor(
                 title = entity.title,
                 streamUrl = "",
                 posterUrl = entity.posterUrl,
-                backdropUrl = null,
+                backdropUrl = landscapeBackdrop,
+                clearLogoUrl = artwork?.clearLogoUrl,
+                tmdbId = resolvedTmdbId?.toLong(),
+                seasonNumber = episodeCoords?.second,
+                episodeNumber = episodeCoords?.third,
                 resumePositionMs = entity.positionMs,
-                mediaType = entity.mediaType,
+                mediaType = normalizedMediaType,
             ),
-            tmdbId = seriesTmdbId,
+            tmdbId = resolvedTmdbId,
             newEpisodeCount = newEpisodeCount,
+            mediaType = normalizedMediaType,
+            backdropUrl = landscapeBackdrop,
+            clearLogoUrl = artwork?.clearLogoUrl,
+            seasonNumber = episodeCoords?.second,
+            episodeNumber = episodeCoords?.third,
+            positionMs = entity.positionMs,
         )
     }
 
@@ -935,10 +1246,36 @@ class HomeViewModel internal constructor(
         return merged
     }
 
-    private companion object {
-        const val MAX_CHANNEL_CARDS = 12
-        const val MAX_ONDEMAND_CARDS = 16
-        const val PREVIEW_SLOT_COUNT = 3
-        const val PREVIEW_CHANNEL_COUNT = 4
+    companion object {
+        private const val MAX_CHANNEL_CARDS = 12
+        private const val MAX_ONDEMAND_CARDS = 16
+        private const val PREVIEW_SLOT_COUNT = 3
+        private const val PREVIEW_CHANNEL_COUNT = 4
+
+        /**
+         * Formats the muted caption directly beneath a 16:9 Continue Watching card:
+         * - Movies: `Resume • 42m left` (or `Resume` when duration is unknown)
+         * - Series episodes: `S1 E4 • 18m left` (or `S1 E4` when duration is unknown)
+         */
+        fun formatContinueWatchingCaption(
+            mediaKey: String,
+            mediaType: String,
+            positionMs: Long,
+            durationMs: Long,
+        ): String {
+            val remainingPart = if (durationMs > 0L && durationMs > positionMs) {
+                val leftMin = ((durationMs - positionMs) / 60_000L).coerceAtLeast(1L)
+                "${leftMin}m left"
+            } else {
+                null
+            }
+            val epCoords = WatchTrackingKeys.parseEpisodeCoords(mediaKey)
+            val prefix = if (epCoords != null) {
+                "S${epCoords.second} E${epCoords.third}"
+            } else {
+                "Resume"
+            }
+            return if (remainingPart != null) "$prefix • $remainingPart" else prefix
+        }
     }
 }

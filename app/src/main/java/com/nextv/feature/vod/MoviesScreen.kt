@@ -10,7 +10,9 @@ fun MoviesScreen(
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
+    onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit = onOpenVodDetail,
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
+    onOpenStremioVodDetailWithPicker: (stremioId: String, mediaType: String, addonId: String?) -> Unit = onOpenStremioVodDetail,
     onLaunchPlayback: (PlaybackRequest) -> Unit = {},
 ) {
     VodBrowseScreen(
@@ -19,7 +21,9 @@ fun MoviesScreen(
         railFocusRequester = railFocusRequester,
         onOpenSettings = onOpenSettings,
         onOpenVodDetail = onOpenVodDetail,
+        onOpenVodDetailWithPicker = onOpenVodDetailWithPicker,
         onOpenStremioVodDetail = onOpenStremioVodDetail,
+        onOpenStremioVodDetailWithPicker = onOpenStremioVodDetailWithPicker,
         onLaunchPlayback = onLaunchPlayback,
     )
 }

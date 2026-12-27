@@ -23,6 +23,7 @@ import com.nextv.data.debrid.RealDebridError
 import com.nextv.data.debrid.RealDebridResolutionException
 import com.nextv.data.debrid.RealDebridResolver
 import com.nextv.data.metadata.TmdbApiClient
+import com.nextv.data.metadata.TmdbDetailEnrichment
 import com.nextv.data.metadata.TmdbEpisodeDto
 import com.nextv.data.metadata.TmdbMovieDetailDto
 import com.nextv.data.metadata.TmdbTvDetailDto
@@ -73,6 +74,47 @@ data class VodEpisodeUi(
     val stillUrl: String?,
 )
 
+data class VodCastMemberUi(
+    val id: Long,
+    val name: String,
+    val character: String?,
+    val profileUrl: String?,
+    val initials: String,
+)
+
+data class VodCollectionUi(
+    val id: Long,
+    val name: String,
+    val parts: List<VodPosterItem>,
+)
+
+enum class ActorFilmographyFilter(val label: String) {
+    ALL("All"),
+    MOVIES("Movies"),
+    SERIES("Series"),
+}
+
+data class ActorFilmographyState(
+    val isOpen: Boolean = false,
+    val personId: Long = 0L,
+    val name: String = "",
+    val profileUrl: String? = null,
+    val initials: String = "",
+    val biography: String? = null,
+    val knownForDepartment: String? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val items: List<VodPosterItem> = emptyList(),
+    val selectedFilter: ActorFilmographyFilter = ActorFilmographyFilter.ALL,
+) {
+    val filteredItems: List<VodPosterItem>
+        get() = when (selectedFilter) {
+            ActorFilmographyFilter.ALL -> items
+            ActorFilmographyFilter.MOVIES -> items.filter { it.mediaType == "movie" }
+            ActorFilmographyFilter.SERIES -> items.filter { it.mediaType == "tv" }
+        }
+}
+
 data class VodDetailContent(
     val tmdbId: Long,
     val mediaType: String,
@@ -88,6 +130,12 @@ data class VodDetailContent(
     val genres: List<String>,
     val imdbId: String?,
     val seasons: List<VodSeasonTabUi>,
+    val trailerKey: String? = null,
+    val directorOrCreatorLabel: String? = null,
+    val cast: List<VodCastMemberUi> = emptyList(),
+    val moreLikeThis: List<VodPosterItem> = emptyList(),
+    val collectionId: Long? = null,
+    val collectionName: String? = null,
 )
 
 data class VodStreamOption(
@@ -128,6 +176,7 @@ data class VodDetailUiState(
     val detail: VodDetailContent? = null,
     val isInWatchlist: Boolean = false,
     val isWatched: Boolean = false,
+    val watchedKeys: Set<String> = emptySet(),
     val watchedEpisodeKeys: Set<String> = emptySet(),
     val movieResumePositionMs: Long = 0L,
     val inProgressEpisodeSeason: Int? = null,
@@ -137,6 +186,9 @@ data class VodDetailUiState(
     val isLoadingEpisodes: Boolean = false,
     val episodesError: String? = null,
     val episodes: List<VodEpisodeUi> = emptyList(),
+    val collection: VodCollectionUi? = null,
+    val actorFilmography: ActorFilmographyState = ActorFilmographyState(),
+    val statusMessage: String? = null,
     val enabledAddonCount: Int = 0,
     val hasRealDebridToken: Boolean = false,
     val smartPlayEnabled: Boolean = true,
@@ -198,6 +250,7 @@ class VodDetailViewModel internal constructor(
     private val stremioAddonId: String? = null,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val watchProgressDao: WatchProgressDao? = null,
+    private val autoOpenStreamPicker: Boolean = false,
 ) : ViewModel() {
 
     @Inject
@@ -224,6 +277,7 @@ class VodDetailViewModel internal constructor(
         stremioAddonId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().stremioAddonId,
         watchTrackingRepository = watchTrackingRepository,
         watchProgressDao = watchProgressDao,
+        autoOpenStreamPicker = savedStateHandle.toRoute<NexTVRoute.VodDetail>().autoOpenStreamPicker,
     )
 
     private val mediaType: String = normalizeVodMediaType(rawMediaType)
@@ -248,6 +302,9 @@ class VodDetailViewModel internal constructor(
     private var streamJob: Job? = null
     private var resolveJob: Job? = null
     private var smartPlayJob: Job? = null
+    private var collectionJob: Job? = null
+    private var filmographyJob: Job? = null
+    private var didAutoOpenPicker = false
     private var autoSelectedInitialSeason = false
     private val episodeProgressMsByCoord = mutableMapOf<Pair<Int, Int>, Long>()
 
@@ -272,19 +329,21 @@ class VodDetailViewModel internal constructor(
             }
         }
         watchTrackingRepository?.let { repo ->
-            if (tmdbId > 0L) {
-                if (mediaType == "movie") {
-                    val movieKey = WatchTrackingKeys.movieKey(tmdbId)
-                    viewModelScope.launch {
-                        repo.observeWatchedKeys().collect { keys ->
-                            _uiState.update { it.copy(isWatched = movieKey in keys) }
-                        }
+            viewModelScope.launch {
+                repo.observeWatchedKeys().collect { keys ->
+                    val movieWatched = mediaType == "movie" && tmdbId > 0L && WatchTrackingKeys.movieKey(tmdbId) in keys
+                    _uiState.update {
+                        it.copy(
+                            watchedKeys = keys,
+                            isWatched = if (mediaType == "movie") movieWatched else it.isWatched,
+                        )
                     }
-                } else if (mediaType == "tv") {
-                    viewModelScope.launch {
-                        repo.observeWatchedEpisodeKeysForSeries(tmdbId.toInt()).collect { keys ->
-                            _uiState.update { it.copy(watchedEpisodeKeys = keys) }
-                        }
+                }
+            }
+            if (tmdbId > 0L && mediaType == "tv") {
+                viewModelScope.launch {
+                    repo.observeWatchedEpisodeKeysForSeries(tmdbId.toInt()).collect { keys ->
+                        _uiState.update { it.copy(watchedEpisodeKeys = keys) }
                     }
                 }
             }
@@ -1050,6 +1109,105 @@ class VodDetailViewModel internal constructor(
         _uiState.update { it.copy(pendingPlaybackRequest = null) }
     }
 
+    fun openActorFilmography(member: VodCastMemberUi) {
+        if (member.id <= 0L) return
+        filmographyJob?.cancel()
+        _uiState.update {
+            it.copy(
+                actorFilmography = ActorFilmographyState(
+                    isOpen = true,
+                    personId = member.id,
+                    name = member.name,
+                    profileUrl = member.profileUrl,
+                    initials = member.initials,
+                    isLoading = true,
+                ),
+            )
+        }
+        val apiKey = cachedTmdbKey
+        if (apiKey.isEmpty()) {
+            _uiState.update {
+                it.copy(
+                    actorFilmography = it.actorFilmography.copy(
+                        isLoading = false,
+                        errorMessage = "TMDB API key is required to load actor filmography.",
+                    ),
+                )
+            }
+            return
+        }
+        filmographyJob = viewModelScope.launch {
+            val person = try {
+                tmdbApiClient.getPersonFilmography(apiKeyOrToken = apiKey, personId = member.id)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            if (person == null) {
+                _uiState.update {
+                    it.copy(
+                        actorFilmography = it.actorFilmography.copy(
+                            isLoading = false,
+                            errorMessage = "Unable to load credits for ${member.name}.",
+                        ),
+                    )
+                }
+                return@launch
+            }
+            val credits = TmdbDetailEnrichment.dedupeAndSortPersonFilmography(person.combinedCredits)
+                .map { credit ->
+                    VodPosterItem(
+                        tmdbId = credit.id,
+                        mediaType = credit.normalizedMediaType,
+                        title = credit.displayTitle.ifBlank { "Untitled" },
+                        posterUrl = credit.posterUrl,
+                        backdropUrl = credit.backdropUrl,
+                        yearLabel = extractReleaseYear(credit.releaseDate ?: credit.firstAirDate),
+                        ratingLabel = formatTmdbRating(credit.voteAverage),
+                        rawRating = credit.voteAverage.takeIf { it > 0.0 },
+                    )
+                }
+            _uiState.update { current ->
+                if (current.actorFilmography.personId != member.id) return@update current
+                current.copy(
+                    actorFilmography = current.actorFilmography.copy(
+                        name = person.name.ifBlank { member.name },
+                        profileUrl = person.profileUrl ?: member.profileUrl,
+                        initials = TmdbDetailEnrichment.computeInitials(person.name.ifBlank { member.name }),
+                        biography = person.biography?.trim()?.takeIf { it.isNotEmpty() },
+                        knownForDepartment = person.knownForDepartment?.trim()?.takeIf { it.isNotEmpty() },
+                        isLoading = false,
+                        errorMessage = null,
+                        items = credits,
+                    ),
+                )
+            }
+        }
+    }
+
+    fun selectActorFilmographyFilter(filter: ActorFilmographyFilter) {
+        _uiState.update { current ->
+            current.copy(
+                actorFilmography = current.actorFilmography.copy(selectedFilter = filter),
+            )
+        }
+    }
+
+    fun closeActorFilmography() {
+        filmographyJob?.cancel()
+        filmographyJob = null
+        _uiState.update { it.copy(actorFilmography = ActorFilmographyState()) }
+    }
+
+    fun showStatusMessage(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
     private fun loadDetailsFromStremio(targetStremioId: String) {
         detailJob?.cancel()
         detailJob = viewModelScope.launch {
@@ -1169,22 +1327,23 @@ class VodDetailViewModel internal constructor(
 
     private fun loadDetails(apiKey: String) {
         detailJob?.cancel()
+        collectionJob?.cancel()
         detailJob = viewModelScope.launch {
             _uiState.update {
                 it.copy(
                     isLoadingDetail = true,
                     needsTmdbSetup = false,
                     errorMessage = null,
+                    collection = null,
                 )
             }
             try {
                 if (mediaType == "tv") {
-                    val (tv, clearLogo) = supervisorScope {
-                        val tvDeferred = async { tmdbApiClient.getTvDetail(apiKey, tmdbId) }
-                        val logoDeferred = async {
-                            runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "tv", tmdbId) }.getOrNull()
-                        }
-                        tvDeferred.await() to logoDeferred.await()
+                    val tv = tmdbApiClient.getTvDetail(apiKey, tmdbId, includeEnrichment = true)
+                    val clearLogo = if (tv.images != null) {
+                        TmdbDetailEnrichment.selectBestClearLogoUrl(tv.images)
+                    } else {
+                        runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "tv", tmdbId) }.getOrNull()
                     }
                     val content = tv.toDetailContent().copy(clearLogoUrl = clearLogo)
                     val inProgSeason = _uiState.value.inProgressEpisodeSeason
@@ -1204,21 +1363,36 @@ class VodDetailViewModel internal constructor(
                     }
                     if (content.seasons.isNotEmpty()) {
                         loadSeasonEpisodes(apiKey = apiKey, seasonNumber = initialSeason)
+                    } else if (autoOpenStreamPicker && !didAutoOpenPicker) {
+                        didAutoOpenPicker = true
+                        findStreamsPrimary()
                     }
                 } else {
-                    val (movie, clearLogo) = supervisorScope {
-                        val movieDeferred = async { tmdbApiClient.getMovieDetail(apiKey, tmdbId) }
-                        val logoDeferred = async {
-                            runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "movie", tmdbId) }.getOrNull()
-                        }
-                        movieDeferred.await() to logoDeferred.await()
+                    val movie = tmdbApiClient.getMovieDetail(apiKey, tmdbId, includeEnrichment = true)
+                    val clearLogo = if (movie.images != null) {
+                        TmdbDetailEnrichment.selectBestClearLogoUrl(movie.images)
+                    } else {
+                        runCatching { tmdbApiClient.getClearLogoUrl(apiKey, "movie", tmdbId) }.getOrNull()
                     }
+                    val content = movie.toDetailContent().copy(clearLogoUrl = clearLogo)
                     _uiState.update {
                         it.copy(
                             isLoadingDetail = false,
                             errorMessage = null,
-                            detail = movie.toDetailContent().copy(clearLogoUrl = clearLogo),
+                            detail = content,
                         )
+                    }
+                    val collectionInfo = movie.belongsToCollection?.takeIf { it.id > 0L }
+                    if (collectionInfo != null) {
+                        loadCollection(
+                            apiKey = apiKey,
+                            collectionId = collectionInfo.id,
+                            fallbackName = collectionInfo.name,
+                        )
+                    }
+                    if (autoOpenStreamPicker && !didAutoOpenPicker) {
+                        didAutoOpenPicker = true
+                        findStreamsPrimary()
                     }
                 }
             } catch (ce: CancellationException) {
@@ -1228,6 +1402,40 @@ class VodDetailViewModel internal constructor(
                     it.copy(
                         isLoadingDetail = false,
                         errorMessage = SafeNetworkError.summarize(t),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadCollection(
+        apiKey: String,
+        collectionId: Long,
+        fallbackName: String,
+    ) {
+        collectionJob?.cancel()
+        collectionJob = viewModelScope.launch {
+            val dto = try {
+                tmdbApiClient.getCollectionDetail(apiKeyOrToken = apiKey, collectionId = collectionId)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            } ?: return@launch
+
+            val sortedParts = TmdbDetailEnrichment.sortCollectionParts(
+                dto.parts.filter { it.id > 0L && !it.posterPath.isNullOrBlank() },
+            ).map { part ->
+                part.toVodPosterItem(forcedMediaType = "movie")
+            }
+            if (sortedParts.size >= 2) {
+                _uiState.update { current ->
+                    current.copy(
+                        collection = VodCollectionUi(
+                            id = dto.id.takeIf { it > 0L } ?: collectionId,
+                            name = dto.name.ifBlank { fallbackName }.ifBlank { "Collection" },
+                            parts = sortedParts,
+                        ),
                     )
                 }
             }
@@ -1261,6 +1469,10 @@ class VodDetailViewModel internal constructor(
                         episodesError = null,
                         episodes = mapped,
                     )
+                }
+                if (autoOpenStreamPicker && !didAutoOpenPicker) {
+                    didAutoOpenPicker = true
+                    findStreamsPrimary()
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -1451,6 +1663,21 @@ class VodDetailViewModel internal constructor(
             val rem = mins % 60
             if (hours > 0) "${hours}h ${rem}m" else "${mins}m"
         }
+        val cast = TmdbDetailEnrichment.extractTopCast(credits, maxCast = 15).map { member ->
+            VodCastMemberUi(
+                id = member.id,
+                name = member.name.trim(),
+                character = member.character?.trim()?.takeIf { it.isNotEmpty() },
+                profileUrl = member.profileUrl,
+                initials = TmdbDetailEnrichment.computeInitials(member.name),
+            )
+        }
+        val moreLikeThis = TmdbDetailEnrichment.extractMoreLikeThis(
+            recommendations = recommendations,
+            similar = similar,
+            currentTmdbId = id,
+            fallbackMediaType = "movie",
+        ).map { it.toVodPosterItem(forcedMediaType = it.mediaType ?: "movie") }
         return VodDetailContent(
             tmdbId = id,
             mediaType = "movie",
@@ -1465,6 +1692,15 @@ class VodDetailViewModel internal constructor(
             genres = genres.map { it.name }.filter { it.isNotBlank() }.take(4),
             imdbId = imdbId,
             seasons = emptyList(),
+            trailerKey = TmdbDetailEnrichment.selectBestYouTubeTrailerKey(videos),
+            directorOrCreatorLabel = TmdbDetailEnrichment.extractDirectorOrCreatorLabel(
+                isSeries = false,
+                credits = credits,
+            ),
+            cast = cast,
+            moreLikeThis = moreLikeThis,
+            collectionId = belongsToCollection?.id?.takeIf { it > 0L },
+            collectionName = belongsToCollection?.name?.takeIf { it.isNotBlank() },
         )
     }
 
@@ -1486,6 +1722,21 @@ class VodDetailViewModel internal constructor(
             count > 1 -> "$count Seasons"
             else -> null
         }
+        val cast = TmdbDetailEnrichment.extractTopCast(credits, maxCast = 15).map { member ->
+            VodCastMemberUi(
+                id = member.id,
+                name = member.name.trim(),
+                character = member.character?.trim()?.takeIf { it.isNotEmpty() },
+                profileUrl = member.profileUrl,
+                initials = TmdbDetailEnrichment.computeInitials(member.name),
+            )
+        }
+        val moreLikeThis = TmdbDetailEnrichment.extractMoreLikeThis(
+            recommendations = recommendations,
+            similar = similar,
+            currentTmdbId = id,
+            fallbackMediaType = "tv",
+        ).map { it.toVodPosterItem(forcedMediaType = it.mediaType ?: "tv") }
         return VodDetailContent(
             tmdbId = id,
             mediaType = "tv",
@@ -1500,6 +1751,14 @@ class VodDetailViewModel internal constructor(
             genres = genres.map { it.name }.filter { it.isNotBlank() }.take(4),
             imdbId = imdbId,
             seasons = regularSeasons,
+            trailerKey = TmdbDetailEnrichment.selectBestYouTubeTrailerKey(videos),
+            directorOrCreatorLabel = TmdbDetailEnrichment.extractDirectorOrCreatorLabel(
+                isSeries = true,
+                credits = credits,
+                createdBy = createdBy,
+            ),
+            cast = cast,
+            moreLikeThis = moreLikeThis,
         )
     }
 

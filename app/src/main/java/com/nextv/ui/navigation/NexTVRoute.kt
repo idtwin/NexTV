@@ -47,6 +47,7 @@ sealed interface NexTVRoute {
         val mediaType: String,
         val stremioId: String? = null,
         val stremioAddonId: String? = null,
+        val autoOpenStreamPicker: Boolean = false,
     ) : NexTVRoute
 }
 

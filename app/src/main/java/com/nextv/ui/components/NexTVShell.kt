@@ -70,6 +70,8 @@ fun NexTVShell(
         activeRoute == NexTVRoute.Home ||
         activeRoute == NexTVRoute.VodMovies ||
         activeRoute == NexTVRoute.VodSeries
+    val usesIntegratedTopHeader = activeRoute == NexTVRoute.LiveTv ||
+        activeRoute == NexTVRoute.Epg
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -131,31 +133,51 @@ fun NexTVShell(
             }
         }
     }
-    val navigateToVodDetail: (Long, String) -> Unit = remember(navController) {
-        { tmdbId, mediaType ->
-            navController.navigate(
-                NexTVRoute.VodDetail(
-                    tmdbId = tmdbId,
-                    mediaType = normalizeVodMediaType(mediaType),
-                ),
-            ) {
-                launchSingleTop = true
+    val navigateToVodDetail: (Long, String, Boolean) -> Unit = remember(navController) {
+        { tmdbId, mediaType, autoOpenStreamPicker ->
+            val normalizedType = normalizeVodMediaType(mediaType)
+            val currentRoute = navController.currentBackStackEntry?.let { entry ->
+                if (entry.destination.hasRoute(NexTVRoute.VodDetail::class)) {
+                    runCatching {
+                        NexTVRoute.VodDetail(
+                            tmdbId = entry.arguments?.getLong("tmdbId") ?: -1L,
+                            mediaType = entry.arguments?.getString("mediaType").orEmpty(),
+                            stremioId = entry.arguments?.getString("stremioId"),
+                            autoOpenStreamPicker = entry.arguments?.getBoolean("autoOpenStreamPicker") ?: false,
+                        )
+                    }.getOrNull()
+                } else {
+                    null
+                }
             }
-            focusContentTrigger++
+            val isExactDuplicateTop = currentRoute != null &&
+                currentRoute.tmdbId == tmdbId &&
+                normalizeVodMediaType(currentRoute.mediaType) == normalizedType &&
+                currentRoute.stremioId == null &&
+                !autoOpenStreamPicker
+            if (!isExactDuplicateTop) {
+                navController.navigate(
+                    NexTVRoute.VodDetail(
+                        tmdbId = tmdbId,
+                        mediaType = normalizedType,
+                        autoOpenStreamPicker = autoOpenStreamPicker,
+                    ),
+                )
+                focusContentTrigger++
+            }
         }
     }
-    val navigateToStremioVodDetail: (String, String, String?) -> Unit = remember(navController) {
-        { stremioId, mediaType, addonId ->
+    val navigateToStremioVodDetail: (String, String, String?, Boolean) -> Unit = remember(navController) {
+        { stremioId, mediaType, addonId, autoOpenStreamPicker ->
             navController.navigate(
                 NexTVRoute.VodDetail(
                     tmdbId = 0L,
                     mediaType = normalizeVodMediaType(mediaType),
                     stremioId = stremioId,
                     stremioAddonId = addonId,
+                    autoOpenStreamPicker = autoOpenStreamPicker,
                 ),
-            ) {
-                launchSingleTop = true
-            }
+            )
             focusContentTrigger++
         }
     }
@@ -183,6 +205,7 @@ fun NexTVShell(
             try {
                 for (attempt in 0 until 4) {
                     withFrameNanos { }
+                    if (isDetailRoute && isContentFocused && !isRestoringFromPlayback) break
                     val target = if (isDetailRoute) {
                         detailContentFocusRequester
                     } else {
@@ -206,10 +229,10 @@ fun NexTVShell(
             modifier = Modifier
                 .fillMaxSize()
                 .then(
-                    if (isFullBleedRoute) {
-                        Modifier
-                    } else {
-                        Modifier.padding(start = 78.dp, top = 58.dp)
+                    when {
+                        isFullBleedRoute -> Modifier
+                        usesIntegratedTopHeader -> Modifier.padding(start = 80.dp, top = 12.dp)
+                        else -> Modifier.padding(start = 80.dp, top = 46.dp)
                     },
                 )
                 .focusProperties { canFocus = activePlaybackRequest == null }
@@ -226,8 +249,18 @@ fun NexTVShell(
                     navigateToRoute(target)
                     focusContentTrigger++
                 },
-                onOpenVodDetail = navigateToVodDetail,
-                onOpenStremioVodDetail = navigateToStremioVodDetail,
+                onOpenVodDetail = { tmdbId, mediaType ->
+                    navigateToVodDetail(tmdbId, mediaType, false)
+                },
+                onOpenVodDetailWithPicker = { tmdbId, mediaType ->
+                    navigateToVodDetail(tmdbId, mediaType, true)
+                },
+                onOpenStremioVodDetail = { stremioId, mediaType, addonId ->
+                    navigateToStremioVodDetail(stremioId, mediaType, addonId, false)
+                },
+                onOpenStremioVodDetailWithPicker = { stremioId, mediaType, addonId ->
+                    navigateToStremioVodDetail(stremioId, mediaType, addonId, true)
+                },
                 onNavigateBack = navigateBackFromDetail,
                 onLaunchPlayback = { request ->
                     if (request is PlaybackRequest.VodStream) {
@@ -236,7 +269,7 @@ fun NexTVShell(
                     if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
                         val target = parseTmdbTargetFromMediaKey(request.mediaKey)
                         if (target != null) {
-                            navigateToVodDetail(target.first, target.second)
+                            navigateToVodDetail(target.first, target.second, false)
                         } else {
                             activePlaybackRequest = request
                         }
@@ -274,7 +307,7 @@ fun NexTVShell(
                 status = status,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 16.dp),
+                    .padding(top = 14.dp),
             )
 
             NavigationRail(
@@ -306,9 +339,10 @@ fun NexTVShell(
                     .align(Alignment.CenterStart)
                     .padding(start = 16.dp, top = 16.dp, bottom = 16.dp),
             )
-            BackHandler(enabled = !isContentFocused && activePlaybackRequest == null && isDetailRoute) {
-                navigateBackFromDetail()
-            }
+        }
+
+        BackHandler(enabled = !isContentFocused && activePlaybackRequest == null && isDetailRoute) {
+            navigateBackFromDetail()
         }
 
         activePlaybackRequest?.let { request ->

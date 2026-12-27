@@ -66,6 +66,9 @@ class SmartVodPlaybackResolver @Inject constructor(
         posterUrl: String?,
         backdropUrl: String?,
         stremioId: String? = null,
+        preferredSeason: Int? = null,
+        preferredEpisode: Int? = null,
+        preferredResumeMs: Long? = null,
         onStage: (CurtainLoadStage) -> Unit,
     ): SmartResolveOutcome {
         val normalizedType = normalizeVodMediaType(mediaType)
@@ -123,14 +126,18 @@ class SmartVodPlaybackResolver @Inject constructor(
                         .ifEmpty { tvDetail.seasons }
                         .sortedBy { it.seasonNumber }
                     val inProgCoords = inProgressEntry?.let { WatchTrackingKeys.parseEpisodeCoords(it.mediaKey) }
-                    val desiredSeason = inProgCoords?.second
+                    val desiredSeason = preferredSeason?.takeIf { it > 0 }
+                        ?: inProgCoords?.second
                         ?: regularSeasons.firstOrNull()?.seasonNumber
                         ?: 1
 
                     val seasonDto = tmdbApiClient.getSeasonDetail(apiKey, tmdbId, desiredSeason)
                     val sortedEpisodes = seasonDto.episodes.sortedBy { it.episodeNumber }
                     val chosen = when {
-                        inProgCoords != null -> sortedEpisodes.firstOrNull { it.episodeNumber == inProgCoords.third }
+                        preferredSeason != null && preferredEpisode != null ->
+                            sortedEpisodes.firstOrNull { it.episodeNumber == preferredEpisode }
+                        inProgCoords != null ->
+                            sortedEpisodes.firstOrNull { it.episodeNumber == inProgCoords.third }
                         else -> sortedEpisodes.firstOrNull { ep ->
                             WatchTrackingKeys.episodeKey(tmdbId, ep.seasonNumber, ep.episodeNumber) !in watchedKeys
                         }
@@ -145,10 +152,13 @@ class SmartVodPlaybackResolver @Inject constructor(
                     val epTitle = chosen.name.trim()
                     playbackTitle = if (epTitle.isNotEmpty()) "${tvDetail.name} • $epTag • $epTitle" else "${tvDetail.name} • $epTag"
                     playbackMediaKey = "tv:$tmdbId:s${chosen.seasonNumber}:e${chosen.episodeNumber}"
-                    resumePositionMs = if (inProgCoords != null && inProgCoords.second == chosen.seasonNumber && inProgCoords.third == chosen.episodeNumber) {
-                        inProgressEntry.positionMs.coerceAtLeast(0L)
-                    } else {
-                        0L
+                    resumePositionMs = when {
+                        preferredResumeMs != null -> preferredResumeMs.coerceAtLeast(0L)
+                        inProgCoords != null &&
+                            inProgCoords.second == chosen.seasonNumber &&
+                            inProgCoords.third == chosen.episodeNumber ->
+                            inProgressEntry.positionMs.coerceAtLeast(0L)
+                        else -> 0L
                     }
                     val following = sortedEpisodes.filter { it.episodeNumber > chosen.episodeNumber }
                     var tail = emptyList<NextEpisodeHint>()
@@ -186,8 +196,12 @@ class SmartVodPlaybackResolver @Inject constructor(
                     resolvedPoster = movieDetail.posterUrl ?: resolvedPoster
                     playbackTitle = movieDetail.title.ifBlank { title }
                     playbackMediaKey = "movie:$tmdbId"
-                    val saved = runCatching { watchProgressDao.getByMediaKey(playbackMediaKey) }.getOrNull()
-                    resumePositionMs = saved?.takeUnless { it.isCompleted }?.positionMs ?: 0L
+                    resumePositionMs = if (preferredResumeMs != null) {
+                        preferredResumeMs.coerceAtLeast(0L)
+                    } else {
+                        val saved = runCatching { watchProgressDao.getByMediaKey(playbackMediaKey) }.getOrNull()
+                        saved?.takeUnless { it.isCompleted }?.positionMs ?: 0L
+                    }
                 }
             }
 

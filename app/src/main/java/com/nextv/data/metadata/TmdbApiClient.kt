@@ -15,6 +15,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -35,13 +36,18 @@ class TmdbApiClient internal constructor(
         json: Json,
         etagCache: ETagCache,
     ) : this(
-        baseUrl = DEFAULT_BASE_URL,
+        baseUrl = TmdbBaseUrlProvider.resolveBaseUrl(),
         httpClient = httpClient,
         json = json,
         etagCache = etagCache,
     )
 
     private val normalizedBaseUrl = baseUrl.trimEnd('/')
+    private val clearLogoCache = ConcurrentHashMap<String, String>()
+    private val trailerKeyCache = ConcurrentHashMap<String, String>()
+    private val backdropCache = ConcurrentHashMap<String, String>()
+    private val collectionCache = ConcurrentHashMap<Long, TmdbCollectionDetailDto>()
+    private val personFilmographyCache = ConcurrentHashMap<Long, TmdbPersonDetailDto>()
 
     fun isBearerCredential(apiKeyOrToken: String): Boolean {
         val trimmed = apiKeyOrToken.trim()
@@ -328,25 +334,59 @@ class TmdbApiClient internal constructor(
     suspend fun getMovieDetail(
         apiKeyOrToken: String,
         movieId: Long,
+        includeEnrichment: Boolean = true,
     ): TmdbMovieDetailDto {
+        val params = if (includeEnrichment) {
+            mapOf(
+                "append_to_response" to DETAIL_APPEND_TO_RESPONSE,
+                "include_image_language" to "en,null",
+            )
+        } else {
+            mapOf("append_to_response" to "external_ids")
+        }
         val body = executeGet(
             credential = apiKeyOrToken,
             path = "/movie/$movieId",
-            queryParams = mapOf("append_to_response" to "external_ids"),
+            queryParams = params,
         )
-        return decodeJson(body)
+        val dto = decodeJson<TmdbMovieDetailDto>(body)
+        cacheMediaDerivedAssets(
+            mediaType = "movie",
+            tmdbId = movieId,
+            backdropUrl = dto.backdropUrl,
+            images = if (includeEnrichment) dto.images else null,
+            videos = if (includeEnrichment) dto.videos else null,
+        )
+        return dto
     }
 
     suspend fun getTvDetail(
         apiKeyOrToken: String,
         tvId: Long,
+        includeEnrichment: Boolean = true,
     ): TmdbTvDetailDto {
+        val params = if (includeEnrichment) {
+            mapOf(
+                "append_to_response" to DETAIL_APPEND_TO_RESPONSE,
+                "include_image_language" to "en,null",
+            )
+        } else {
+            mapOf("append_to_response" to "external_ids")
+        }
         val body = executeGet(
             credential = apiKeyOrToken,
             path = "/tv/$tvId",
-            queryParams = mapOf("append_to_response" to "external_ids"),
+            queryParams = params,
         )
-        return decodeJson(body)
+        val dto = decodeJson<TmdbTvDetailDto>(body)
+        cacheMediaDerivedAssets(
+            mediaType = "tv",
+            tmdbId = tvId,
+            backdropUrl = dto.backdropUrl,
+            images = if (includeEnrichment) dto.images else null,
+            videos = if (includeEnrichment) dto.videos else null,
+        )
+        return dto
     }
 
     suspend fun getSeasonDetail(
@@ -367,13 +407,10 @@ class TmdbApiClient internal constructor(
         tmdbId: Long,
     ): String? {
         if (tmdbId <= 0L || apiKeyOrToken.isBlank()) return null
-        val normalizedType = if (
-            mediaType.equals("tv", ignoreCase = true) ||
-            mediaType.equals("series", ignoreCase = true)
-        ) {
-            "tv"
-        } else {
-            "movie"
+        val normalizedType = normalizeTmdbType(mediaType)
+        val key = "$normalizedType:$tmdbId"
+        clearLogoCache[key]?.let { cached ->
+            return cached.takeIf { it.isNotEmpty() }
         }
         return try {
             val body = executeGet(
@@ -382,28 +419,141 @@ class TmdbApiClient internal constructor(
                 queryParams = mapOf("include_image_language" to "en,null"),
             )
             val dto = decodeJson<TmdbImagesResponseDto>(body)
-            val bestLogo = dto.logos
-                .asSequence()
-                .filter { asset ->
-                    val path = asset.filePath.trim()
-                    val cleanLang = asset.iso6391?.trim()
-                    path.isNotEmpty() &&
-                        path.lowercase().endsWith(".png") &&
-                        (cleanLang == null ||
-                            cleanLang.equals("en", ignoreCase = true) ||
-                            cleanLang.equals("null", ignoreCase = true))
-                }
-                .maxWithOrNull(
-                    compareBy<TmdbImageAssetDto> { it.voteCount }
-                        .thenBy { it.voteAverage }
-                        .thenBy { it.iso6391.equals("en", ignoreCase = true) }
-                        .thenBy { it.width },
-                )
-            bestLogo?.let { TmdbImageUrls.logoUrl(it.filePath) }
+            val logo = TmdbDetailEnrichment.selectBestClearLogoUrl(dto)
+            clearLogoCache[key] = logo.orEmpty()
+            logo
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            clearLogoCache[key] = ""
+            null
+        }
+    }
+
+    suspend fun getTrailerKey(
+        apiKeyOrToken: String,
+        mediaType: String,
+        tmdbId: Long,
+    ): String? {
+        if (tmdbId <= 0L || apiKeyOrToken.isBlank()) return null
+        val normalizedType = normalizeTmdbType(mediaType)
+        val key = "$normalizedType:$tmdbId"
+        trailerKeyCache[key]?.let { cached ->
+            return cached.takeIf { it.isNotEmpty() }
+        }
+        return try {
+            val body = executeGet(
+                credential = apiKeyOrToken,
+                path = "/$normalizedType/$tmdbId/videos",
+            )
+            val dto = decodeJson<TmdbVideosResponseDto>(body)
+            val trailerKey = TmdbDetailEnrichment.selectBestYouTubeTrailerKey(dto)
+            trailerKeyCache[key] = trailerKey.orEmpty()
+            trailerKey
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            trailerKeyCache[key] = ""
+            null
+        }
+    }
+
+    suspend fun getCollectionDetail(
+        apiKeyOrToken: String,
+        collectionId: Long,
+    ): TmdbCollectionDetailDto? {
+        if (collectionId <= 0L || apiKeyOrToken.isBlank()) return null
+        collectionCache[collectionId]?.let { return it }
+        return try {
+            val body = executeGet(
+                credential = apiKeyOrToken,
+                path = "/collection/$collectionId",
+            )
+            val dto = decodeJson<TmdbCollectionDetailDto>(body)
+            collectionCache[collectionId] = dto
+            dto
         } catch (ce: CancellationException) {
             throw ce
         } catch (_: Throwable) {
             null
+        }
+    }
+
+    suspend fun getPersonFilmography(
+        apiKeyOrToken: String,
+        personId: Long,
+    ): TmdbPersonDetailDto? {
+        if (personId <= 0L || apiKeyOrToken.isBlank()) return null
+        personFilmographyCache[personId]?.let { return it }
+        return try {
+            val body = executeGet(
+                credential = apiKeyOrToken,
+                path = "/person/$personId",
+                queryParams = mapOf("append_to_response" to "combined_credits"),
+            )
+            val dto = decodeJson<TmdbPersonDetailDto>(body)
+            personFilmographyCache[personId] = dto
+            dto
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    suspend fun getBackdropUrl(
+        apiKeyOrToken: String,
+        mediaType: String,
+        tmdbId: Long,
+    ): String? {
+        if (tmdbId <= 0L || apiKeyOrToken.isBlank()) return null
+        val normalizedType = normalizeTmdbType(mediaType)
+        val key = "$normalizedType:$tmdbId"
+        backdropCache[key]?.let { cached ->
+            return cached.takeIf { it.isNotEmpty() }
+        }
+        return try {
+            val backdrop = if (normalizedType == "tv") {
+                getTvDetail(apiKeyOrToken, tmdbId, includeEnrichment = false).backdropUrl
+            } else {
+                getMovieDetail(apiKeyOrToken, tmdbId, includeEnrichment = false).backdropUrl
+            }
+            backdropCache[key] = backdrop.orEmpty()
+            backdrop
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            backdropCache[key] = ""
+            null
+        }
+    }
+
+    private fun normalizeTmdbType(mediaType: String): String =
+        if (mediaType.equals("tv", ignoreCase = true) ||
+            mediaType.equals("series", ignoreCase = true)
+        ) {
+            "tv"
+        } else {
+            "movie"
+        }
+
+    private fun cacheMediaDerivedAssets(
+        mediaType: String,
+        tmdbId: Long,
+        backdropUrl: String?,
+        images: TmdbImagesResponseDto?,
+        videos: TmdbVideosResponseDto?,
+    ) {
+        if (tmdbId <= 0L) return
+        val key = "${normalizeTmdbType(mediaType)}:$tmdbId"
+        if (!backdropUrl.isNullOrBlank()) {
+            backdropCache[key] = backdropUrl
+        }
+        if (images != null) {
+            clearLogoCache[key] = TmdbDetailEnrichment.selectBestClearLogoUrl(images).orEmpty()
+        }
+        if (videos != null) {
+            trailerKeyCache[key] = TmdbDetailEnrichment.selectBestYouTubeTrailerKey(videos).orEmpty()
         }
     }
 
@@ -483,6 +633,7 @@ class TmdbApiClient internal constructor(
     companion object {
         const val DEFAULT_BASE_URL = "https://api.themoviedb.org/3"
         const val DEFAULT_TOP_RATED_VOTE_COUNT = 150
+        const val DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images"
     }
 }
 

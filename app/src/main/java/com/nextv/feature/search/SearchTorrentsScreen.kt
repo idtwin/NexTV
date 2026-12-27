@@ -40,17 +40,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
@@ -72,6 +73,7 @@ import com.nextv.ui.components.MinimalFilterMenuDialog
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.ObsidianConfirmDialog
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVBackground
@@ -83,6 +85,7 @@ import com.nextv.ui.theme.NexTVSurface
 import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+import com.nextv.ui.theme.appleTvFocusBloom
 
 private const val SEARCH_GRID_COLUMNS = 5
 
@@ -298,7 +301,7 @@ fun SearchTorrentsScreen(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             when (uiState.selectedFilter) {
@@ -472,7 +475,10 @@ fun SearchTorrentsScreen(
                                         color = Color(0xFF727782),
                                     )
                                 } else {
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                    ) {
                                         itemsIndexed(
                                             items = uiState.channelMatches,
                                             key = { _, channel -> channel.id },
@@ -706,8 +712,12 @@ fun SearchTorrentsScreen(
     }
 
     torrentPendingDelete?.let { target ->
-        ConfirmDeleteTorrentDialog(
-            torrent = target,
+        ObsidianConfirmDialog(
+            title = "Delete Torrent from Real-Debrid?",
+            message = target.filename,
+            confirmLabel = "Delete",
+            cancelLabel = "Cancel",
+            isDestructive = true,
             onConfirm = {
                 viewModel.deleteTorrent(target.id)
                 torrentPendingDelete = null
@@ -852,10 +862,21 @@ private fun SearchLiveChannelCard(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.size(width = 198.dp, height = 74.dp),
+        modifier = modifier
+            .size(width = 198.dp, height = 74.dp)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.03f,
+                maxAlpha = 0.22f,
+                spread = 8.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = NexTVSurface,
@@ -863,11 +884,21 @@ private fun SearchLiveChannelCard(
             focusedContainerColor = NexTVSurfaceElevated,
             focusedContentColor = NexTVTextPrimary,
         ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
@@ -892,6 +923,7 @@ private fun SearchLiveChannelCard(
                 Text(
                     text = channel.effectiveName,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -922,13 +954,19 @@ private fun RdTorrentRow(
         else -> NexTVAmber
     }
     val playButtonShape = RoundedCornerShape(10.dp)
+    var isPlayFocused by remember { mutableStateOf(false) }
+    var isDeleteFocused by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(Color(0xFF111318))
-            .border(1.dp, Color(0x1AFFFFFF), RoundedCornerShape(12.dp))
+            .border(
+                CinematicGlass.TopLitGlassStrokeWidth,
+                CinematicGlass.TopLitGlassBorderBrush,
+                RoundedCornerShape(10.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -947,6 +985,7 @@ private fun RdTorrentRow(
             Text(
                 text = torrent.filename,
                 style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.Medium,
                 color = NexTVTextPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -958,7 +997,7 @@ private fun RdTorrentRow(
                 Text(
                     text = torrent.sizeLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = NexTVTextSecondary,
+                    color = CinematicGlass.MutedMeta,
                 )
                 Box(
                     modifier = Modifier
@@ -986,37 +1025,58 @@ private fun RdTorrentRow(
             Surface(
                 onClick = onPlay,
                 modifier = Modifier
-                    .height(36.dp)
-                    .focusProperties { left = railFocusRequester },
+                    .appleTvFocusBloom(
+                        isFocused = isPlayFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.03f,
+                        maxAlpha = 0.24f,
+                        spread = 8.dp,
+                    )
+                    .height(38.dp)
+                    .focusProperties { left = railFocusRequester }
+                    .onFocusChanged { isPlayFocused = it.isFocused },
                 shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color(0x14FFFFFF),
+                    containerColor = CinematicGlass.GlassButtonFill,
                     contentColor = Color(0xFFF2F4F7),
-                    focusedContainerColor = Color.White,
-                    focusedContentColor = Color(0xFF08090C),
+                    focusedContainerColor = CinematicGlass.PrimaryCtaFill,
+                    focusedContentColor = CinematicGlass.ObsidianGround,
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = playButtonShape),
-                    focusedBorder = Border(border = BorderStroke(2.dp, Color.White), shape = playButtonShape),
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.TopLitGlassBorderBrush,
+                        ),
+                        shape = playButtonShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = playButtonShape,
+                    ),
                 ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxHeight()
-                        .padding(horizontal = 12.dp),
+                        .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(16.dp),
+                        modifier = Modifier.size(15.dp),
                     )
                     Text(
                         text = if (isBusy) "Opening..." else "Play",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = 13.sp,
+                            letterSpacing = 0.1.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
                     )
                 }
             }
@@ -1025,96 +1085,61 @@ private fun RdTorrentRow(
         Surface(
             onClick = onRequestDelete,
             modifier = Modifier
-                .size(width = 96.dp, height = 36.dp)
+                .appleTvFocusBloom(
+                    isFocused = isDeleteFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.03f,
+                    glowColor = NexTVLiveRed,
+                    maxAlpha = 0.24f,
+                    spread = 8.dp,
+                )
+                .height(38.dp)
                 .then(
                     if (!torrent.isPlayable) Modifier.focusProperties { left = railFocusRequester } else Modifier,
-                ),
+                )
+                .onFocusChanged { isDeleteFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = playButtonShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = Color(0x14FFFFFF),
+                containerColor = CinematicGlass.GlassButtonFill,
                 contentColor = Color(0xFFF2F4F7),
                 focusedContainerColor = NexTVLiveRed,
                 focusedContentColor = Color.White,
             ),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = playButtonShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = playButtonShape),
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = playButtonShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = playButtonShape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.DeleteOutline,
                     contentDescription = null,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(15.dp),
                 )
                 Text(
                     text = "Delete",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalTvMaterial3Api::class)
-@Composable
-private fun ConfirmDeleteTorrentDialog(
-    torrent: RdTorrentItemUi,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val cancelRequester = remember { FocusRequester() }
-    LaunchedEffect(torrent.id) {
-        withFrameNanos { }
-        runCatching { cancelRequester.requestFocus() }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Column(
-            modifier = Modifier
-                .width(500.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(NexTVSurface)
-                .border(1.5.dp, NexTVBorder, RoundedCornerShape(16.dp))
-                .padding(22.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text(
-                text = "Delete Torrent from Real-Debrid?",
-                style = MaterialTheme.typography.titleLarge,
-                color = NexTVTextPrimary,
-            )
-            Text(
-                text = torrent.filename,
-                style = MaterialTheme.typography.bodyMedium,
-                color = NexTVTextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            ) {
-                CompactSearchActionButton(
-                    label = "Cancel",
-                    icon = Icons.Rounded.Close,
-                    accentColor = NexTVTextPrimary,
-                    modifier = Modifier.focusRequester(cancelRequester),
-                    onClick = onDismiss,
-                )
-                CompactSearchActionButton(
-                    label = "Delete",
-                    icon = Icons.Rounded.DeleteOutline,
-                    accentColor = NexTVLiveRed,
-                    onClick = onConfirm,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontSize = 13.sp,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    fontWeight = FontWeight.Medium,
                 )
             }
         }
@@ -1131,38 +1156,63 @@ private fun CompactSearchActionButton(
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.height(38.dp),
+        modifier = modifier
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.03f,
+                glowColor = if (accentColor == NexTVLiveRed) NexTVLiveRed else Color.White,
+                maxAlpha = 0.22f,
+                spread = 8.dp,
+            )
+            .height(38.dp)
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color(0x14FFFFFF),
+            containerColor = CinematicGlass.GlassButtonFill,
             contentColor = Color(0xFFF2F4F7),
-            focusedContainerColor = if (accentColor == NexTVLiveRed) NexTVLiveRed else Color.White,
-            focusedContentColor = if (accentColor == NexTVLiveRed) Color.White else Color(0xFF08090C),
+            focusedContainerColor = if (accentColor == NexTVLiveRed) NexTVLiveRed else CinematicGlass.GlassButtonFocusedFill,
+            focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, Color(0x26FFFFFF)), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxHeight()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                modifier = Modifier.size(16.dp),
+                modifier = Modifier.size(15.dp),
             )
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 13.sp,
+                    letterSpacing = 0.1.sp,
+                ),
+                fontWeight = FontWeight.Medium,
             )
         }
     }
@@ -1177,12 +1227,23 @@ private fun ClickableSetupBanner(
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
     Surface(
         onClick = onClick,
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.015f,
+                maxAlpha = 0.20f,
+                spread = 8.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = NexTVSurface,
             contentColor = NexTVTextPrimary,
@@ -1190,9 +1251,19 @@ private fun ClickableSetupBanner(
             focusedContentColor = NexTVTextPrimary,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.TopLitGlassBorderBrush,
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
@@ -1208,20 +1279,21 @@ private fun ClickableSetupBanner(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                 )
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = NexTVTextSecondary,
+                    color = CinematicGlass.MutedMeta,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
             Text(
                 text = actionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
+                style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
+                fontWeight = FontWeight.Medium,
                 color = NexTVAmber,
                 modifier = Modifier.padding(start = 12.dp),
             )

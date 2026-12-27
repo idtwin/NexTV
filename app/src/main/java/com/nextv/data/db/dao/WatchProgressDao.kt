@@ -20,6 +20,9 @@ interface WatchProgressDao {
     @Query("DELETE FROM watch_progress WHERE mediaKey = :mediaKey")
     suspend fun deleteByMediaKey(mediaKey: String)
 
+    @Query("DELETE FROM watch_progress WHERE mediaKey = :mediaKey")
+    suspend fun deleteByItem(mediaKey: String)
+
     @Query("DELETE FROM watch_progress")
     suspend fun deleteAll()
 }

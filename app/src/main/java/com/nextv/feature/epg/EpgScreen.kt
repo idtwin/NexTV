@@ -73,6 +73,7 @@ import androidx.media3.ui.compose.ContentFrame
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.Glow
 import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
@@ -83,12 +84,15 @@ import com.nextv.feature.livetv.LiveTvSortOption
 import com.nextv.feature.livetv.LiveTvUiState
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
-import com.nextv.ui.components.HairlineFilterItem
-import com.nextv.ui.components.HairlineFilterStrip
-import com.nextv.ui.components.MinimalFilterMenuDialog
 import com.nextv.ui.components.MinimalFilterMenuOption
-import com.nextv.ui.components.MinimalUnderlineSearchBar
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.components.ObsidianBrowseHeaderBar
+import com.nextv.ui.components.ObsidianFilterDrawer
+import com.nextv.ui.components.ObsidianInlineSearchOverlay
+import com.nextv.ui.components.SettingsHairlineActionRow
+import com.nextv.ui.components.SettingsHairlineSelectRow
+import com.nextv.ui.components.SettingsHairlineToggleRow
+import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVAmber
@@ -101,6 +105,7 @@ import com.nextv.ui.theme.NexTVSurfaceElevated
 import com.nextv.ui.theme.NexTVTextMuted
 import com.nextv.ui.theme.NexTVTextPrimary
 import com.nextv.ui.theme.NexTVTextSecondary
+import com.nextv.ui.theme.appleTvFocusBloom
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -137,40 +142,47 @@ fun EpgScreen(
     val cellFocusRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val horizontalScrollPx = remember { Animatable(0f) }
 
-    var activeFilterMenuId by remember { mutableStateOf<String?>(null) }
-    var lastFilterMenuTriggerId by remember { mutableStateOf<String?>(null) }
-    var wasFilterMenuOpen by remember { mutableStateOf(false) }
-    val searchFocusRequester = remember { FocusRequester() }
-    val filterItemRequesters = remember {
-        mapOf(
-            "profile" to FocusRequester(),
-            "category" to FocusRequester(),
-            "favorites" to FocusRequester(),
-            "liveEpg" to FocusRequester(),
-            "sort" to FocusRequester(),
-        )
-    }
-    val profileFilterRequester = filterItemRequesters.getValue("profile")
+    var isFilterDrawerOpen by remember { mutableStateOf(false) }
+    var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    var isSearchOverlayOpen by remember { mutableStateOf(false) }
+    var wasSearchOverlayOpen by remember { mutableStateOf(false) }
+    var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
+
+    val filterButtonRequester = remember { FocusRequester() }
+    val searchButtonRequester = remember { FocusRequester() }
     val clearFiltersRequester = remember { FocusRequester() }
     val pipFullscreenRequester = remember { FocusRequester() }
     val pipStopRequester = remember { FocusRequester() }
     val isPipVisible = livePiPState.isEpgPipActive
 
-    LaunchedEffect(activeFilterMenuId) {
-        val isOpen = activeFilterMenuId != null
-        if (wasFilterMenuOpen && !isOpen) {
-            withFrameNanos { }
-            val target = lastFilterMenuTriggerId?.let { filterItemRequesters[it] } ?: profileFilterRequester
-            runCatching { target.requestFocus() }
+    LaunchedEffect(isFilterDrawerOpen) {
+        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            val target = drawerRestoreTarget ?: filterButtonRequester
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
         }
-        wasFilterMenuOpen = isOpen
+        wasFilterDrawerOpen = isFilterDrawerOpen
+    }
+
+    LaunchedEffect(isSearchOverlayOpen) {
+        if (wasSearchOverlayOpen && !isSearchOverlayOpen) {
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { searchButtonRequester.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasSearchOverlayOpen = isSearchOverlayOpen
     }
 
     var viewportWidthPx by remember { mutableIntStateOf(0) }
     var preserveNextAnchor by remember { mutableStateOf(false) }
     var pendingVerticalFocusKey by remember { mutableStateOf<String?>(null) }
 
-    val hasActiveFilterOrSearch = !uiState.filterState.isDefault || uiState.searchQuery.isNotBlank()
+    val hasActiveFilter = !uiState.filterState.isDefault
+    val hasActiveSearch = uiState.searchQuery.isNotBlank()
+    val hasAnyFilterOrSearch = hasActiveFilter || hasActiveSearch
     val activeProfileName = remember(uiState.profileOptions, uiState.filterState.profileId) {
         uiState.profileOptions.firstOrNull { it.id == uiState.filterState.profileId }?.name
     }
@@ -180,57 +192,23 @@ fun EpgScreen(
     val activeCategoryName = remember(categoriesForActiveProfile, uiState.filterState.categoryId) {
         categoriesForActiveProfile.firstOrNull { it.id == uiState.filterState.categoryId }?.name ?: "All"
     }
-    val hairlineItems = listOf(
-        HairlineFilterItem(
-            id = "profile",
-            label = "Profile: ${activeProfileName ?: "All"}",
-            isActive = uiState.filterState.profileId != null,
-            onClick = {
-                lastFilterMenuTriggerId = "profile"
-                activeFilterMenuId = "profile"
-            },
-        ),
-        HairlineFilterItem(
-            id = "category",
-            label = "Category: $activeCategoryName",
-            isActive = uiState.filterState.categoryId != LiveTvUiState.ALL_CATEGORY_ID,
-            onClick = {
-                lastFilterMenuTriggerId = "category"
-                activeFilterMenuId = "category"
-            },
-        ),
-        HairlineFilterItem(
-            id = "favorites",
-            label = if (uiState.filterState.favoritesOnly) "Favorites: On" else "Favorites: Off",
-            isActive = uiState.filterState.favoritesOnly,
-            showCaret = false,
-            onClick = {
-                viewModel.applyFilter(
-                    uiState.filterState.copy(favoritesOnly = !uiState.filterState.favoritesOnly),
-                )
-            },
-        ),
-        HairlineFilterItem(
-            id = "liveEpg",
-            label = if (uiState.filterState.hasLiveEpgOnly) "Live EPG: Only" else "Live EPG: All",
-            isActive = uiState.filterState.hasLiveEpgOnly,
-            showCaret = false,
-            onClick = {
-                viewModel.applyFilter(
-                    uiState.filterState.copy(hasLiveEpgOnly = !uiState.filterState.hasLiveEpgOnly),
-                )
-            },
-        ),
-        HairlineFilterItem(
-            id = "sort",
-            label = "Sort: ${uiState.filterState.sortOption.label}",
-            isActive = uiState.filterState.sortOption != LiveTvSortOption.CHANNEL_NUMBER,
-            onClick = {
-                lastFilterMenuTriggerId = "sort"
-                activeFilterMenuId = "sort"
-            },
-        ),
-    )
+    val activeFilterChips = remember(uiState.filterState, activeProfileName, activeCategoryName, uiState.searchQuery) {
+        buildList {
+            if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
+                add(activeProfileName)
+            }
+            if (uiState.filterState.categoryId != LiveTvUiState.ALL_CATEGORY_ID) {
+                add(activeCategoryName)
+            }
+            if (uiState.filterState.favoritesOnly) add("Favorites")
+            if (uiState.filterState.hasLiveEpgOnly) add("Live EPG")
+            if (uiState.filterState.sortOption != LiveTvSortOption.CHANNEL_NUMBER) {
+                add(uiState.filterState.sortOption.label)
+            }
+            val cleanQuery = uiState.searchQuery.trim()
+            if (cleanQuery.isNotEmpty()) add("\"$cleanQuery\"")
+        }
+    }
 
     val timeline = uiState.timeline
     val totalTimelineWidthPx = with(density) { timeline.totalWidthDp.dp.toPx() }
@@ -273,86 +251,51 @@ fun EpgScreen(
         }
     }
 
+    val isOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground),
+            .background(NexTVBackground)
+            .onPreviewKeyEvent { keyEvent ->
+                if (!isOverlayOpen &&
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    keyEvent.key == Key.Menu
+                ) {
+                    drawerRestoreTarget = filterButtonRequester
+                    isFilterDrawerOpen = true
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = activeFilterMenuId == null }
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .focusProperties { canFocus = !isOverlayOpen }
+                .padding(horizontal = 20.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            // Compact Top Search Bar
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 14.dp),
-                ) {
-                    Text(
-                        text = "TV Guide",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = NexTVTextPrimary,
-                        maxLines = 1,
-                    )
-                    val subtitle = buildList {
-                        add("${uiState.rows.size} channels")
-                        if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
-                            add(activeProfileName)
-                        }
-                        if (uiState.searchQuery.isNotBlank()) {
-                            add("\"${uiState.searchQuery.trim()}\"")
-                        }
-                    }.joinToString(" • ")
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = NexTVTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-
-                MinimalUnderlineSearchBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = viewModel::updateSearchQuery,
-                    onClear = viewModel::clearSearchQuery,
-                    placeholder = "Channel, #, or show...",
-                    searchFocusRequester = searchFocusRequester,
-                    leftFocusRequester = railFocusRequester,
-                    downFocusRequester = profileFilterRequester,
-                    rightFocusRequester = if (isPipVisible) pipFullscreenRequester else null,
-                    height = 32.dp,
-                    modifier = Modifier.width(280.dp),
-                )
-            }
-
-            // Compact Hairline Filter Strip
-            HairlineFilterStrip(
-                items = hairlineItems,
-                itemRequesters = filterItemRequesters,
+            ObsidianBrowseHeaderBar(
+                title = "TV Guide",
+                activeFilterChips = activeFilterChips,
+                hasActiveFilter = hasActiveFilter,
+                hasActiveSearch = hasActiveSearch,
+                filterFocusRequester = filterButtonRequester,
+                searchFocusRequester = searchButtonRequester,
                 leftFocusRequester = railFocusRequester,
-                showReset = hasActiveFilterOrSearch,
-                onReset = viewModel::resetFilters,
-                upFocusRequester = searchFocusRequester,
                 downFocusRequester = when {
                     isPipVisible -> pipFullscreenRequester
                     uiState.rows.isEmpty() -> clearFiltersRequester
-                    else -> initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
+                    else -> initialEntryKey?.let { cellFocusRequesters[it] }
                 },
-                height = 26.dp,
+                onOpenFilter = {
+                    drawerRestoreTarget = filterButtonRequester
+                    isFilterDrawerOpen = true
+                },
+                onOpenSearch = { isSearchOverlayOpen = true },
+                modifier = Modifier.padding(end = 88.dp),
             )
 
             if (uiState.rows.isEmpty()) {
@@ -384,19 +327,19 @@ fun EpgScreen(
                             label = "Clear Filters",
                             icon = Icons.Rounded.RestartAlt,
                             onClick = viewModel::resetFilters,
-                            height = 36.dp,
+                            height = 38.dp,
                             modifier = Modifier
                                 .focusRequester(clearFiltersRequester)
                                 .focusRequester(contentFocusRequester)
                                 .focusProperties {
                                     left = railFocusRequester
-                                    up = profileFilterRequester
+                                    up = filterButtonRequester
                                 },
                         )
                     }
                 }
             } else {
-                val topRowEntryRequester = initialEntryKey?.let { cellFocusRequesters[it] } ?: searchFocusRequester
+                val topRowEntryRequester = initialEntryKey?.let { cellFocusRequesters[it] } ?: filterButtonRequester
                 if (isPipVisible) {
                     Row(
                         modifier = Modifier
@@ -418,7 +361,7 @@ fun EpgScreen(
                             player = livePiPPlayer,
                             fullscreenRequester = pipFullscreenRequester,
                             stopRequester = pipStopRequester,
-                            upRequester = profileFilterRequester,
+                            upRequester = filterButtonRequester,
                             downRequester = topRowEntryRequester,
                             onFullscreen = {
                                 livePiPState.activeRequest?.let { req ->
@@ -654,7 +597,7 @@ fun EpgScreen(
                                                                     }
                                                                 }
                                                             } else {
-                                                                runCatching { profileFilterRequester.requestFocus() }
+                                                                runCatching { filterButtonRequester.requestFocus() }
                                                             }
                                                             true
                                                         }
@@ -723,16 +666,36 @@ fun EpgScreen(
             }
         }
 
-        when (activeFilterMenuId) {
-            "profile" -> {
-                val options = remember(uiState.profileOptions) {
-                    uiState.profileOptions.map { option ->
-                        MinimalFilterMenuOption(value = option.id, label = option.name)
-                    }
-                }
-                MinimalFilterMenuDialog(
-                    title = "IPTV Profile",
-                    options = options,
+        val profileOptions = remember(uiState.profileOptions) {
+            uiState.profileOptions.map { option ->
+                MinimalFilterMenuOption(value = option.id, label = option.name)
+            }
+        }
+        val categoryOptions = remember(categoriesForActiveProfile) {
+            categoriesForActiveProfile.map { cat ->
+                MinimalFilterMenuOption(
+                    value = cat.id,
+                    label = cat.name,
+                    subtitle = "${cat.channelCount} channels",
+                )
+            }
+        }
+        val sortOptions = remember {
+            LiveTvSortOption.entries.map { sort ->
+                MinimalFilterMenuOption(value = sort, label = sort.label)
+            }
+        }
+
+        ObsidianFilterDrawer(
+            isOpen = isFilterDrawerOpen,
+            subtitle = "TV Guide",
+            onDismiss = { isFilterDrawerOpen = false },
+        ) { firstItemRequester ->
+            item(key = "epg_filter_profile") {
+                SettingsHairlineSelectRow(
+                    title = "Profile",
+                    valueLabel = activeProfileName ?: "All",
+                    options = profileOptions,
                     selectedValue = uiState.filterState.profileId,
                     onSelect = { profileId ->
                         viewModel.applyFilter(
@@ -742,46 +705,79 @@ fun EpgScreen(
                             ),
                         )
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    focusRequester = firstItemRequester,
+                    leftFocusRequester = FocusRequester.Cancel,
                 )
             }
-            "category" -> {
-                val options = remember(categoriesForActiveProfile) {
-                    categoriesForActiveProfile.map { cat ->
-                        MinimalFilterMenuOption(
-                            value = cat.id,
-                            label = cat.name,
-                            subtitle = "${cat.channelCount} channels",
-                        )
-                    }
-                }
-                MinimalFilterMenuDialog(
+            item(key = "epg_filter_category") {
+                SettingsHairlineSelectRow(
                     title = "Category",
-                    options = options,
+                    valueLabel = activeCategoryName,
+                    options = categoryOptions,
                     selectedValue = uiState.filterState.categoryId,
                     onSelect = { categoryId ->
                         viewModel.applyFilter(uiState.filterState.copy(categoryId = categoryId))
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    leftFocusRequester = FocusRequester.Cancel,
                 )
             }
-            "sort" -> {
-                val options = remember {
-                    LiveTvSortOption.entries.map { sort ->
-                        MinimalFilterMenuOption(value = sort, label = sort.label)
-                    }
-                }
-                MinimalFilterMenuDialog(
-                    title = "Sort Channels",
-                    options = options,
+            item(key = "epg_filter_favorites") {
+                SettingsHairlineToggleRow(
+                    title = "Favorites Only",
+                    checked = uiState.filterState.favoritesOnly,
+                    onCheckedChange = { checked ->
+                        viewModel.applyFilter(uiState.filterState.copy(favoritesOnly = checked))
+                    },
+                    leftFocusRequester = FocusRequester.Cancel,
+                )
+            }
+            item(key = "epg_filter_epg") {
+                SettingsHairlineToggleRow(
+                    title = "With Live EPG Only",
+                    checked = uiState.filterState.hasLiveEpgOnly,
+                    onCheckedChange = { checked ->
+                        viewModel.applyFilter(uiState.filterState.copy(hasLiveEpgOnly = checked))
+                    },
+                    leftFocusRequester = FocusRequester.Cancel,
+                )
+            }
+            item(key = "epg_filter_sort") {
+                SettingsHairlineSelectRow(
+                    title = "Sort",
+                    valueLabel = uiState.filterState.sortOption.label,
+                    options = sortOptions,
                     selectedValue = uiState.filterState.sortOption,
                     onSelect = { sortOption ->
                         viewModel.applyFilter(uiState.filterState.copy(sortOption = sortOption))
                     },
-                    onDismiss = { activeFilterMenuId = null },
+                    leftFocusRequester = FocusRequester.Cancel,
+                    showBottomDivider = hasAnyFilterOrSearch,
                 )
             }
+            if (hasAnyFilterOrSearch) {
+                item(key = "epg_filter_reset") {
+                    SettingsHairlineActionRow(
+                        title = "Reset All Filters",
+                        showChevron = false,
+                        leftFocusRequester = FocusRequester.Cancel,
+                        showBottomDivider = false,
+                        onClick = {
+                            viewModel.resetFilters()
+                            isFilterDrawerOpen = false
+                        },
+                    )
+                }
+            }
         }
+
+        ObsidianInlineSearchOverlay(
+            isOpen = isSearchOverlayOpen,
+            query = uiState.searchQuery,
+            placeholder = "Search channels, #, or airing shows...",
+            onQueryChange = viewModel::updateSearchQuery,
+            onClear = viewModel::clearSearchQuery,
+            onDismiss = { isSearchOverlayOpen = false },
+        )
     }
 }
 
@@ -820,9 +816,13 @@ private fun EpgDetailHeader(
         modifier = modifier
             .fillMaxWidth()
             .height(headerHeight)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(NexTVSurface)
-            .border(1.dp, NexTVBorder, RoundedCornerShape(12.dp))
+            .border(
+                CinematicGlass.TopLitGlassStrokeWidth,
+                CinematicGlass.TopLitGlassBorderBrush,
+                RoundedCornerShape(10.dp),
+            )
             .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -866,6 +866,7 @@ private fun EpgDetailHeader(
                     Text(
                         text = channel?.effectiveName.orEmpty(),
                         style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Medium,
                         color = NexTVAmber,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -874,7 +875,7 @@ private fun EpgDetailHeader(
                         Text(
                             text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
                             style = MaterialTheme.typography.labelSmall,
-                            color = NexTVTextSecondary,
+                            color = CinematicGlass.MutedMeta,
                             maxLines = 1,
                         )
                     }
@@ -883,6 +884,7 @@ private fun EpgDetailHeader(
                 Text(
                     text = cell?.title ?: EpgGridBuilder.NO_GUIDE_TITLE,
                     style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Medium,
                     color = NexTVTextPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -913,7 +915,7 @@ private fun EpgDetailHeader(
                     Text(
                         text = synopsis,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (futureNotice != null) NexTVAmber else NexTVTextSecondary,
+                        color = if (futureNotice != null) NexTVAmber else CinematicGlass.MutedMeta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1066,16 +1068,16 @@ private fun EpgPinnedChannelCell(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(10.dp))
             .background(if (isFocused) NexTVSurfaceElevated else NexTVSurface)
             .border(
-                width = 1.dp,
+                width = CinematicGlass.TopLitGlassStrokeWidth,
                 color = when {
                     isPlayingInPip -> NexTVLiveRed.copy(alpha = 0.85f)
                     isFocused -> NexTVAmber.copy(alpha = 0.75f)
-                    else -> NexTVBorder
+                    else -> Color(0x1FFFFFFF)
                 },
-                shape = RoundedCornerShape(8.dp),
+                shape = RoundedCornerShape(10.dp),
             )
             .padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1093,6 +1095,7 @@ private fun EpgPinnedChannelCell(
         Text(
             text = channel.effectiveName,
             style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Medium,
             color = if (isFocused || isPlayingInPip) NexTVTextPrimary else NexTVTextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1118,7 +1121,8 @@ private fun EpgProgramGridCell(
     onClick: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
     val containerColor = when {
         cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.14f)
         cell.isPlaceholder -> Color(0xFF0C0E12)
@@ -1126,14 +1130,22 @@ private fun EpgProgramGridCell(
     }
     val borderColor = when {
         cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.48f)
-        else -> Color(0x14FFFFFF)
+        else -> Color(0x16FFFFFF)
     }
 
     Surface(
         onClick = onClick,
-        modifier = modifier,
+        modifier = modifier
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.02f,
+                maxAlpha = 0.18f,
+                spread = 6.dp,
+            )
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
             contentColor = if (cell.isPlaceholder || cell.isPast) NexTVTextMuted else NexTVTextPrimary,
@@ -1141,9 +1153,16 @@ private fun EpgProgramGridCell(
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, borderColor), shape = shape),
-            focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = shape),
+            border = Border(
+                border = BorderStroke(CinematicGlass.TopLitGlassStrokeWidth, borderColor),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
         ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             if (nowOffsetInCellDp != null) {
@@ -1166,6 +1185,7 @@ private fun EpgProgramGridCell(
                 Text(
                     text = cell.title,
                     style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1173,7 +1193,7 @@ private fun EpgProgramGridCell(
                     Text(
                         text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (cell.isLiveNow) NexTVAmber else NexTVTextSecondary,
+                        color = if (cell.isLiveNow) NexTVAmber else CinematicGlass.MutedMeta,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1190,7 +1210,9 @@ private fun EpgEmptyState(
     railFocusRequester: FocusRequester,
     onConfigure: () -> Unit,
 ) {
-    val cardShape = RoundedCornerShape(14.dp)
+    val cardShape = CinematicGlass.DialogShape
+    var isFocused by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1202,9 +1224,18 @@ private fun EpgEmptyState(
             onClick = onConfigure,
             modifier = Modifier
                 .width(560.dp)
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 14.dp,
+                    focusedScale = 1.02f,
+                    maxAlpha = 0.22f,
+                    spread = 10.dp,
+                )
                 .focusRequester(contentFocusRequester)
-                .focusProperties { left = railFocusRequester },
+                .focusProperties { left = railFocusRequester }
+                .onFocusChanged { isFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = NexTVSurface,
                 contentColor = NexTVTextPrimary,
@@ -1212,9 +1243,19 @@ private fun EpgEmptyState(
                 focusedContentColor = NexTVTextPrimary,
             ),
             border = ClickableSurfaceDefaults.border(
-                border = Border(border = BorderStroke(1.dp, NexTVBorder), shape = cardShape),
-                focusedBorder = Border(border = BorderStroke(2.dp, NexTVFocusRing), shape = cardShape),
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = cardShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = cardShape,
+                ),
             ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),

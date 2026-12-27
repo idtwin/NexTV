@@ -747,15 +747,19 @@ fun <T> MinimalFilterMenuDialog(
                 modifier = Modifier
                     .width(340.dp)
                     .heightIn(max = 420.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(CinematicGlass.DialogShape)
                     .background(CinematicGlass.GlassDrawerFill)
-                    .border(1.dp, Color.White.copy(alpha = 0.18f), RoundedCornerShape(14.dp))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        CinematicGlass.DialogShape,
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         onClick = {},
                     )
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 10.dp),
             ) {
                 Column(
                     modifier = Modifier
@@ -777,7 +781,7 @@ fun <T> MinimalFilterMenuDialog(
                         Text(
                             text = subtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.48f),
+                            color = CinematicGlass.MutedMeta,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -788,7 +792,7 @@ fun <T> MinimalFilterMenuDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 6.dp)
-                        .height(1.dp)
+                        .height(0.75.dp)
                         .background(Color.White.copy(alpha = 0.10f)),
                 )
 
@@ -805,6 +809,7 @@ fun <T> MinimalFilterMenuDialog(
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 42.dp)
                                 .then(
                                     if (index == selectedIndex) {
                                         Modifier.focusRequester(initialRequester)
@@ -822,14 +827,17 @@ fun <T> MinimalFilterMenuDialog(
                             ),
                             border = ClickableSurfaceDefaults.border(
                                 border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = rowShape),
-                                focusedBorder = Border(border = BorderStroke(1.dp, Color.White.copy(alpha = 0.45f)), shape = rowShape),
+                                focusedBorder = Border(
+                                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                    shape = rowShape,
+                                ),
                             ),
                         ) {
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 18.dp, vertical = 12.dp),
+                                        .padding(horizontal = 18.dp, vertical = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
@@ -839,8 +847,8 @@ fun <T> MinimalFilterMenuDialog(
                                     ) {
                                         Text(
                                             text = option.label,
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
-                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.5.sp),
+                                            fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -848,7 +856,7 @@ fun <T> MinimalFilterMenuDialog(
                                             Text(
                                                 text = option.subtitle,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = Color.White.copy(alpha = 0.50f),
+                                                color = CinematicGlass.MutedMeta,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -870,7 +878,7 @@ fun <T> MinimalFilterMenuDialog(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .padding(horizontal = 18.dp)
-                                            .height(1.dp)
+                                            .height(0.75.dp)
                                             .background(Color.White.copy(alpha = 0.08f)),
                                     )
                                 }

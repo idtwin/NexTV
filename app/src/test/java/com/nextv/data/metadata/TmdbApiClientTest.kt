@@ -44,7 +44,7 @@ class TmdbApiClientTest {
         val client = createClient { request ->
             when (request.url.encodedPath) {
                 "/3/movie/101" -> {
-                    assertEquals("external_ids", request.url.parameters["append_to_response"])
+                    assertEquals(TmdbApiClient.DETAIL_APPEND_TO_RESPONSE, request.url.parameters["append_to_response"])
                     respondJson(
                         """
                         {
@@ -58,7 +58,7 @@ class TmdbApiClientTest {
                     )
                 }
                 "/3/tv/202" -> {
-                    assertEquals("external_ids", request.url.parameters["append_to_response"])
+                    assertEquals(TmdbApiClient.DETAIL_APPEND_TO_RESPONSE, request.url.parameters["append_to_response"])
                     respondJson(
                         """
                         {

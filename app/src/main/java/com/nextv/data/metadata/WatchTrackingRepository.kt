@@ -32,6 +32,10 @@ object WatchTrackingKeys {
 
     fun movieKey(tmdbId: Long): String = "movie:$tmdbId"
 
+    fun seriesKey(tmdbId: Int): String = "tv:$tmdbId"
+
+    fun seriesKey(tmdbId: Long): String = "tv:$tmdbId"
+
     fun episodeKey(tmdbId: Int, season: Int, episode: Int): String = "tv:$tmdbId:s$season:e$episode"
 
     fun episodeKey(tmdbId: Long, season: Int, episode: Int): String = "tv:$tmdbId:s$season:e$episode"
@@ -215,6 +219,28 @@ class WatchTrackingRepository internal constructor(
         }
     }
 
+    suspend fun toggleSeriesWatched(tmdbId: Int): Boolean {
+        if (tmdbId <= 0) return false
+        val key = WatchTrackingKeys.seriesKey(tmdbId)
+        val existing = watchedItemDao.getByMediaKey(key)
+        return if (existing != null) {
+            watchedItemDao.deleteByMediaKey(key)
+            false
+        } else {
+            watchedItemDao.upsert(
+                WatchedItemEntity(
+                    mediaKey = key,
+                    tmdbId = tmdbId,
+                    mediaType = "tv",
+                    seasonNumber = null,
+                    episodeNumber = null,
+                    watchedAtEpoch = nowProvider(),
+                ),
+            )
+            true
+        }
+    }
+
     suspend fun markEpisodeWatched(tmdbId: Int, season: Int, episode: Int) {
         if (tmdbId <= 0 || season <= 0 || episode <= 0) return
         watchedItemDao.upsert(
@@ -342,7 +368,11 @@ class WatchTrackingRepository internal constructor(
                     batch.map { tmdbId ->
                         async {
                             try {
-                                val detail = tmdbApiClient.getTvDetail(apiKeyOrToken = apiKey, tvId = tmdbId.toLong())
+                                val detail = tmdbApiClient.getTvDetail(
+                                    apiKeyOrToken = apiKey,
+                                    tvId = tmdbId.toLong(),
+                                    includeEnrichment = false,
+                                )
                                 val stats = WatchTrackingKeys.computeAiredEpisodeStats(detail, todayIso)
                                 SeriesEpisodeCacheEntity(
                                     tmdbId = tmdbId,

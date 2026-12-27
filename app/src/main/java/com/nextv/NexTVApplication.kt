@@ -10,6 +10,7 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
 import coil3.request.crossfade
+import com.nextv.data.metadata.TmdbBaseUrlProvider
 import dagger.hilt.android.HiltAndroidApp
 
 /**
@@ -17,6 +18,11 @@ import dagger.hilt.android.HiltAndroidApp
  */
 @HiltAndroidApp
 class NexTVApplication : Application(), SingletonImageLoader.Factory {
+
+    override fun onCreate() {
+        super.onCreate()
+        TmdbBaseUrlProvider.configureForDebug(filesDir)
+    }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
         ImageLoader.Builder(context)

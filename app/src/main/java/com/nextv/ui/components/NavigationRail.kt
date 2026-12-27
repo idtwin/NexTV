@@ -55,10 +55,10 @@ import com.nextv.ui.navigation.NexTVNavItem
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
-import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.theme.appleTvFocusBloom
 
 /**
- * Floating frosted-glass vertical navigation capsule. Stays collapsed as a slim 52.dp icon
+ * Floating frosted-glass vertical navigation capsule. Stays collapsed as a slim 58.dp icon
  * rail during content browsing and expands smoothly to reveal destination labels on focus.
  */
 @Composable
@@ -81,8 +81,12 @@ fun NavigationRail(
         label = "floatingRailWidth",
     )
     val showLabels = railWidth >= LABEL_REVEAL_THRESHOLD
-    val capsuleShape = RoundedCornerShape(26.dp)
-    val capsuleBorder = Color.White.copy(alpha = if (isRailFocused) 0.24f else 0.10f)
+    val capsuleShape = RoundedCornerShape(28.dp)
+    val capsuleBorderBrush = if (isRailFocused) {
+        CinematicGlass.TopLitGlassBorderStrongBrush
+    } else {
+        CinematicGlass.TopLitGlassBorderBrush
+    }
     val capsuleFill = if (isRailFocused) {
         CinematicGlass.RailFillExpanded
     } else {
@@ -103,35 +107,47 @@ fun NavigationRail(
             .clip(capsuleShape)
             .background(capsuleFill)
             .background(CinematicGlass.RailSheen)
-            .border(1.dp, capsuleBorder, capsuleShape)
+            .border(CinematicGlass.TopLitGlassStrokeWidth, capsuleBorderBrush, capsuleShape)
             .padding(vertical = 14.dp),
     ) {
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = if (showLabels) 16.dp else 0.dp)
-                    .padding(bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = if (showLabels) Arrangement.Start else Arrangement.Center,
-            ) {
-                VigilEmblemImage(
-                    modifier = Modifier.size(26.dp),
-                )
-                if (showLabels) {
+            if (showLabels) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Start,
+                ) {
+                    VigilEmblemImage(
+                        modifier = Modifier.size(24.dp),
+                    )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = "VIGIL",
                         style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            letterSpacing = 2.2.sp,
+                            letterSpacing = 2.0.sp,
                         ),
                         color = Color.White,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    VigilEmblemImage(
+                        modifier = Modifier.size(26.dp),
                     )
                 }
             }
@@ -141,8 +157,8 @@ fun NavigationRail(
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 8.dp)
-                    .height(1.dp)
-                    .background(Color.White.copy(alpha = 0.12f)),
+                    .height(0.75.dp)
+                    .background(Color(0x14FFFFFF)),
             )
 
             Column(
@@ -165,7 +181,7 @@ fun NavigationRail(
                         }
                     }
                     .focusGroup(),
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically),
+                verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 NexTVNavItems.forEach { item ->
@@ -202,26 +218,39 @@ private fun RailNavButton(
     onActivate: () -> Unit,
     onMoveRight: () -> Unit,
 ) {
-    val itemShape = RoundedCornerShape(12.dp)
-    val activeIndicatorColor = if (item.accentIsLiveRed && isSelected) {
-        NexTVLiveRed
-    } else {
-        Color.White
-    }
+    val itemShape = RoundedCornerShape(11.dp)
+    var isFocused by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(42.dp),
+            .height(38.dp),
+        contentAlignment = Alignment.Center,
     ) {
+        val buttonSizeModifier = if (showLabels) {
+            Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp)
+                .height(38.dp)
+        } else {
+            Modifier.size(38.dp)
+        }
+
         Surface(
             onClick = onActivate,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 7.dp)
+            modifier = buttonSizeModifier
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 11.dp,
+                    focusedScale = 1.03f,
+                    maxAlpha = 0.22f,
+                    spread = 8.dp,
+                    ambientUnfocusedAlpha = if (isSelected) 0.12f else 0f,
+                )
                 .focusRequester(focusRequester)
                 .focusProperties { canFocus = focusEnabled }
                 .onFocusChanged { focusState ->
+                    isFocused = focusState.isFocused
                     if (focusState.isFocused && focusEnabled) {
                         onFocused()
                     }
@@ -237,45 +266,40 @@ private fun RailNavButton(
             shape = ClickableSurfaceDefaults.shape(shape = itemShape),
             colors = ClickableSurfaceDefaults.colors(
                 containerColor = if (isSelected) {
-                    Color.White.copy(alpha = 0.19f)
+                    Color(0x26FFFFFF)
                 } else {
                     Color.Transparent
                 },
-                contentColor = if (isSelected) Color.White else Color.White.copy(alpha = 0.68f),
-                focusedContainerColor = Color.White.copy(alpha = 0.26f),
+                contentColor = if (isSelected) Color.White else Color(0x99FFFFFF),
+                focusedContainerColor = Color(0x30FFFFFF),
                 focusedContentColor = Color.White,
-                pressedContainerColor = Color.White.copy(alpha = 0.30f),
+                pressedContainerColor = Color(0x36FFFFFF),
                 pressedContentColor = Color.White,
             ),
-            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             border = ClickableSurfaceDefaults.border(
                 border = Border(
-                    border = BorderStroke(
-                        width = 1.dp,
-                        color = if (isSelected) {
-                            Color.White.copy(alpha = 0.24f)
-                        } else {
-                            Color.Transparent
-                        },
-                    ),
+                    border = if (isSelected) {
+                        BorderStroke(
+                            width = CinematicGlass.TopLitGlassStrokeWidth,
+                            brush = CinematicGlass.TopLitGlassBorderStrongBrush,
+                        )
+                    } else {
+                        BorderStroke(width = 0.dp, color = Color.Transparent)
+                    },
                     shape = itemShape,
                 ),
                 focusedBorder = Border(
-                    border = BorderStroke(width = 2.dp, color = Color.White),
+                    border = BorderStroke(width = CinematicGlass.FocusRimWidth, color = Color.White),
                     shape = itemShape,
                 ),
             ),
-            glow = ClickableSurfaceDefaults.glow(
-                focusedGlow = Glow(
-                    elevationColor = CinematicGlass.GlassGlowSecondary,
-                    elevation = 12.dp,
-                ),
-            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = if (showLabels) 12.dp else 0.dp),
+                    .padding(horizontal = if (showLabels) 11.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = if (showLabels) Arrangement.Start else Arrangement.Center,
             ) {
@@ -288,7 +312,7 @@ private fun RailNavButton(
                     Spacer(modifier = Modifier.width(12.dp))
                     Text(
                         text = item.shortLabel,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(fontSize = 13.5.sp),
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -297,22 +321,9 @@ private fun RailNavButton(
                 }
             }
         }
-
-        // Crisp vertical indicator bar anchored outside the focus highlight on the rail's outer left edge
-        if (isSelected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 1.dp)
-                    .width(3.dp)
-                    .height(20.dp)
-                    .clip(CircleShape)
-                    .background(activeIndicatorColor),
-            )
-        }
     }
 }
 
-private val COLLAPSED_RAIL_WIDTH = 56.dp
-private val EXPANDED_RAIL_WIDTH = 220.dp
+private val COLLAPSED_RAIL_WIDTH = 58.dp
+private val EXPANDED_RAIL_WIDTH = 216.dp
 private val LABEL_REVEAL_THRESHOLD = 116.dp
