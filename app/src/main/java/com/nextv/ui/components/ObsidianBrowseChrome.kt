@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -53,6 +54,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
@@ -89,6 +91,7 @@ fun ObsidianBrowseHeaderBar(
     filterFocusRequester: FocusRequester,
     searchFocusRequester: FocusRequester,
     leftFocusRequester: FocusRequester,
+    extraFilterFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     onOpenFilter: () -> Unit,
     onOpenSearch: () -> Unit,
@@ -151,6 +154,13 @@ fun ObsidianBrowseHeaderBar(
                     )
                     .height(36.dp)
                     .focusRequester(filterFocusRequester)
+                    .then(
+                        if (extraFilterFocusRequester != null) {
+                            Modifier.focusRequester(extraFilterFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
                     .focusProperties {
                         left = leftFocusRequester
                         right = searchFocusRequester
@@ -343,11 +353,10 @@ fun ObsidianInlineSearchOverlay(
                         false
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = closeOverlay,
-                ),
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    detectTapGestures { closeOverlay() }
+                },
             contentAlignment = Alignment.TopCenter,
         ) {
             Row(
@@ -361,11 +370,10 @@ fun ObsidianInlineSearchOverlay(
                         CinematicGlass.TopLitGlassBorderStrongBrush,
                         CinematicGlass.DialogShape,
                     )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .focusProperties { canFocus = false }
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    }
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -542,11 +550,10 @@ fun ObsidianFilterDrawer(
                         false
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
         ) {
             Row(
                 modifier = Modifier
@@ -555,11 +562,10 @@ fun ObsidianFilterDrawer(
                     .width(340.dp)
                     .fillMaxHeight()
                     .background(Color(0xF50E1015))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    ),
+                    .focusProperties { canFocus = false }
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    },
             ) {
                 // Left 0.85.dp top-lit glass vertical hairline
                 Box(

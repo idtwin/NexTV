@@ -330,3 +330,58 @@ fun Key.toPlayerKey(): PlayerKey = when (this) {
     Key.Back, Key.Escape -> PlayerKey.BACK
     else -> PlayerKey.OTHER
 }
+
+/**
+ * Pure-Kotlin policy governing progressive seek acceleration while Left/Right/RW/FF are held,
+ * end-of-stream clamping to avoid EOF / HTTP 416 range errors, and signed delta formatting.
+ */
+object ProgressiveSeekPolicy {
+    const val REPEAT_STEP_INTERVAL_MS = 160L
+    const val END_SAFETY_MARGIN_MS = 2_000L
+    const val SINGLE_TAP_DEBOUNCE_MS = 260L
+    const val HELD_SAFETY_COMMIT_MS = 480L
+    const val MAX_STEP_MS = 300_000L
+
+    fun clampSeekTargetMs(
+        targetMs: Long,
+        durationMs: Long,
+    ): Long = when {
+        durationMs > END_SAFETY_MARGIN_MS -> targetMs.coerceIn(0L, durationMs - END_SAFETY_MARGIN_MS)
+        durationMs > 0L -> targetMs.coerceIn(0L, durationMs)
+        else -> targetMs.coerceAtLeast(0L)
+    }
+
+    fun stepForHoldDurationMs(heldMs: Long): Long = when {
+        heldMs < 1_000L -> 10_000L
+        heldMs < 2_200L -> 15_000L
+        heldMs < 3_600L -> 30_000L
+        heldMs < 5_200L -> 60_000L
+        heldMs < 7_000L -> 120_000L
+        else -> MAX_STEP_MS
+    }
+
+    fun formatSeekDelta(deltaMs: Long): String {
+        val totalSeconds = deltaMs / 1_000L
+        val sign = if (totalSeconds >= 0L) "+" else "-"
+        val absSeconds = kotlin.math.abs(totalSeconds)
+        val hours = absSeconds / 3_600L
+        val minutes = (absSeconds % 3_600L) / 60L
+        val seconds = absSeconds % 60L
+        return when {
+            hours > 0L && minutes > 0L -> "${sign}${hours}h ${minutes}m"
+            hours > 0L -> "${sign}${hours}h"
+            minutes > 0L && seconds > 0L -> "${sign}${minutes}m ${seconds}s"
+            minutes > 0L -> "${sign}${minutes}m"
+            else -> "${sign}${absSeconds}s"
+        }
+    }
+
+    fun formatMinimalSeekLabel(
+        targetFormatted: String,
+        direction: Int,
+    ): String = when {
+        direction < 0 -> "« $targetFormatted"
+        direction > 0 -> "$targetFormatted »"
+        else -> targetFormatted
+    }
+}

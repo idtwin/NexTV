@@ -1,6 +1,7 @@
 package com.nextv.player.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -8,7 +9,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,12 +59,14 @@ import com.nextv.ui.components.VigilEmblemImage
 import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.theme.NexTVAmber
 
-enum class CurtainLoadStage(val label: String, val progressFraction: Float) {
-    FINDING_BEST_SOURCE("Finding Best Source", 0.28f),
-    FETCHING_STREAM("Fetching Stream", 0.30f),
-    CONNECTING_DEBRID("Connecting Real-Debrid", 0.62f),
-    PREPARING_VIDEO("Preparing Video", 0.88f),
-    TUNING_CHANNEL("Tuning Live Channel", 0.72f),
+enum class CurtainLoadStage(val label: String) {
+    FINDING_BEST_SOURCE("Finding streams…"),
+    FETCHING_STREAM("Finding streams…"),
+    CONNECTING_DEBRID("Resolving link…"),
+    CONNECTING("Connecting…"),
+    PREPARING_VIDEO("Connecting…"),
+    BUFFERING_VIDEO("Buffering video…"),
+    TUNING_CHANNEL("Tuning live channel…"),
 }
 
 /**
@@ -85,7 +87,7 @@ fun NexTVCinemaCurtain(
 ) {
     AnimatedVisibility(
         visible = visible,
-        enter = fadeIn(animationSpec = tween(220)),
+        enter = EnterTransition.None,
         exit = fadeOut(animationSpec = tween(420)),
         modifier = modifier.fillMaxSize(),
     ) {
@@ -122,10 +124,19 @@ fun NexTVCinemaCurtain(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 1_800, easing = FastOutSlowInEasing),
+                animation = tween(durationMillis = 1_650, easing = FastOutSlowInEasing),
                 repeatMode = RepeatMode.Restart,
             ),
             label = "railPulse",
+        )
+        val railSecondaryPulse by infiniteTransition.animateFloat(
+            initialValue = -0.55f,
+            targetValue = 1.0f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2_250, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "railSecondaryPulse",
         )
 
         val context = LocalContext.current
@@ -260,33 +271,45 @@ fun NexTVCinemaCurtain(
 
                 Spacer(modifier = Modifier.height(6.dp))
 
-                // Razor-thin translucent stage progress rail
+                // Indeterminate smooth obsidian shimmer rail (never pauses at a misleading percentage)
                 Box(
                     modifier = Modifier
                         .width(280.dp)
-                        .height(2.5.dp)
+                        .height(3.dp)
                         .clip(CinematicGlassTokens.PillShape)
-                        .background(Color.White.copy(alpha = 0.16f)),
+                        .background(Color.White.copy(alpha = 0.14f)),
                 ) {
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(stage.progressFraction)
-                            .fillMaxHeight()
-                            .background(Color.White.copy(alpha = 0.55f)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.32f)
+                            .fillMaxWidth(0.28f)
                             .fillMaxHeight()
                             .graphicsLayer {
-                                translationX = (railPulse * 1.4f - 0.2f) * 280.dp.toPx()
+                                translationX = (railSecondaryPulse * 1.45f) * 280.dp.toPx()
                             }
                             .background(
                                 Brush.horizontalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        NexTVAmber.copy(alpha = 0.95f),
-                                        Color.White,
+                                        Color.White.copy(alpha = 0.34f),
+                                        Color.Transparent,
+                                    ),
+                                ),
+                            ),
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.36f)
+                            .fillMaxHeight()
+                            .graphicsLayer {
+                                translationX = (railPulse * 1.45f - 0.36f) * 280.dp.toPx()
+                            }
+                            .background(
+                                Brush.horizontalGradient(
+                                    colors = listOf(
+                                        Color.Transparent,
+                                        NexTVAmber.copy(alpha = 0.88f),
+                                        Color.White.copy(alpha = 0.96f),
+                                        NexTVAmber.copy(alpha = 0.48f),
                                         Color.Transparent,
                                     ),
                                 ),

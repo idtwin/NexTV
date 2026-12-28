@@ -739,7 +739,7 @@ class VodDetailViewModel internal constructor(
                     }
                     _uiState.update {
                         it.copy(
-                            smartPlayCurtain = null,
+                            smartPlayCurtain = it.smartPlayCurtain?.copy(stage = CurtainLoadStage.CONNECTING),
                             pendingPlaybackRequest = PlaybackRequest.VodStream(
                                 mediaKey = playbackMediaKey,
                                 title = playbackTitle,
@@ -771,7 +771,7 @@ class VodDetailViewModel internal constructor(
                         val directOpt = rankedOptions[directIdx]
                         _uiState.update {
                             it.copy(
-                                smartPlayCurtain = null,
+                                smartPlayCurtain = it.smartPlayCurtain?.copy(stage = CurtainLoadStage.CONNECTING),
                                 pendingPlaybackRequest = PlaybackRequest.VodStream(
                                     mediaKey = playbackMediaKey,
                                     title = playbackTitle,
@@ -828,7 +828,7 @@ class VodDetailViewModel internal constructor(
                 val usedIdx = allCandidates.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
                 _uiState.update {
                     it.copy(
-                        smartPlayCurtain = null,
+                        smartPlayCurtain = it.smartPlayCurtain?.copy(stage = CurtainLoadStage.CONNECTING),
                         pendingPlaybackRequest = PlaybackRequest.VodStream(
                             mediaKey = playbackMediaKey,
                             title = playbackTitle,
@@ -1106,7 +1106,7 @@ class VodDetailViewModel internal constructor(
     }
 
     fun consumePlaybackRequest() {
-        _uiState.update { it.copy(pendingPlaybackRequest = null) }
+        _uiState.update { it.copy(pendingPlaybackRequest = null, smartPlayCurtain = null) }
     }
 
     fun openActorFilmography(member: VodCastMemberUi) {

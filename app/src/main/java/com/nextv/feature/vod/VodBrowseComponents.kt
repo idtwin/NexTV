@@ -40,11 +40,14 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -73,6 +76,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -88,6 +94,8 @@ import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.LocalIsRailFocused
+import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.ObsidianBrowseHeaderBar
 import com.nextv.ui.components.ObsidianFilterDrawer
@@ -104,6 +112,7 @@ import com.nextv.ui.theme.CinematicPosterCard
 import com.nextv.ui.theme.CinematicPrimaryPillButton
 import com.nextv.ui.theme.NexTVLiveRed
 import com.nextv.ui.theme.appleTvFocusBloom
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalTvMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -165,8 +174,10 @@ fun VodBrowseScreen(
 
     var isFilterDrawerOpen by remember { mutableStateOf(false) }
     var wasFilterDrawerOpen by remember { mutableStateOf(false) }
+    var filterSnapshotOnDrawerOpen by remember { mutableStateOf<Pair<VodFilterState, String>?>(null) }
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var wasSearchOverlayOpen by remember { mutableStateOf(false) }
+    var searchSnapshotOnOverlayOpen by remember { mutableStateOf<String?>(null) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
     var quickActionItem by remember { mutableStateOf<VodPosterItem?>(null) }
     var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
@@ -175,18 +186,43 @@ fun VodBrowseScreen(
 
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
+    val clearFiltersRequester = remember { FocusRequester() }
+    val errorRetryRequester = remember { FocusRequester() }
     val heroPlayRequester = remember { FocusRequester() }
     val gridRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val restorePosterRequester = remember { FocusRequester() }
-    val restoreMediaKey = uiState.lastFocusedMediaKey ?: uiState.items.firstOrNull()?.mediaKey
-    val visibleEntryMediaKey by remember(gridState, uiState.items, restoreMediaKey) {
+    var hasStageFocus by remember { mutableStateOf(false) }
+    var lastStageFocusedMediaKey by remember { mutableStateOf<String?>(null) }
+    var pendingRestoreAfterLoad by remember { mutableStateOf(false) }
+    var lastFilterSnapshot by remember {
+        mutableStateOf(uiState.filterState to uiState.searchQuery.trim())
+    }
+    val itemKeysSignature = remember(uiState.items) { uiState.items.map { it.mediaKey } }
+    var previousItemKeys by remember { mutableStateOf(itemKeysSignature) }
+    var resumeRestoreTrigger by remember { mutableIntStateOf(0) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val playbackReturnTick = LocalPlaybackReturnTick.current
+    val isRailFocused = LocalIsRailFocused.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                resumeRestoreTrigger++
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val validRestoreMediaKey = uiState.lastFocusedMediaKey?.takeIf { key ->
+        uiState.items.any { it.mediaKey == key }
+    }
+    val visibleEntryMediaKey by remember(gridState, uiState.items, validRestoreMediaKey) {
         derivedStateOf {
             val visibleKeys = gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
             when {
-                restoreMediaKey != null &&
-                    uiState.items.any { it.mediaKey == restoreMediaKey } &&
-                    (visibleKeys.isEmpty() || restoreMediaKey in visibleKeys) -> restoreMediaKey
+                validRestoreMediaKey != null &&
+                    (visibleKeys.isEmpty() || validRestoreMediaKey in visibleKeys) -> validRestoreMediaKey
                 visibleKeys.isNotEmpty() -> visibleKeys.first()
                 else -> uiState.items.firstOrNull()?.mediaKey
             }
@@ -204,22 +240,134 @@ fun VodBrowseScreen(
         label = "vodGridTopFadeAlpha",
     )
 
+    LaunchedEffect(uiState.items) {
+        val liveKeys = uiState.items.mapTo(HashSet(uiState.items.size)) { it.mediaKey }
+        posterRequesters.keys.retainAll(liveKeys)
+    }
+
+    val isOverlayOpen = isFilterDrawerOpen ||
+        isSearchOverlayOpen ||
+        uiState.smartPlayCurtain != null ||
+        quickActionItem != null
+
+    val latestItems by rememberUpdatedState(uiState.items)
+    val latestValidRestoreKey by rememberUpdatedState(validRestoreMediaKey)
+    val latestIsLoading by rememberUpdatedState(uiState.isLoading)
+    val latestErrorMessage by rememberUpdatedState(uiState.errorMessage)
+    val latestHasStageFocus by rememberUpdatedState(hasStageFocus)
+    val latestIsOverlayOpen by rememberUpdatedState(isOverlayOpen)
+    val latestIsRailFocused by rememberUpdatedState(isRailFocused)
+
+    suspend fun restoreVodFocus(
+        preferGrid: Boolean = true,
+        fallbackRequester: FocusRequester = filterButtonRequester,
+    ) {
+        if (latestIsOverlayOpen || latestIsRailFocused) return
+        withFrameNanos { }
+        withFrameNanos { }
+        if (latestIsOverlayOpen || latestIsRailFocused) return
+
+        suspend fun attemptFocusOnce(): Boolean {
+            if (latestIsOverlayOpen || latestIsRailFocused) return false
+            val items = latestItems
+            val candidates = buildList {
+                if (preferGrid && items.isNotEmpty()) {
+                    val visibleKeys = gridState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String }
+                    val restoreKey = latestValidRestoreKey
+                    if (restoreKey != null && (visibleKeys.isEmpty() || restoreKey in visibleKeys)) {
+                        posterRequesters[restoreKey]?.let(::add)
+                    }
+                    visibleKeys.firstOrNull()?.let { firstVisKey ->
+                        posterRequesters[firstVisKey]?.let(::add)
+                    }
+                    items.firstOrNull()?.mediaKey?.let { firstKey ->
+                        posterRequesters[firstKey]?.let(::add)
+                    }
+                    add(restorePosterRequester)
+                    add(gridRequester)
+                }
+                if (items.isEmpty() && latestErrorMessage != null) {
+                    add(errorRetryRequester)
+                } else if (items.isEmpty() && !latestIsLoading) {
+                    add(clearFiltersRequester)
+                }
+                add(fallbackRequester)
+                if (fallbackRequester !== filterButtonRequester) {
+                    add(filterButtonRequester)
+                }
+            }
+            for (target in candidates) {
+                if (runCatching { target.requestFocus() }.getOrElse { false }) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        for (attempt in 0 until 6) {
+            if (latestIsOverlayOpen || latestIsRailFocused) return
+            val requested = attemptFocusOnce()
+            withFrameNanos { }
+            if (requested && latestHasStageFocus) return
+        }
+        if (!latestIsOverlayOpen && !latestIsRailFocused && !latestHasStageFocus) {
+            delay(60L)
+            withFrameNanos { }
+            if (!latestIsOverlayOpen && !latestIsRailFocused && !latestHasStageFocus) {
+                attemptFocusOnce()
+            }
+        }
+    }
+
     LaunchedEffect(isFilterDrawerOpen) {
-        if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
-            val target = drawerRestoreTarget ?: filterButtonRequester
-            for (attempt in 0 until 4) {
-                withFrameNanos { }
-                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+        if (!wasFilterDrawerOpen && isFilterDrawerOpen) {
+            filterSnapshotOnDrawerOpen = uiState.filterState to uiState.searchQuery.trim()
+        } else if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
+            val currentSnapshot = uiState.filterState to uiState.searchQuery.trim()
+            val filterChanged = filterSnapshotOnDrawerOpen != null && filterSnapshotOnDrawerOpen != currentSnapshot
+            filterSnapshotOnDrawerOpen = null
+            if (filterChanged && uiState.items.isNotEmpty()) {
+                runCatching { gridState.scrollToItem(0) }
+            }
+            if (filterChanged && uiState.isLoading) {
+                pendingRestoreAfterLoad = true
+                restoreVodFocus(
+                    preferGrid = false,
+                    fallbackRequester = drawerRestoreTarget ?: filterButtonRequester,
+                )
+            } else {
+                pendingRestoreAfterLoad = false
+                restoreVodFocus(
+                    preferGrid = filterChanged || uiState.items.isNotEmpty(),
+                    fallbackRequester = drawerRestoreTarget ?: filterButtonRequester,
+                )
             }
         }
         wasFilterDrawerOpen = isFilterDrawerOpen
     }
 
     LaunchedEffect(isSearchOverlayOpen) {
-        if (wasSearchOverlayOpen && !isSearchOverlayOpen) {
-            for (attempt in 0 until 4) {
-                withFrameNanos { }
-                if (runCatching { searchButtonRequester.requestFocus() }.getOrElse { false }) break
+        if (!wasSearchOverlayOpen && isSearchOverlayOpen) {
+            searchSnapshotOnOverlayOpen = uiState.searchQuery.trim()
+        } else if (wasSearchOverlayOpen && !isSearchOverlayOpen) {
+            val currentQuery = uiState.searchQuery.trim()
+            val queryChanged = searchSnapshotOnOverlayOpen != null && searchSnapshotOnOverlayOpen != currentQuery
+            searchSnapshotOnOverlayOpen = null
+            if (queryChanged && uiState.items.isNotEmpty()) {
+                runCatching { gridState.scrollToItem(0) }
+            }
+            if (queryChanged && uiState.isLoading) {
+                pendingRestoreAfterLoad = true
+                restoreVodFocus(
+                    preferGrid = false,
+                    fallbackRequester = searchButtonRequester,
+                )
+            } else {
+                pendingRestoreAfterLoad = false
+                restoreVodFocus(
+                    preferGrid = queryChanged || uiState.items.isNotEmpty(),
+                    fallbackRequester = searchButtonRequester,
+                )
             }
         }
         wasSearchOverlayOpen = isSearchOverlayOpen
@@ -228,13 +376,58 @@ fun VodBrowseScreen(
     LaunchedEffect(quickActionItem) {
         val isOpen = quickActionItem != null
         if (wasQuickActionOpen && !isOpen && uiState.smartPlayCurtain == null) {
-            val target = lastQuickActionRequester ?: restorePosterRequester
-            for (attempt in 0 until 4) {
-                withFrameNanos { }
-                if (runCatching { target.requestFocus() }.getOrElse { false }) break
-            }
+            restoreVodFocus(
+                preferGrid = true,
+                fallbackRequester = lastQuickActionRequester ?: restorePosterRequester,
+            )
         }
         wasQuickActionOpen = isOpen
+    }
+
+    LaunchedEffect(uiState.isLoading, itemKeysSignature, uiState.errorMessage, isOverlayOpen) {
+        val currentSnapshot = uiState.filterState to uiState.searchQuery.trim()
+        val snapshotChanged = currentSnapshot != lastFilterSnapshot
+        if (snapshotChanged) {
+            lastFilterSnapshot = currentSnapshot
+            if (uiState.items.isNotEmpty()) {
+                runCatching { gridState.scrollToItem(0) }
+            }
+        }
+        val listChanged = itemKeysSignature != previousItemKeys
+        val focusedCardRemoved = listChanged &&
+            lastStageFocusedMediaKey != null &&
+            lastStageFocusedMediaKey in previousItemKeys &&
+            lastStageFocusedMediaKey !in itemKeysSignature
+        val transitionedEmptyNonEmpty = listChanged &&
+            (previousItemKeys.isEmpty() != itemKeysSignature.isEmpty())
+        previousItemKeys = itemKeysSignature
+
+        if (isOverlayOpen || isRailFocused) return@LaunchedEffect
+
+        val shouldRestoreAfterLoad = pendingRestoreAfterLoad && !uiState.isLoading
+        val shouldRecoverDisposedCard = !hasStageFocus && (focusedCardRemoved || transitionedEmptyNonEmpty)
+        if (shouldRestoreAfterLoad || shouldRecoverDisposedCard) {
+            if (!uiState.isLoading) {
+                pendingRestoreAfterLoad = false
+            }
+            restoreVodFocus(
+                preferGrid = true,
+                fallbackRequester = filterButtonRequester,
+            )
+        }
+    }
+
+    LaunchedEffect(resumeRestoreTrigger, playbackReturnTick) {
+        if ((resumeRestoreTrigger > 0 || playbackReturnTick > 0) &&
+            !isOverlayOpen &&
+            !isRailFocused &&
+            !hasStageFocus
+        ) {
+            restoreVodFocus(
+                preferGrid = true,
+                fallbackRequester = filterButtonRequester,
+            )
+        }
     }
 
     LaunchedEffect(uiState.focusedItem?.mediaKey) {
@@ -266,15 +459,22 @@ fun VodBrowseScreen(
     val hasAnyFilterOrSearch = hasActiveFilter || hasActiveSearch
     val activeBackdropUrl = uiState.focusedItem?.backdropUrl
     val focused = uiState.focusedItem
-    val isOverlayOpen = isFilterDrawerOpen ||
-        isSearchOverlayOpen ||
-        uiState.smartPlayCurtain != null ||
-        quickActionItem != null
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(CinematicGlass.ObsidianGround),
+            .background(CinematicGlass.ObsidianGround)
+            .onPreviewKeyEvent { keyEvent ->
+                if (uiState.smartPlayCurtain != null &&
+                    keyEvent.type == KeyEventType.KeyDown &&
+                    (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                ) {
+                    viewModel.cancelSmartPlay()
+                    true
+                } else {
+                    false
+                }
+            },
     ) {
         // Zone 1 Backdrop: strictly confined to upper cinema stage above the poster grid
         Box(
@@ -343,7 +543,10 @@ fun VodBrowseScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = !isOverlayOpen },
+                .focusProperties { canFocus = !isOverlayOpen }
+                .onFocusChanged { focusState ->
+                    hasStageFocus = focusState.hasFocus
+                },
         ) {
             // Zone 1: Quiet single-row header + unobstructed left spotlight
             Column(
@@ -357,7 +560,8 @@ fun VodBrowseScreen(
                     activeFilterChips = activeFilterChips,
                     hasActiveFilter = hasActiveFilter,
                     hasActiveSearch = hasActiveSearch,
-                    filterFocusRequester = if (entryOnHeader) contentFocusRequester else filterButtonRequester,
+                    filterFocusRequester = filterButtonRequester,
+                    extraFilterFocusRequester = if (entryOnHeader) contentFocusRequester else null,
                     searchFocusRequester = searchButtonRequester,
                     leftFocusRequester = railFocusRequester,
                     downFocusRequester = when {
@@ -512,9 +716,13 @@ fun VodBrowseScreen(
                         VodErrorCard(
                             message = uiState.errorMessage.orEmpty(),
                             contentFocusRequester = contentFocusRequester,
+                            extraFocusRequester = errorRetryRequester,
                             railFocusRequester = railFocusRequester,
                             upFocusRequester = filterButtonRequester,
-                            onRetry = viewModel::retry,
+                            onRetry = {
+                                pendingRestoreAfterLoad = true
+                                viewModel.retry()
+                            },
                         )
                     }
 
@@ -551,12 +759,14 @@ fun VodBrowseScreen(
                                     label = "Clear Filters",
                                     icon = Icons.Rounded.RestartAlt,
                                     onClick = {
+                                        pendingRestoreAfterLoad = true
                                         viewModel.clearSearchQuery()
                                         viewModel.resetFilter()
                                     },
                                     height = 38.dp,
                                     modifier = Modifier
                                         .focusRequester(contentFocusRequester)
+                                        .focusRequester(clearFiltersRequester)
                                         .focusProperties {
                                             left = railFocusRequester
                                             up = filterButtonRequester
@@ -599,8 +809,8 @@ fun VodBrowseScreen(
                                 items = uiState.items,
                                 key = { _, item -> item.mediaKey },
                             ) { index, item ->
-                                val isRestoreTarget = item.mediaKey == restoreMediaKey
                                 val isEntryTarget = item.mediaKey == visibleEntryMediaKey
+                                val isRestoreTarget = isEntryTarget
                                 val isWatched = item.mediaType == "movie" &&
                                     item.tmdbId > 0L &&
                                     WatchTrackingKeys.movieKey(item.tmdbId) in uiState.watchedKeys
@@ -642,6 +852,7 @@ fun VodBrowseScreen(
                                         }
                                         .onFocusChanged { focusState ->
                                             if (focusState.isFocused) {
+                                                lastStageFocusedMediaKey = item.mediaKey
                                                 viewModel.rememberFocusedItem(item)
                                             }
                                         },
@@ -1065,6 +1276,7 @@ private fun VodUnconfiguredState(
 private fun VodErrorCard(
     message: String,
     contentFocusRequester: FocusRequester,
+    extraFocusRequester: FocusRequester? = null,
     railFocusRequester: FocusRequester,
     upFocusRequester: FocusRequester,
     onRetry: () -> Unit,
@@ -1089,6 +1301,13 @@ private fun VodErrorCard(
                     spread = 10.dp,
                 )
                 .focusRequester(contentFocusRequester)
+                .then(
+                    if (extraFocusRequester != null) {
+                        Modifier.focusRequester(extraFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                )
                 .focusProperties {
                     left = railFocusRequester
                     up = upFocusRequester

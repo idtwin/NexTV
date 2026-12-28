@@ -97,6 +97,7 @@ import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.EditorialUnderlineTabs
+import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.launchYouTubeTrailer
 import com.nextv.ui.components.rememberHdBackdropImageRequest
 import com.nextv.ui.components.NexTVAsyncImage
@@ -148,11 +149,14 @@ fun VodDetailScreen(
     var wasEpisodeMenuOpen by remember { mutableStateOf(false) }
     var lastCastTriggerRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var lastRestorableRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var lastFocusedEpisodeId by remember { mutableStateOf<Long?>(null) }
     var wasFilmographyOpen by remember { mutableStateOf(false) }
+    var showLoadingBackButton by remember { mutableStateOf(false) }
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
     }
     var resumeFocusTrigger by remember { mutableIntStateOf(0) }
+    val playbackReturnTick = LocalPlaybackReturnTick.current
     var playButtonAttached by remember { mutableStateOf(false) }
     var lastFocusedDetailKey by remember { mutableStateOf<String?>(null) }
 
@@ -215,17 +219,38 @@ fun VodDetailScreen(
         }
     }
 
-    LaunchedEffect(resumeFocusTrigger, isOverlayActive) {
-        if (resumeFocusTrigger <= 0 || isOverlayActive || uiState.isLoadingDetail || uiState.detail == null) {
+    LaunchedEffect(uiState.isLoadingDetail) {
+        if (uiState.isLoadingDetail) {
+            showLoadingBackButton = false
+            kotlinx.coroutines.delay(3_000L)
+            showLoadingBackButton = true
+        } else {
+            showLoadingBackButton = false
+        }
+    }
+
+    LaunchedEffect(resumeFocusTrigger, playbackReturnTick, isOverlayActive) {
+        if ((resumeFocusTrigger <= 0 && playbackReturnTick <= 0) ||
+            isOverlayActive ||
+            uiState.isLoadingDetail ||
+            uiState.detail == null
+        ) {
             return@LaunchedEffect
         }
         for (attempt in 0 until 6) {
             withFrameNanos { }
-            val focusedTarget = runCatching {
-                (lastRestorableRequester ?: playButtonRequester).requestFocus()
-            }.getOrElse { false }
+            val epTarget = lastFocusedEpisodeId?.let { episodeRequesters[it] }
+            val focusedTarget = when {
+                epTarget != null && runCatching { epTarget.requestFocus() }.getOrElse { false } -> true
+                lastRestorableRequester != null &&
+                    runCatching { lastRestorableRequester!!.requestFocus() }.getOrElse { false } -> true
+                runCatching { playButtonRequester.requestFocus() }.getOrElse { false } -> true
+                else -> false
+            }
             if (focusedTarget) break
-            if (runCatching { playButtonRequester.requestFocus() }.getOrElse { false }) break
+            if (attempt == 2 && lastFocusedEpisodeId == null) {
+                runCatching { detailListState.scrollToItem(0) }
+            }
         }
     }
 
@@ -319,16 +344,18 @@ fun VodDetailScreen(
                             style = MaterialTheme.typography.titleMedium,
                             color = TextMetaGrey,
                         )
-                        DetailGlassButton(
-                            label = "Back",
-                            icon = null,
-                            modifier = Modifier
-                                .then(
-                                    if (isResumed) Modifier.focusRequester(contentFocusRequester) else Modifier,
-                                )
-                                .focusProperties { left = FocusRequester.Cancel },
-                            onClick = onNavigateBack,
-                        )
+                        if (showLoadingBackButton) {
+                            DetailGlassButton(
+                                label = "Back",
+                                icon = null,
+                                modifier = Modifier
+                                    .then(
+                                        if (isResumed) Modifier.focusRequester(contentFocusRequester) else Modifier,
+                                    )
+                                    .focusProperties { left = FocusRequester.Cancel },
+                                onClick = onNavigateBack,
+                            )
+                        }
                     }
                 }
             }
@@ -495,7 +522,7 @@ fun VodDetailScreen(
                                     modifier = Modifier
                                         .onGloballyPositioned { playButtonAttached = true }
                                         .then(
-                                            if (isResumed) {
+                                            if (isResumed && lastFocusedEpisodeId == null) {
                                                 Modifier.focusRequester(contentFocusRequester)
                                             } else {
                                                 Modifier
@@ -505,8 +532,15 @@ fun VodDetailScreen(
                                         .focusProperties {
                                             left = FocusRequester.Cancel
                                             up = FocusRequester.Cancel
+                                        }
+                                        .onFocusChanged { focusState ->
+                                            if (focusState.isFocused) {
+                                                lastFocusedEpisodeId = null
+                                                lastRestorableRequester = playButtonRequester
+                                            }
                                         },
                                     onClick = {
+                                        lastFocusedEpisodeId = null
                                         lastPickerTriggerRequester = playButtonRequester
                                         lastRestorableRequester = playButtonRequester
                                         viewModel.smartPlayPrimary()
@@ -520,8 +554,15 @@ fun VodDetailScreen(
                                         .focusRequester(sourcesButtonRequester)
                                         .focusProperties {
                                             up = FocusRequester.Cancel
+                                        }
+                                        .onFocusChanged { focusState ->
+                                            if (focusState.isFocused) {
+                                                lastFocusedEpisodeId = null
+                                                lastRestorableRequester = sourcesButtonRequester
+                                            }
                                         },
                                     onClick = {
+                                        lastFocusedEpisodeId = null
                                         lastPickerTriggerRequester = sourcesButtonRequester
                                         lastRestorableRequester = sourcesButtonRequester
                                         viewModel.findStreamsPrimary()
@@ -682,17 +723,34 @@ fun VodDetailScreen(
                                                     isWatched = isEpisodeWatched,
                                                     modifier = Modifier
                                                         .focusRequester(epRequester)
+                                                        .then(
+                                                            if (isResumed && lastFocusedEpisodeId == episode.id) {
+                                                                Modifier.focusRequester(contentFocusRequester)
+                                                            } else {
+                                                                Modifier
+                                                            },
+                                                        )
                                                         .focusProperties {
                                                             up = selectedSeasonTabRequester
                                                             if (index == 0) left = FocusRequester.Cancel
+                                                        }
+                                                        .onFocusChanged { focusState ->
+                                                            if (focusState.isFocused) {
+                                                                lastFocusedEpisodeId = episode.id
+                                                                lastRestorableRequester = epRequester
+                                                            }
                                                         },
                                                     onClick = {
+                                                        lastFocusedEpisodeId = episode.id
                                                         lastPickerTriggerRequester = epRequester
+                                                        lastRestorableRequester = epRequester
                                                         viewModel.smartPlayEpisode(episode)
                                                     },
                                                     onOpenOptions = {
+                                                        lastFocusedEpisodeId = episode.id
                                                         lastMenuTriggerRequester = epRequester
                                                         lastPickerTriggerRequester = epRequester
+                                                        lastRestorableRequester = epRequester
                                                         episodeMenuTarget = episode
                                                     },
                                                 )

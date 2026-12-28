@@ -68,6 +68,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.appleTvFocusBloom
+import kotlinx.coroutines.delay
 import kotlin.math.pow
 
 /**
@@ -357,8 +358,18 @@ fun <T> SettingsHairlineSelectRow(
 
     LaunchedEffect(restoreFocusTrigger) {
         if (restoreFocusTrigger) {
-            withFrameNanos { }
-            runCatching { rowFocusRequester.requestFocus() }
+            for (attempt in 0 until 6) {
+                withFrameNanos { }
+                val ok = runCatching { rowFocusRequester.requestFocus() }.getOrElse { false }
+                if (ok && isFocused) break
+            }
+            if (!isFocused) {
+                delay(40L)
+                withFrameNanos { }
+                if (!isFocused) {
+                    runCatching { rowFocusRequester.requestFocus() }
+                }
+            }
             restoreFocusTrigger = false
         }
     }

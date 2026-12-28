@@ -3,6 +3,7 @@ package com.nextv.player
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -102,7 +103,7 @@ fun PlayerScreen(
 
     val handledKeyDowns = remember { mutableSetOf<Key>() }
 
-    var hudVisible by remember(request) { mutableStateOf(request is PlaybackRequest.VodStream) }
+    var hudVisible by remember(request) { mutableStateOf(false) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     var hudFocusRequestSerial by remember { mutableIntStateOf(0) }
     var pendingHudFocusTarget by remember { mutableStateOf(HudFocusTarget.PLAY_PAUSE) }
@@ -111,6 +112,91 @@ fun PlayerScreen(
     var quickSeekDeltaMs by remember { mutableLongStateOf(0L) }
     var quickSeekShowMiniProgress by remember { mutableStateOf(false) }
     var quickSeekTick by remember { mutableIntStateOf(0) }
+
+    var seekPreviewPositionMs by remember { mutableStateOf<Long?>(null) }
+    var seekOriginPositionMs by remember { mutableStateOf<Long?>(null) }
+    var seekHoldStartMs by remember { mutableLongStateOf(0L) }
+    var seekLastStepAtMs by remember { mutableLongStateOf(0L) }
+    var seekHoldTickCount by remember { mutableIntStateOf(0) }
+    var seekDirection by remember { mutableIntStateOf(0) }
+    var lastSeekDirection by remember { mutableIntStateOf(0) }
+    var activeSeekKey by remember { mutableStateOf<Key?>(null) }
+    var seekCommitSerial by remember { mutableIntStateOf(0) }
+
+    val resetSeekPreview: () -> Unit = {
+        seekPreviewPositionMs = null
+        seekOriginPositionMs = null
+        seekHoldStartMs = 0L
+        seekLastStepAtMs = 0L
+        seekHoldTickCount = 0
+        seekDirection = 0
+        activeSeekKey = null
+    }
+
+    val commitPendingSeek: () -> Unit = {
+        val target = seekPreviewPositionMs
+        resetSeekPreview()
+        if (target != null) {
+            viewModel.seekTo(target)
+        }
+    }
+
+    val queueSeekStep: (
+        deltaMs: Long,
+        showMiniPreview: Boolean,
+        resetHudTimer: Boolean,
+        key: Key?,
+        isRepeat: Boolean,
+    ) -> Unit = { deltaMs, showMiniPreview, resetHudTimer, key, isRepeat ->
+        if (!uiState.isLive && deltaMs != 0L) {
+            val nowMs = SystemClock.elapsedRealtime()
+            val dir = if (deltaMs > 0L) 1 else -1
+            if (isRepeat && seekDirection == dir && (nowMs - seekLastStepAtMs) < ProgressiveSeekPolicy.REPEAT_STEP_INTERVAL_MS) {
+                if (resetHudTimer) {
+                    hudInteractionTick += 1
+                }
+            } else {
+                val reversing = seekDirection != 0 && seekDirection != dir
+                val origin = if (seekOriginPositionMs == null || reversing) {
+                    seekPreviewPositionMs ?: uiState.currentPositionMs
+                } else {
+                    seekOriginPositionMs!!
+                }
+                if (!isRepeat || seekHoldStartMs == 0L || reversing) {
+                    seekHoldStartMs = nowMs
+                    seekHoldTickCount = 1
+                } else {
+                    seekHoldTickCount += 1
+                }
+                val heldMs = (nowMs - seekHoldStartMs).coerceAtLeast(0L)
+                val stepMs = if (isRepeat && !reversing) {
+                    ProgressiveSeekPolicy.stepForHoldDurationMs(heldMs)
+                } else {
+                    kotlin.math.abs(deltaMs)
+                }
+                val basePos = seekPreviewPositionMs ?: uiState.currentPositionMs
+                val nextPreview = ProgressiveSeekPolicy.clampSeekTargetMs(
+                    targetMs = basePos + (dir * stepMs),
+                    durationMs = uiState.durationMs,
+                )
+                seekDirection = dir
+                lastSeekDirection = dir
+                seekOriginPositionMs = origin
+                seekPreviewPositionMs = nextPreview
+                seekLastStepAtMs = nowMs
+                if (key != null) {
+                    activeSeekKey = key
+                }
+                quickSeekDeltaMs = nextPreview - origin
+                quickSeekShowMiniProgress = showMiniPreview && !hudVisible
+                quickSeekTick += 1
+                seekCommitSerial += 1
+                if (resetHudTimer) {
+                    hudInteractionTick += 1
+                }
+            }
+        }
+    }
 
     LaunchedEffect(request) {
         viewModel.startPlayback(request)
@@ -153,36 +239,68 @@ fun PlayerScreen(
         }
     }
 
+    val isReadyToRender = uiState.hasRenderedFirstFrame && !uiState.isLoadingNextEpisode
+    val showCinemaCurtain = !isReadyToRender &&
+        uiState.errorMessage == null &&
+        uiState.pendingResumePositionMs == null &&
+        !uiState.nextEpisodePicker.isOpen
+    val isChromeAllowed = isReadyToRender && !showCinemaCurtain
+
     val isBlockingModalOpen = uiState.pendingResumePositionMs != null || uiState.errorMessage != null
     val isOverlayOpen = uiState.showTrackPicker || uiState.showChannelDrawer || uiState.nextEpisodePicker.isOpen
     val uiMode = when {
         isBlockingModalOpen -> PlayerUiMode.MODAL_BLOCKING
         isOverlayOpen -> PlayerUiMode.OVERLAY_OPEN
-        hudVisible -> PlayerUiMode.HUD_VISIBLE
+        hudVisible && isChromeAllowed -> PlayerUiMode.HUD_VISIBLE
         else -> PlayerUiMode.HUD_HIDDEN
     }
 
-    LaunchedEffect(quickSeekTick) {
-        if (quickSeekTick > 0) {
+    LaunchedEffect(quickSeekTick, seekPreviewPositionMs) {
+        if (quickSeekTick > 0 && seekPreviewPositionMs == null) {
             delay(QUICK_SEEK_FEEDBACK_MS)
             quickSeekDeltaMs = 0L
             quickSeekShowMiniProgress = false
+            lastSeekDirection = 0
+        }
+    }
+
+    LaunchedEffect(seekCommitSerial, activeSeekKey) {
+        if (seekCommitSerial > 0 && seekPreviewPositionMs != null) {
+            val waitMs = if (activeSeekKey != null) {
+                ProgressiveSeekPolicy.HELD_SAFETY_COMMIT_MS
+            } else {
+                ProgressiveSeekPolicy.SINGLE_TAP_DEBOUNCE_MS
+            }
+            delay(waitMs)
+            commitPendingSeek()
+        }
+    }
+
+    LaunchedEffect(uiMode) {
+        if (uiMode == PlayerUiMode.MODAL_BLOCKING || uiMode == PlayerUiMode.OVERLAY_OPEN) {
+            resetSeekPreview()
+            quickSeekDeltaMs = 0L
+            quickSeekShowMiniProgress = false
+            lastSeekDirection = 0
         }
     }
 
     LaunchedEffect(uiState.streamUrl) {
+        resetSeekPreview()
         quickSeekDeltaMs = 0L
         quickSeekShowMiniProgress = false
+        lastSeekDirection = 0
     }
 
-    // 5-second HUD auto-hide timer; resets on every D-pad event and pauses while paused or overlay/modal open.
+    // 5-second HUD auto-hide timer; resets on every D-pad event and pauses while paused, seeking, or overlay/modal open.
     LaunchedEffect(
         uiMode,
         hudInteractionTick,
         uiState.isPaused,
         uiState.isBuffering,
+        seekPreviewPositionMs != null,
     ) {
-        if (uiMode == PlayerUiMode.HUD_VISIBLE && !uiState.isPaused) {
+        if (uiMode == PlayerUiMode.HUD_VISIBLE && !uiState.isPaused && seekPreviewPositionMs == null) {
             delay(HUD_AUTO_HIDE_MS)
             hudVisible = false
         }
@@ -251,7 +369,7 @@ fun PlayerScreen(
         }
     }
 
-    val performAction: (PlayerKeyAction) -> Boolean = { action ->
+    val performAction: (PlayerKeyAction, Key?, Boolean) -> Boolean = { action, sourceKey, isRepeat ->
         when (action) {
             is PlayerKeyAction.PassThrough -> {
                 if (action.resetHudTimer) {
@@ -277,13 +395,13 @@ fun PlayerScreen(
                 true
             }
             is PlayerKeyAction.QuickSeek -> {
-                viewModel.seekBy(action.deltaMs)
-                quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, action.deltaMs)
-                quickSeekShowMiniProgress = action.showMiniPreview && !hudVisible
-                quickSeekTick += 1
-                if (action.resetHudTimer) {
-                    hudInteractionTick += 1
-                }
+                queueSeekStep(
+                    action.deltaMs,
+                    action.showMiniPreview,
+                    action.resetHudTimer,
+                    sourceKey,
+                    isRepeat,
+                )
                 true
             }
             PlayerKeyAction.FocusActionRow -> {
@@ -352,6 +470,7 @@ fun PlayerScreen(
                 true
             }
             PlayerKeyAction.ExitPlayer -> {
+                resetSeekPreview()
                 viewModel.exitPlayback()
                 onExit()
                 true
@@ -359,12 +478,19 @@ fun PlayerScreen(
         }
     }
 
-    val showSkipIntroButton = !uiState.isLive &&
+    val showSkipIntroButton = isChromeAllowed &&
+        !uiState.isLive &&
         uiState.activeSkipSegment != null &&
         !uiState.showUpNextCard &&
         uiMode == PlayerUiMode.HUD_HIDDEN
 
     BackHandler(enabled = true) {
+        if (showCinemaCurtain) {
+            resetSeekPreview()
+            viewModel.exitPlayback()
+            onExit()
+            return@BackHandler
+        }
         val action = PlayerKeyRouter.route(
             context = PlayerKeyContext(
                 mode = uiMode,
@@ -375,7 +501,7 @@ fun PlayerScreen(
             ),
             key = PlayerKey.BACK,
         )
-        performAction(action)
+        performAction(action, null, false)
     }
 
     Box(
@@ -387,13 +513,25 @@ fun PlayerScreen(
                 if (playerKey == PlayerKey.BACK) {
                     return@onPreviewKeyEvent false
                 }
+                if (showCinemaCurtain) {
+                    return@onPreviewKeyEvent keyEvent.type == KeyEventType.KeyDown ||
+                        keyEvent.type == KeyEventType.KeyUp
+                }
                 if (keyEvent.type == KeyEventType.KeyUp) {
+                    if (activeSeekKey == keyEvent.key) {
+                        val wasHeld = seekHoldTickCount > 1
+                        activeSeekKey = null
+                        if (wasHeld && seekPreviewPositionMs != null) {
+                            commitPendingSeek()
+                        }
+                    }
                     return@onPreviewKeyEvent handledKeyDowns.remove(keyEvent.key)
                 }
                 if (keyEvent.type != KeyEventType.KeyDown) {
                     return@onPreviewKeyEvent false
                 }
 
+                val isRepeat = keyEvent.nativeKeyEvent.repeatCount > 0
                 val action = PlayerKeyRouter.route(
                     context = PlayerKeyContext(
                         mode = uiMode,
@@ -404,7 +542,7 @@ fun PlayerScreen(
                     ),
                     key = playerKey,
                 )
-                val consumed = performAction(action)
+                val consumed = performAction(action, keyEvent.key, isRepeat)
                 if (consumed) {
                     handledKeyDowns.add(keyEvent.key)
                 }
@@ -425,10 +563,6 @@ fun PlayerScreen(
         )
 
         val isSidePip = uiState.isLive && uiState.showChannelDrawer
-        val showCinemaCurtain = !uiState.hasRenderedFirstFrame &&
-            uiState.errorMessage == null &&
-            uiState.pendingResumePositionMs == null &&
-            !uiState.nextEpisodePicker.isOpen
         val pipStartPadding by animateDpAsState(
             targetValue = if (isSidePip) 404.dp else 0.dp,
             animationSpec = tween(durationMillis = 260),
@@ -502,13 +636,27 @@ fun PlayerScreen(
                     },
                 )
 
-                // Unique NexTV Cinema Curtain scoped strictly inside the video/PiP viewport
+                // Unique NexTV Cinema Curtain scoped strictly inside the video/PiP viewport.
+                // Seed metadata from request so frame 0 renders exact artwork with zero flash.
+                val seedTitle = when (request) {
+                    is PlaybackRequest.VodStream -> request.title
+                    is PlaybackRequest.LiveChannel -> request.channelName
+                }
+                val seedSubtitle = when (request) {
+                    is PlaybackRequest.LiveChannel -> request.currentProgramTitle
+                    is PlaybackRequest.VodStream -> null
+                }
+                val seedBackdrop = when (request) {
+                    is PlaybackRequest.VodStream -> request.backdropUrl ?: request.posterUrl
+                    is PlaybackRequest.LiveChannel -> request.logoUrl
+                }
+                val seedClearLogo = (request as? PlaybackRequest.VodStream)?.clearLogoUrl
                 NexTVCinemaCurtain(
                     visible = showCinemaCurtain,
-                    title = uiState.title,
-                    subtitle = uiState.subtitleText,
-                    backdropUrl = uiState.backdropUrl ?: uiState.logoOrArtworkUrl,
-                    clearLogoUrl = uiState.clearLogoUrl,
+                    title = uiState.title.ifBlank { seedTitle },
+                    subtitle = uiState.subtitleText ?: seedSubtitle,
+                    backdropUrl = uiState.backdropUrl ?: uiState.logoOrArtworkUrl ?: seedBackdrop,
+                    clearLogoUrl = uiState.clearLogoUrl ?: seedClearLogo,
                     stage = uiState.curtainStage,
                 )
 
@@ -592,29 +740,29 @@ fun PlayerScreen(
             }
         }
 
-        val showSeekPill = quickSeekDeltaMs != 0L
-        val showPausedPill = uiState.isPaused && uiMode == PlayerUiMode.HUD_HIDDEN && !showSeekPill
-        val centerPillText = when {
-            showSeekPill -> {
-                val seconds = (quickSeekDeltaMs / 1_000L).toInt()
-                if (seconds > 0) "+${seconds}s" else "${seconds}s"
-            }
-            showPausedPill -> "Paused"
-            else -> null
-        }
+        val displayedPositionMs = seekPreviewPositionMs ?: uiState.currentPositionMs
+        val isSeekPreviewing = seekPreviewPositionMs != null
+        val showSeekBar = isChromeAllowed &&
+            uiMode == PlayerUiMode.HUD_HIDDEN &&
+            (isSeekPreviewing || quickSeekDeltaMs != 0L)
+        val showPausedPill = isChromeAllowed && uiState.isPaused && uiMode == PlayerUiMode.HUD_HIDDEN && !showSeekBar
+        val centerPillText = if (showPausedPill) "Paused" else null
 
         CinematicQuickSeekFeedback(
-            visible = showSeekPill || showPausedPill,
+            visible = showSeekBar || showPausedPill,
             centerPillText = centerPillText,
             isPausedPill = showPausedPill,
-            showMiniProgress = quickSeekShowMiniProgress && showSeekPill,
-            currentPositionMs = uiState.currentPositionMs,
+            showMiniProgress = showSeekBar && quickSeekShowMiniProgress,
+            currentPositionMs = displayedPositionMs,
             bufferedPositionMs = uiState.bufferedPositionMs,
             durationMs = uiState.durationMs,
+            isPreviewing = isSeekPreviewing,
+            seekDirection = if (isSeekPreviewing) seekDirection else lastSeekDirection,
         )
 
         AnimatedVisibility(
-            visible = uiState.isLive &&
+            visible = isChromeAllowed &&
+                uiState.isLive &&
                 uiState.showLiveInfoBanner &&
                 uiMode == PlayerUiMode.HUD_HIDDEN,
             enter = fadeIn(),
@@ -635,16 +783,18 @@ fun PlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = uiMode == PlayerUiMode.HUD_VISIBLE,
+            visible = isChromeAllowed && uiMode == PlayerUiMode.HUD_VISIBLE,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.fillMaxSize(),
         ) {
             CinematicPlayerHud(
                 uiState = uiState,
-                hudInteractable = uiMode == PlayerUiMode.HUD_VISIBLE,
+                hudInteractable = isChromeAllowed && uiMode == PlayerUiMode.HUD_VISIBLE,
                 scrubberFocusRequester = scrubberFocusRequester,
                 playPauseFocusRequester = hudPlayPauseRequester,
+                seekPreviewPositionMs = seekPreviewPositionMs,
+                seekDirection = if (isSeekPreviewing) seekDirection else 0,
                 onFocusTargetChanged = { target -> focusedHudTarget = target },
                 onInteract = { hudInteractionTick += 1 },
                 onTogglePlayPause = {
@@ -652,20 +802,22 @@ fun PlayerScreen(
                     hudInteractionTick += 1
                 },
                 onSeekBack = {
-                    val delta = -PlayerKeyRouter.QUICK_SEEK_STEP_MS
-                    viewModel.seekBy(delta)
-                    quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, delta)
-                    quickSeekShowMiniProgress = false
-                    quickSeekTick += 1
-                    hudInteractionTick += 1
+                    queueSeekStep(
+                        -PlayerKeyRouter.QUICK_SEEK_STEP_MS,
+                        false,
+                        true,
+                        null,
+                        false,
+                    )
                 },
                 onSeekForward = {
-                    val delta = PlayerKeyRouter.QUICK_SEEK_STEP_MS
-                    viewModel.seekBy(delta)
-                    quickSeekDeltaMs = accumulateSeekDelta(quickSeekDeltaMs, delta)
-                    quickSeekShowMiniProgress = false
-                    quickSeekTick += 1
-                    hudInteractionTick += 1
+                    queueSeekStep(
+                        PlayerKeyRouter.QUICK_SEEK_STEP_MS,
+                        false,
+                        true,
+                        null,
+                        false,
+                    )
                 },
                 onOpenChannels = { viewModel.toggleChannelDrawer(true) },
                 onFlipPreviousChannel = {
@@ -725,7 +877,8 @@ fun PlayerScreen(
         }
 
         AnimatedVisibility(
-            visible = !uiState.isLive &&
+            visible = isChromeAllowed &&
+                !uiState.isLive &&
                 uiState.showUpNextCard &&
                 uiMode == PlayerUiMode.HUD_HIDDEN,
             enter = fadeIn(),
@@ -857,18 +1010,6 @@ fun PlayerScreen(
             )
         }
     }
-}
-
-private fun accumulateSeekDelta(
-    currentDeltaMs: Long,
-    nextStepMs: Long,
-): Long = if (
-    (currentDeltaMs > 0L && nextStepMs < 0L) ||
-    (currentDeltaMs < 0L && nextStepMs > 0L)
-) {
-    nextStepMs
-} else {
-    currentDeltaMs + nextStepMs
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

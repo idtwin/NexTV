@@ -107,7 +107,7 @@ data class PlayerUiState(
     val isPaused: Boolean = false,
     val isBuffering: Boolean = true,
     val hasRenderedFirstFrame: Boolean = false,
-    val curtainStage: CurtainLoadStage = CurtainLoadStage.PREPARING_VIDEO,
+    val curtainStage: CurtainLoadStage = CurtainLoadStage.CONNECTING,
     val currentPositionMs: Long = 0L,
     val durationMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
@@ -283,7 +283,16 @@ class PlayerViewModel @Inject constructor(
                     }
                 }
             } else {
-                _uiState.update { it.copy(isBuffering = isBuffering) }
+                _uiState.update { state ->
+                    state.copy(
+                        isBuffering = isBuffering,
+                        curtainStage = if (isBuffering && !state.hasRenderedFirstFrame) {
+                            CurtainLoadStage.BUFFERING_VIDEO
+                        } else {
+                            state.curtainStage
+                        },
+                    )
+                }
             }
         }
 
@@ -604,7 +613,7 @@ class PlayerViewModel @Inject constructor(
                 streamUrl = currentStreamUrl,
                 isBuffering = emptyUrlError == null && !promptResume,
                 hasRenderedFirstFrame = false,
-                curtainStage = CurtainLoadStage.PREPARING_VIDEO,
+                curtainStage = CurtainLoadStage.CONNECTING,
                 isPlaying = false,
                 isPaused = false,
                 currentPositionMs = resumePositionForLifecycleMs,
@@ -675,7 +684,13 @@ class PlayerViewModel @Inject constructor(
 
     fun confirmResume() {
         val resumeMs = _uiState.value.pendingResumePositionMs ?: return
-        _uiState.update { it.copy(pendingResumePositionMs = null, isBuffering = true) }
+        _uiState.update {
+            it.copy(
+                pendingResumePositionMs = null,
+                isBuffering = true,
+                curtainStage = CurtainLoadStage.CONNECTING,
+            )
+        }
         resumePositionForLifecycleMs = resumeMs
         if (currentStreamUrl.isNotBlank()) {
             prepareMediaUrl(
@@ -688,7 +703,14 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun startOver() {
-        _uiState.update { it.copy(pendingResumePositionMs = null, currentPositionMs = 0L, isBuffering = true) }
+        _uiState.update {
+            it.copy(
+                pendingResumePositionMs = null,
+                currentPositionMs = 0L,
+                isBuffering = true,
+                curtainStage = CurtainLoadStage.CONNECTING,
+            )
+        }
         resumePositionForLifecycleMs = 0L
         if (currentStreamUrl.isNotBlank()) {
             prepareMediaUrl(
@@ -730,8 +752,7 @@ class PlayerViewModel @Inject constructor(
         val exo = _player.value ?: return
         if (_uiState.value.isLive) return
         val knownDur = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs
-        val maxDuration = knownDur.takeIf { it > 0L } ?: Long.MAX_VALUE
-        val target = (exo.currentPosition + deltaMs).coerceIn(0L, maxDuration)
+        val target = ProgressiveSeekPolicy.clampSeekTargetMs(exo.currentPosition + deltaMs, knownDur)
         exo.seekTo(target)
         _uiState.update { it.copy(currentPositionMs = target) }
         evaluateVodMarkersAt(positionMs = target, durationMs = knownDur)
@@ -741,7 +762,7 @@ class PlayerViewModel @Inject constructor(
         val exo = _player.value ?: return
         if (_uiState.value.isLive) return
         val knownDur = exo.duration.takeIf { it > 0L && it != C.TIME_UNSET } ?: _uiState.value.durationMs
-        val clamped = if (knownDur > 0L) positionMs.coerceIn(0L, knownDur) else positionMs.coerceAtLeast(0L)
+        val clamped = ProgressiveSeekPolicy.clampSeekTargetMs(positionMs, knownDur)
         exo.seekTo(clamped)
         _uiState.update { it.copy(currentPositionMs = clamped) }
         evaluateVodMarkersAt(positionMs = clamped, durationMs = knownDur)
@@ -1558,6 +1579,7 @@ class PlayerViewModel @Inject constructor(
                 errorMessage = null,
                 reconnectingAttempt = null,
                 isBuffering = true,
+                curtainStage = if (state.isLive) CurtainLoadStage.TUNING_CHANNEL else CurtainLoadStage.CONNECTING,
             )
         }
         val resumeMs = if (state.isLive) 0L else (_player.value?.currentPosition ?: state.currentPositionMs).coerceAtLeast(0L)
@@ -1581,6 +1603,7 @@ class PlayerViewModel @Inject constructor(
                     isResolvingFailover = true,
                     errorMessage = null,
                     isBuffering = true,
+                    curtainStage = CurtainLoadStage.CONNECTING_DEBRID,
                 )
             }
             var nextUrl: String? = null

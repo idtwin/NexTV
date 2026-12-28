@@ -77,8 +77,10 @@ import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.player.HudFocusTarget
 import com.nextv.player.LiveChannelProgramSummary
 import com.nextv.player.PlayerUiState
+import com.nextv.player.ProgressiveSeekPolicy
 import com.nextv.player.formatDurationMs
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVLiveRed
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -93,6 +95,8 @@ internal fun CinematicPlayerHud(
     hudInteractable: Boolean,
     scrubberFocusRequester: FocusRequester,
     playPauseFocusRequester: FocusRequester,
+    seekPreviewPositionMs: Long? = null,
+    seekDirection: Int = 0,
     onFocusTargetChanged: (HudFocusTarget) -> Unit,
     onInteract: () -> Unit,
     onTogglePlayPause: () -> Unit,
@@ -262,6 +266,8 @@ internal fun CinematicPlayerHud(
                     currentPositionMs = uiState.currentPositionMs,
                     bufferedPositionMs = uiState.bufferedPositionMs,
                     durationMs = uiState.durationMs,
+                    seekPreviewPositionMs = seekPreviewPositionMs,
+                    seekDirection = seekDirection,
                     scrubberFocusRequester = scrubberFocusRequester,
                     downFocusRequester = playPauseFocusRequester,
                     onFocused = {
@@ -456,6 +462,8 @@ internal fun CinematicTimelineScrubber(
     currentPositionMs: Long,
     bufferedPositionMs: Long,
     durationMs: Long,
+    seekPreviewPositionMs: Long? = null,
+    seekDirection: Int = 0,
     scrubberFocusRequester: FocusRequester,
     downFocusRequester: FocusRequester,
     onFocused: () -> Unit,
@@ -464,8 +472,12 @@ internal fun CinematicTimelineScrubber(
     var isFocused by remember { mutableStateOf(false) }
 
     val safeDuration = durationMs.coerceAtLeast(0L)
+    val isPreviewing = seekPreviewPositionMs != null
+    val displayedPositionMs = (seekPreviewPositionMs ?: currentPositionMs).let { pos ->
+        if (safeDuration > 0L) pos.coerceIn(0L, safeDuration) else pos.coerceAtLeast(0L)
+    }
     val playedFraction = if (safeDuration > 0L) {
-        (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+        (displayedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -474,22 +486,26 @@ internal fun CinematicTimelineScrubber(
     } else {
         playedFraction
     }
-    val remainingMs = (safeDuration - currentPositionMs).coerceAtLeast(0L)
+    val remainingMs = (safeDuration - displayedPositionMs).coerceAtLeast(0L)
 
     val trackHeight by animateDpAsState(
-        targetValue = if (isFocused) 7.dp else 4.dp,
+        targetValue = if (isFocused || isPreviewing) 7.dp else 4.dp,
         label = "scrubberTrackHeight",
     )
     val thumbSize by animateDpAsState(
-        targetValue = if (isFocused) 18.dp else 10.dp,
+        targetValue = if (isFocused || isPreviewing) 18.dp else 10.dp,
         label = "scrubberThumbSize",
     )
     val focusFrameBorder by animateColorAsState(
-        targetValue = if (isFocused) Color.White.copy(alpha = 0.72f) else Color.Transparent,
+        targetValue = when {
+            isPreviewing -> NexTVAmber.copy(alpha = 0.85f)
+            isFocused -> Color.White.copy(alpha = 0.72f)
+            else -> Color.Transparent
+        },
         label = "scrubberFocusFrame",
     )
     val focusFrameFill by animateColorAsState(
-        targetValue = if (isFocused) Color.White.copy(alpha = 0.12f) else Color.Transparent,
+        targetValue = if (isFocused || isPreviewing) Color.White.copy(alpha = 0.12f) else Color.Transparent,
         label = "scrubberFocusFill",
     )
 
@@ -497,6 +513,39 @@ internal fun CinematicTimelineScrubber(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (isPreviewing) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp),
+            ) {
+                val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                val chipWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
+                val rawLeft = (trackWidthPx * playedFraction - chipWidthPx / 2f)
+                    .coerceIn(0f, (trackWidthPx - chipWidthPx).coerceAtLeast(0f))
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(x = rawLeft.roundToInt(), y = 0) }
+                        .widthIn(min = 78.dp)
+                        .clip(CinematicGlassTokens.PillShape)
+                        .background(CinematicGlassTokens.GlassPanelBackdrop)
+                        .border(1.dp, NexTVAmber.copy(alpha = 0.85f), CinematicGlassTokens.PillShape)
+                        .padding(horizontal = 11.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = ProgressiveSeekPolicy.formatMinimalSeekLabel(
+                            targetFormatted = formatDurationMs(displayedPositionMs),
+                            direction = seekDirection,
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        color = NexTVAmber,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -540,12 +589,12 @@ internal fun CinematicTimelineScrubber(
                         modifier = Modifier
                             .fillMaxWidth(playedFraction)
                             .fillMaxHeight()
-                            .background(Color.White),
+                            .background(if (isPreviewing) NexTVAmber else Color.White),
                     )
                 }
             }
 
-            if (isFocused) {
+            if (isFocused || isPreviewing) {
                 Box(
                     modifier = Modifier
                         .offset {
@@ -560,7 +609,7 @@ internal fun CinematicTimelineScrubber(
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    Color.White.copy(alpha = 0.45f),
+                                    (if (isPreviewing) NexTVAmber else Color.White).copy(alpha = 0.45f),
                                     Color.Transparent,
                                 ),
                             ),
@@ -579,7 +628,7 @@ internal fun CinematicTimelineScrubber(
                     }
                     .size(thumbSize)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(if (isPreviewing) NexTVAmber else Color.White),
             )
         }
 
@@ -591,14 +640,14 @@ internal fun CinematicTimelineScrubber(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = formatDurationMs(currentPositionMs),
+                text = formatDurationMs(displayedPositionMs),
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = CinematicGlassTokens.GlassTextPrimary,
+                color = if (isPreviewing) Color.Transparent else CinematicGlassTokens.GlassTextPrimary,
             )
             Text(
                 text = if (safeDuration > 0L) "-${formatDurationMs(remainingMs)}" else "--:--",
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                color = CinematicGlassTokens.GlassTextSecondary,
+                color = if (isPreviewing) Color.Transparent else CinematicGlassTokens.GlassTextSecondary,
             )
         }
     }
@@ -613,11 +662,13 @@ internal fun CinematicQuickSeekFeedback(
     currentPositionMs: Long,
     bufferedPositionMs: Long,
     durationMs: Long,
+    isPreviewing: Boolean = false,
+    seekDirection: Int = 0,
     modifier: Modifier = Modifier,
 ) {
     Box(modifier = modifier.fillMaxSize()) {
         AnimatedVisibility(
-            visible = visible && !centerPillText.isNullOrBlank(),
+            visible = visible && isPausedPill && !centerPillText.isNullOrBlank(),
             enter = fadeIn() + scaleIn(initialScale = 0.92f),
             exit = fadeOut() + scaleOut(targetScale = 0.92f),
             modifier = Modifier.align(Alignment.Center),
@@ -632,14 +683,12 @@ internal fun CinematicQuickSeekFeedback(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (isPausedPill) {
-                    Icon(
-                        imageVector = Icons.Rounded.Pause,
-                        contentDescription = null,
-                        tint = Color.White,
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Rounded.Pause,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(22.dp),
+                )
                 Text(
                     text = centerPillText.orEmpty(),
                     style = MaterialTheme.typography.titleLarge.copy(
@@ -662,49 +711,91 @@ internal fun CinematicQuickSeekFeedback(
             val safeDuration = durationMs.coerceAtLeast(1L)
             val played = (currentPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
             val buffered = (bufferedPositionMs.toFloat() / safeDuration.toFloat()).coerceIn(played, 1f)
-            val remaining = (safeDuration - currentPositionMs).coerceAtLeast(0L)
 
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(CinematicGlassTokens.GlassBottomScrim)
-                    .padding(horizontal = 42.dp, vertical = 26.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .padding(horizontal = 42.dp, vertical = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(5.dp)
-                        .clip(CinematicGlassTokens.PillShape)
-                        .background(Color.White.copy(alpha = 0.22f)),
+                // Single minimal floating target timestamp above the advancing scrubber thumb
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth(),
                 ) {
+                    val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val chipWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) { 96.dp.toPx() }
+                    val rawLeft = (trackWidthPx * played - chipWidthPx / 2f)
+                        .coerceIn(0f, (trackWidthPx - chipWidthPx).coerceAtLeast(0f))
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth(buffered)
-                            .fillMaxHeight()
-                            .background(Color.White.copy(alpha = 0.40f)),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(played)
-                            .fillMaxHeight()
-                            .background(Color.White),
-                    )
+                            .offset { IntOffset(x = rawLeft.roundToInt(), y = 0) }
+                            .widthIn(min = 78.dp)
+                            .clip(CinematicGlassTokens.PillShape)
+                            .background(CinematicGlassTokens.GlassPanelBackdrop)
+                            .border(
+                                1.dp,
+                                if (isPreviewing) NexTVAmber.copy(alpha = 0.85f) else CinematicGlassTokens.GlassBorderSelected,
+                                CinematicGlassTokens.PillShape,
+                            )
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = ProgressiveSeekPolicy.formatMinimalSeekLabel(
+                                targetFormatted = formatDurationMs(currentPositionMs),
+                                direction = seekDirection,
+                            ),
+                            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (isPreviewing) NexTVAmber else Color.White,
+                            maxLines = 1,
+                        )
+                    }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(14.dp),
+                    contentAlignment = Alignment.CenterStart,
                 ) {
-                    Text(
-                        text = formatDurationMs(currentPositionMs),
-                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        color = CinematicGlassTokens.GlassTextPrimary,
-                    )
-                    Text(
-                        text = "-${formatDurationMs(remaining)}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        color = CinematicGlassTokens.GlassTextSecondary,
+                    val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+                    val thumbCenterPx = trackWidthPx * played
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(5.dp)
+                            .clip(CinematicGlassTokens.PillShape)
+                            .background(Color.White.copy(alpha = 0.22f)),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(buffered)
+                                .fillMaxHeight()
+                                .background(Color.White.copy(alpha = 0.40f)),
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(played)
+                                .fillMaxHeight()
+                                .background(if (isPreviewing) NexTVAmber else Color.White),
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                val thumbHalfPx = 6.dp.toPx()
+                                IntOffset(
+                                    x = (thumbCenterPx - thumbHalfPx).roundToInt(),
+                                    y = 0,
+                                )
+                            }
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(if (isPreviewing) NexTVAmber else Color.White),
                     )
                 }
             }

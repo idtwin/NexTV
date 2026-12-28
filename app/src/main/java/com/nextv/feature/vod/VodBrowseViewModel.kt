@@ -611,7 +611,7 @@ class VodBrowseViewModel internal constructor(
     }
 
     fun consumePendingPlaybackRequest() {
-        rawState.update { it.copy(pendingPlaybackRequest = null) }
+        rawState.update { it.copy(pendingPlaybackRequest = null, smartPlayCurtain = null) }
     }
 
     fun cancelSmartPlay() {
@@ -657,9 +657,9 @@ class VodBrowseViewModel internal constructor(
             )
             when (outcome) {
                 is SmartResolveOutcome.Ready -> {
-                    rawState.update {
-                        it.copy(
-                            smartPlayCurtain = null,
+                    rawState.update { current ->
+                        current.copy(
+                            smartPlayCurtain = current.smartPlayCurtain?.copy(stage = CurtainLoadStage.CONNECTING),
                             pendingPlaybackRequest = outcome.request,
                         )
                     }
@@ -729,12 +729,16 @@ class VodBrowseViewModel internal constructor(
         )
         val cached = pageCache[cacheKey]
         if (cached != null) {
-            rawState.update {
-                it.copy(
+            rawState.update { current ->
+                val keepFocus = current.lastFocusedMediaKey != null &&
+                    cached.items.any { it.mediaKey == current.lastFocusedMediaKey }
+                current.copy(
                     isLoading = false,
                     errorMessage = null,
                     items = cached.items,
                     totalResults = cached.totalResults,
+                    lastFocusedMediaKey = if (keepFocus) current.lastFocusedMediaKey else null,
+                    lastFocusedTmdbId = if (keepFocus) current.lastFocusedTmdbId else null,
                 )
             }
             return
@@ -763,11 +767,15 @@ class VodBrowseViewModel internal constructor(
                         normalizedSearch = normalizedSearchToken(current.searchQuery),
                     )
                     if (currentKey == cacheKey && cachedApiKey == apiKey) {
+                        val keepFocus = current.lastFocusedMediaKey != null &&
+                            page.items.any { it.mediaKey == current.lastFocusedMediaKey }
                         current.copy(
                             isLoading = false,
                             errorMessage = null,
                             items = page.items,
                             totalResults = page.totalResults,
+                            lastFocusedMediaKey = if (keepFocus) current.lastFocusedMediaKey else null,
+                            lastFocusedTmdbId = if (keepFocus) current.lastFocusedTmdbId else null,
                         )
                     } else {
                         current

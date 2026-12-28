@@ -1,19 +1,27 @@
 package com.nextv.ui.components
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -22,12 +30,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -35,6 +47,8 @@ import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.Text
 import com.nextv.core.model.SystemStatus
 import com.nextv.core.update.AppUpdateRelease
 import com.nextv.core.update.AppUpdateState
@@ -46,6 +60,41 @@ import com.nextv.ui.navigation.NexTVNavHost
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
+import kotlinx.coroutines.delay
+
+/**
+ * Monotonically incremented each time [PlayerScreen] exits back to the underlying route.
+ * Allows overlay-covered screens (whose Lifecycle ON_RESUME does not fire) to restore focus deterministically.
+ */
+val LocalPlaybackReturnTick = compositionLocalOf { 0 }
+
+/**
+ * True while D-pad focus resides inside the floating [NavigationRail].
+ * Browse screens read this so automatic focus recovery never yanks focus back off the rail.
+ */
+val LocalIsRailFocused = compositionLocalOf { false }
+
+enum class BackExitDecision {
+    SHOW_PROMPT,
+    EXIT_APP,
+}
+
+/**
+ * Pure-Kotlin double-back exit policy used at root (`Home` or `NavigationRail`).
+ */
+object DoubleBackExitPolicy {
+    const val EXIT_WINDOW_MS = 2_000L
+
+    fun evaluate(
+        lastBackAtMs: Long?,
+        nowMs: Long,
+        windowMs: Long = EXIT_WINDOW_MS,
+    ): BackExitDecision = if (lastBackAtMs != null && (nowMs - lastBackAtMs) in 0L..windowMs) {
+        BackExitDecision.EXIT_APP
+    } else {
+        BackExitDecision.SHOW_PROMPT
+    }
+}
 
 @Composable
 fun NexTVShell(
@@ -75,12 +124,6 @@ fun NexTVShell(
         lastTopLevelRoute = matchedTopLevel
     }
     val activeRoute = matchedTopLevel ?: lastTopLevelRoute
-    val isFullBleedRoute = isDetailRoute ||
-        activeRoute == NexTVRoute.Home ||
-        activeRoute == NexTVRoute.VodMovies ||
-        activeRoute == NexTVRoute.VodSeries
-    val usesIntegratedTopHeader = activeRoute == NexTVRoute.LiveTv ||
-        activeRoute == NexTVRoute.Epg
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -96,11 +139,39 @@ fun NexTVShell(
         contentFocusRequesters.getValue(activeRoute)
     }
 
+    val context = LocalContext.current
     var isContentFocused by remember { mutableStateOf(false) }
     var isRailFocused by remember { mutableStateOf(false) }
     var focusContentTrigger by remember { mutableIntStateOf(0) }
     var activePlaybackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
     var isRestoringFromPlayback by remember { mutableStateOf(false) }
+    var playbackReturnTick by remember { mutableIntStateOf(0) }
+    var showExitHint by remember { mutableStateOf(false) }
+    var lastExitBackAtMs by remember { mutableStateOf<Long?>(null) }
+    var exitHintSerial by remember { mutableIntStateOf(0) }
+
+    val resetExitHint: () -> Unit = {
+        showExitHint = false
+        lastExitBackAtMs = null
+    }
+
+    LaunchedEffect(exitHintSerial) {
+        if (exitHintSerial > 0 && showExitHint) {
+            delay(DoubleBackExitPolicy.EXIT_WINDOW_MS)
+            showExitHint = false
+            lastExitBackAtMs = null
+        }
+    }
+
+    LaunchedEffect(activeRoute, isDetailRoute, activePlaybackRequest) {
+        resetExitHint()
+    }
+
+    LaunchedEffect(isContentFocused, activeRoute) {
+        if (isContentFocused && activeRoute != NexTVRoute.Home && showExitHint) {
+            resetExitHint()
+        }
+    }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, activePlaybackRequest, livePiPState.isEpgPipActive) {
@@ -229,6 +300,10 @@ fun NexTVShell(
         }
     }
 
+    CompositionLocalProvider(
+        LocalPlaybackReturnTick provides playbackReturnTick,
+        LocalIsRailFocused provides isRailFocused,
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -237,13 +312,6 @@ fun NexTVShell(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .then(
-                    when {
-                        isFullBleedRoute -> Modifier
-                        usesIntegratedTopHeader -> Modifier.padding(start = 80.dp, top = 12.dp)
-                        else -> Modifier.padding(start = 80.dp, top = 46.dp)
-                    },
-                )
                 .focusProperties { canFocus = activePlaybackRequest == null }
                 .onFocusChanged { focusState ->
                     isContentFocused = focusState.hasFocus
@@ -287,8 +355,24 @@ fun NexTVShell(
                     }
                 },
             )
-            BackHandler(enabled = isContentFocused && activePlaybackRequest == null && !isDetailRoute) {
-                runCatching { activeRailFocusRequester.requestFocus() }
+            BackHandler(enabled = activePlaybackRequest == null && !isDetailRoute && !showUpdatePrompt) {
+                if (activeRoute != NexTVRoute.Home && !isRailFocused) {
+                    resetExitHint()
+                    runCatching { activeRailFocusRequester.requestFocus() }
+                } else {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    when (DoubleBackExitPolicy.evaluate(lastExitBackAtMs, nowMs)) {
+                        BackExitDecision.SHOW_PROMPT -> {
+                            lastExitBackAtMs = nowMs
+                            showExitHint = true
+                            exitHintSerial++
+                        }
+                        BackExitDecision.EXIT_APP -> {
+                            resetExitHint()
+                            context.findActivity()?.finish()
+                        }
+                    }
+                }
             }
         }
 
@@ -366,11 +450,13 @@ fun NexTVShell(
                 onExit = {
                     isRestoringFromPlayback = true
                     activePlaybackRequest = null
+                    playbackReturnTick++
                     focusContentTrigger++
                 },
                 onOpenTvGuide = {
                     isRestoringFromPlayback = true
                     activePlaybackRequest = null
+                    playbackReturnTick++
                     navigateToRoute(NexTVRoute.Epg)
                     focusContentTrigger++
                 },
@@ -387,7 +473,47 @@ fun NexTVShell(
                 onRefreshInstallPermission = onRefreshInstallPermission,
             )
         }
+        AnimatedVisibility(
+            visible = showExitHint && activePlaybackRequest == null && !isDetailRoute,
+            enter = fadeIn(animationSpec = tween(150)),
+            exit = fadeOut(animationSpec = tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 28.dp)
+                .focusProperties { canFocus = false },
+        ) {
+            val pillShape = RoundedCornerShape(999.dp)
+            Box(
+                modifier = Modifier
+                    .focusProperties { canFocus = false }
+                    .clip(pillShape)
+                    .background(Color(0xEB101216))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderStrongBrush,
+                        pillShape,
+                    )
+                    .padding(horizontal = 18.dp, vertical = 9.dp),
+            ) {
+                Text(
+                    text = "Press Back again to exit",
+                    style = MaterialTheme.typography.bodyMedium.copy(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    ),
+                    color = Color(0xFFF2F4F7),
+                    maxLines = 1,
+                )
+            }
+        }
     }
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 internal fun parseTmdbTargetFromMediaKey(mediaKey: String): Pair<Long, String>? {

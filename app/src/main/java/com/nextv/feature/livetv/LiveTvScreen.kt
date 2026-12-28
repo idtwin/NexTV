@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -275,34 +276,49 @@ fun LiveTvScreen(
         wasAssignEpgOpen = assignOpen
     }
 
-    LaunchedEffect(uiState.channels, pendingRemovalFocus, isAnyOverlayOpen) {
+    val latestChannels by rememberUpdatedState(uiState.channels)
+    val latestFocusedRow by rememberUpdatedState(focusedChannelRow)
+    val latestFocusedCategory by rememberUpdatedState(focusedCategoryItem)
+    val latestTargetChannelRequester by rememberUpdatedState(targetChannelRequester)
+    val pendingRemovedStillPresent = pendingRemovalFocus?.first?.let { removedId ->
+        uiState.channels.any { it.channel.id == removedId }
+    } ?: false
+
+    LaunchedEffect(pendingRemovalFocus, isAnyOverlayOpen, pendingRemovedStillPresent) {
         val pending = pendingRemovalFocus ?: return@LaunchedEffect
-        if (isAnyOverlayOpen) return@LaunchedEffect
-        val (removedId, survivingId, fallbackToCategory) = pending
-        if (uiState.channels.any { it.channel.id == removedId }) return@LaunchedEffect
-        pendingRemovalFocus = null
-        val target = when {
-            !fallbackToCategory && survivingId != null ->
-                channelRowRequesters[survivingId] ?: targetChannelRequester ?: activeCategoryRequester
-            else -> activeCategoryRequester
-        }
-        withFrameNanos { }
-        runCatching { target.requestFocus() }
-        delay(80L)
-        withFrameNanos { }
-        val focusLanded = if (!fallbackToCategory && survivingId != null) {
-            focusedChannelRow?.channel?.id == survivingId
-        } else {
-            focusedCategoryItem?.id == uiState.selectedCategoryId
-        }
-        if (!focusLanded) {
-            val retryTarget = if (!fallbackToCategory && survivingId != null) {
-                channelRowRequesters[survivingId] ?: targetChannelRequester ?: activeCategoryRequester
+        if (isAnyOverlayOpen || pendingRemovedStillPresent) return@LaunchedEffect
+        val (_, survivingId, fallbackToCategory) = pending
+        for (attempt in 0 until 6) {
+            withFrameNanos { }
+            val target = when {
+                !fallbackToCategory && survivingId != null ->
+                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: activeCategoryRequester
+                else -> activeCategoryRequester
+            }
+            val requested = runCatching { target.requestFocus() }.getOrElse { false }
+            val focusLanded = if (!fallbackToCategory && survivingId != null) {
+                latestFocusedRow?.channel?.id == survivingId
             } else {
-                activeCategoryRequester
+                latestFocusedCategory?.id == uiState.selectedCategoryId
+            }
+            if (requested && focusLanded) break
+        }
+        val landedAfterFrames = if (!fallbackToCategory && survivingId != null) {
+            latestFocusedRow?.channel?.id == survivingId
+        } else {
+            latestFocusedCategory?.id == uiState.selectedCategoryId
+        }
+        if (!landedAfterFrames) {
+            delay(60L)
+            withFrameNanos { }
+            val retryTarget = when {
+                !fallbackToCategory && survivingId != null && latestChannels.any { it.channel.id == survivingId } ->
+                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: activeCategoryRequester
+                else -> activeCategoryRequester
             }
             runCatching { retryTarget.requestFocus() }
         }
+        pendingRemovalFocus = null
     }
 
     Box(
