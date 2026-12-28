@@ -112,6 +112,47 @@ data class TmdbSeasonSummaryDto(
 )
 
 @Serializable
+data class TmdbNetworkDto(
+    val id: Long = 0L,
+    val name: String = "",
+    @SerialName("logo_path")
+    val logoPath: String? = null,
+    @SerialName("origin_country")
+    val originCountry: String? = null,
+)
+
+@Serializable
+data class TmdbContentRatingItemDto(
+    @SerialName("iso_3166_1")
+    val iso31661: String = "",
+    val rating: String = "",
+)
+
+@Serializable
+data class TmdbContentRatingsResponseDto(
+    val results: List<TmdbContentRatingItemDto> = emptyList(),
+)
+
+@Serializable
+data class TmdbReleaseDateEntryDto(
+    val certification: String = "",
+    val type: Int = 0,
+)
+
+@Serializable
+data class TmdbReleaseDateGroupDto(
+    @SerialName("iso_3166_1")
+    val iso31661: String = "",
+    @SerialName("release_dates")
+    val releaseDates: List<TmdbReleaseDateEntryDto> = emptyList(),
+)
+
+@Serializable
+data class TmdbMovieReleaseDatesResponseDto(
+    val results: List<TmdbReleaseDateGroupDto> = emptyList(),
+)
+
+@Serializable
 data class TmdbMovieDetailDto(
     val id: Long,
     val title: String = "",
@@ -130,6 +171,10 @@ data class TmdbMovieDetailDto(
     @SerialName("external_ids")
     val externalIds: TmdbExternalIdsDto? = null,
     val genres: List<TmdbGenreDto> = emptyList(),
+    @SerialName("production_companies")
+    val productionCompanies: List<TmdbNetworkDto> = emptyList(),
+    @SerialName("release_dates")
+    val releaseDates: TmdbMovieReleaseDatesResponseDto? = null,
     @SerialName("belongs_to_collection")
     val belongsToCollection: TmdbBelongsToCollectionDto? = null,
     val credits: TmdbCreditsDto? = null,
@@ -164,6 +209,11 @@ data class TmdbTvDetailDto(
     val numberOfSeasons: Int = 0,
     @SerialName("number_of_episodes")
     val numberOfEpisodes: Int = 0,
+    @SerialName("episode_run_time")
+    val episodeRunTime: List<Int> = emptyList(),
+    val networks: List<TmdbNetworkDto> = emptyList(),
+    @SerialName("content_ratings")
+    val contentRatings: TmdbContentRatingsResponseDto? = null,
     @SerialName("last_episode_to_air")
     val lastEpisodeToAir: TmdbEpisodeDto? = null,
     @SerialName("vote_average")
@@ -389,6 +439,75 @@ data class TmdbPersonDetailDto(
  * Pure selection, sorting, and deduplication helpers for Phase 17 TMDB detail enrichment.
  */
 object TmdbDetailEnrichment {
+    const val NO_EPISODE_DESCRIPTION = "No episode description available."
+
+    fun normalizeEpisodeOverview(rawOverview: String?): String =
+        rawOverview?.trim()?.takeIf { it.isNotEmpty() } ?: NO_EPISODE_DESCRIPTION
+
+    fun extractTvContentRating(
+        ratings: TmdbContentRatingsResponseDto?,
+        preferredCountry: String = "US",
+    ): String? {
+        val entries = ratings?.results.orEmpty()
+            .filter { it.rating.trim().isNotEmpty() }
+        if (entries.isEmpty()) return null
+        return entries.firstOrNull { it.iso31661.equals(preferredCountry, ignoreCase = true) }
+            ?.rating?.trim()
+            ?: entries.firstOrNull { it.iso31661.equals("GB", ignoreCase = true) }?.rating?.trim()
+            ?: entries.first().rating.trim()
+    }
+
+    fun extractMovieCertification(
+        releaseDates: TmdbMovieReleaseDatesResponseDto?,
+        preferredCountry: String = "US",
+    ): String? {
+        val groups = releaseDates?.results.orEmpty()
+        if (groups.isEmpty()) return null
+        val orderedGroups = buildList {
+            groups.firstOrNull { it.iso31661.equals(preferredCountry, ignoreCase = true) }?.let(::add)
+            groups.firstOrNull { it.iso31661.equals("GB", ignoreCase = true) }?.let(::add)
+            addAll(groups)
+        }.distinctBy { it.iso31661.uppercase() }
+        for (group in orderedGroups) {
+            val nonBlank = group.releaseDates.filter { it.certification.trim().isNotEmpty() }
+            if (nonBlank.isNotEmpty()) {
+                return nonBlank.firstOrNull { it.type == 3 }?.certification?.trim()
+                    ?: nonBlank.first().certification.trim()
+            }
+        }
+        return null
+    }
+
+    fun extractExtraVideos(
+        videos: TmdbVideosResponseDto?,
+        maxItems: Int = 12,
+    ): List<TmdbVideoDto> {
+        fun typeRank(video: TmdbVideoDto): Int = when (video.type.trim().lowercase()) {
+            "trailer" -> 5
+            "teaser" -> 4
+            "clip" -> 3
+            "featurette" -> 2
+            "behind the scenes" -> 1
+            else -> 0
+        }
+        return videos?.results
+            ?.asSequence()
+            ?.filter { video ->
+                video.site.equals("YouTube", ignoreCase = true) &&
+                    video.key.trim().isNotEmpty() &&
+                    typeRank(video) > 0
+            }
+            ?.distinctBy { it.key.trim() }
+            ?.sortedWith(
+                compareByDescending<TmdbVideoDto> { typeRank(it) }
+                    .thenByDescending { it.official }
+                    .thenByDescending { it.publishedAt.orEmpty() },
+            )
+            ?.take(maxItems)
+            ?.toList()
+            .orEmpty()
+    }
+
     fun selectBestClearLogoUrl(images: TmdbImagesResponseDto?): String? {
         val bestLogo = images?.logos
             ?.asSequence()

@@ -211,13 +211,15 @@ data class VodPosterItem(
     val imdbId: String? = null,
     val stremioId: String? = null,
     val stremioAddonId: String? = null,
+    val explicitMediaKey: String? = null,
 ) {
     val mediaKey: String
-        get() = if (tmdbId > 0L) {
-            vodMediaKey(mediaType, tmdbId)
-        } else {
-            "stremio:${normalizeVodMediaType(mediaType)}:${stremioId?.takeIf { it.isNotBlank() } ?: title}"
-        }
+        get() = explicitMediaKey?.takeIf { it.isNotBlank() }
+            ?: if (tmdbId > 0L) {
+                vodMediaKey(mediaType, tmdbId)
+            } else {
+                "stremio:${normalizeVodMediaType(mediaType)}:${stremioId?.takeIf { it.isNotBlank() } ?: title}"
+            }
 
     val typeBadgeLabel: String
         get() = if (normalizeVodMediaType(mediaType) == "tv") "SERIES" else "MOVIE"
@@ -288,6 +290,7 @@ fun VodFavoriteEntity.toVodPosterItem(): VodPosterItem =
         yearLabel = releaseYear,
         ratingLabel = rating?.let(::formatTmdbRating),
         rawRating = rating,
+        explicitMediaKey = mediaKey,
     )
 
 fun formatFileSizeBytes(bytes: Long): String {

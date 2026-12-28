@@ -86,6 +86,7 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil3.compose.AsyncImage
+import com.nextv.data.db.entity.vodEpisodeWatchlistKey
 import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.vod.CinematicFilterBrowseDrawer
@@ -160,9 +161,62 @@ fun HomeScreen(
     val watchlistFirstRequester = remember { FocusRequester() }
     val trendingFirstRequester = remember { FocusRequester() }
     val epgNowCellFocusRequester = remember { FocusRequester() }
+    val cwRowState = rememberLazyListState()
+    val watchlistRowState = rememberLazyListState()
+    val primaryRowState = rememberLazyListState()
+    var lastFocusedCwKey by remember { mutableStateOf<String?>(null) }
+    var lastFocusedWatchlistKey by remember { mutableStateOf<String?>(null) }
+    var lastFocusedPrimaryKey by remember { mutableStateOf<String?>(null) }
     val continueWatchingRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val watchlistRequesters = remember { mutableMapOf<String, FocusRequester>() }
     val onDemandRequesters = remember { mutableMapOf<String, FocusRequester>() }
+
+    fun resolveVisibleRowRequester(
+        rowState: androidx.compose.foundation.lazy.LazyListState,
+        lastFocusedKey: String?,
+        requesters: Map<String, FocusRequester>,
+        keyPrefixToStrip: String = "",
+        fallback: FocusRequester,
+    ): FocusRequester {
+        val visibleKeys = rowState.layoutInfo.visibleItemsInfo.map { raw ->
+            val k = raw.key as? String ?: ""
+            if (keyPrefixToStrip.isNotEmpty() && k.startsWith(keyPrefixToStrip)) {
+                k.removePrefix(keyPrefixToStrip)
+            } else {
+                k
+            }
+        }
+        if (lastFocusedKey != null && lastFocusedKey in visibleKeys) {
+            requesters[lastFocusedKey]?.let { return it }
+        }
+        for (vk in visibleKeys) {
+            requesters[vk]?.let { return it }
+        }
+        return fallback
+    }
+
+    fun resolveFirstShelfTarget(): FocusRequester = when {
+        uiState.continueWatchingItems.isNotEmpty() -> resolveVisibleRowRequester(
+            rowState = cwRowState,
+            lastFocusedKey = lastFocusedCwKey,
+            requesters = continueWatchingRequesters,
+            fallback = firstShelfFocusRequester,
+        )
+        uiState.watchlistItems.isNotEmpty() -> resolveVisibleRowRequester(
+            rowState = watchlistRowState,
+            lastFocusedKey = lastFocusedWatchlistKey,
+            requesters = watchlistRequesters,
+            keyPrefixToStrip = "watchlist:",
+            fallback = firstShelfFocusRequester,
+        )
+        uiState.onDemandItems.isNotEmpty() -> resolveVisibleRowRequester(
+            rowState = primaryRowState,
+            lastFocusedKey = lastFocusedPrimaryKey,
+            requesters = onDemandRequesters,
+            fallback = firstShelfFocusRequester,
+        )
+        else -> firstShelfFocusRequester
+    }
 
     LaunchedEffect(isFilterDrawerOpen) {
         if (wasFilterDrawerOpen && !isFilterDrawerOpen) {
@@ -286,7 +340,7 @@ fun HomeScreen(
                             contentFocusRequester = contentFocusRequester,
                             railFocusRequester = railFocusRequester,
                             filterButtonRequester = filterButtonRequester,
-                            downShelfRequester = firstShelfFocusRequester,
+                            resolveDownShelfRequester = ::resolveFirstShelfTarget,
                             onOpenVodDetail = onOpenVodDetail,
                             onSmartPlaySpotlight = viewModel::smartPlaySpotlight,
                             onWatchTrailer = { trailerKey ->
@@ -315,6 +369,7 @@ fun HomeScreen(
                                         trailingLabel = "Hold OK or Menu for Options",
                                     )
                                     LazyRow(
+                                        state = cwRowState,
                                         modifier = Modifier.focusRestorer(firstShelfFocusRequester),
                                         horizontalArrangement = Arrangement.spacedBy(16.dp),
                                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -335,6 +390,11 @@ fun HomeScreen(
                                                 newEpisodeCount = item.newEpisodeCount,
                                                 modifier = Modifier
                                                     .focusRequester(cardRequester)
+                                                    .onFocusChanged { focusState ->
+                                                        if (focusState.isFocused) {
+                                                            lastFocusedCwKey = item.mediaKey
+                                                        }
+                                                    }
                                                     .then(
                                                         if (index == 0) {
                                                             Modifier
@@ -377,11 +437,13 @@ fun HomeScreen(
                                 HomeWatchlistShelfSection(
                                     items = uiState.watchlistItems,
                                     hasRealDebridToken = uiState.hasRealDebridToken,
+                                    rowState = watchlistRowState,
                                     railFocusRequester = railFocusRequester,
                                     upFocusRequester = contentFocusRequester,
                                     downFocusRequester = trendingFirstRequester,
                                     rowFirstRequester = firstShelfFocusRequester,
                                     cardRequesters = watchlistRequesters,
+                                    onCardFocused = { key -> lastFocusedWatchlistKey = key },
                                     onShelfFocusChanged = { hasFocus ->
                                         if (hasFocus) {
                                             watchlistHadFocus = true
@@ -412,11 +474,15 @@ fun HomeScreen(
                             else -> {
                                 HomePrimaryShelfSection(
                                     uiState = uiState,
+                                    rowState = primaryRowState,
                                     railFocusRequester = railFocusRequester,
                                     heroFocusRequester = contentFocusRequester,
                                     firstShelfFocusRequester = firstShelfFocusRequester,
                                     cardRequesters = onDemandRequesters,
-                                    onSpotlightFocused = viewModel::selectSpotlight,
+                                    onSpotlightFocused = { key ->
+                                        lastFocusedPrimaryKey = key
+                                        viewModel.selectSpotlight(key)
+                                    },
                                     onOpenVodDetail = onOpenVodDetail,
                                     onQuickActions = { item, requester ->
                                         lastQuickActionRequester = requester
@@ -448,11 +514,13 @@ fun HomeScreen(
                         HomeWatchlistShelfSection(
                             items = uiState.watchlistItems,
                             hasRealDebridToken = uiState.hasRealDebridToken,
+                            rowState = watchlistRowState,
                             railFocusRequester = railFocusRequester,
                             upFocusRequester = firstShelfFocusRequester,
                             downFocusRequester = trendingFirstRequester,
                             rowFirstRequester = watchlistFirstRequester,
                             cardRequesters = watchlistRequesters,
+                            onCardFocused = { key -> lastFocusedWatchlistKey = key },
                             onShelfFocusChanged = { hasFocus ->
                                 if (hasFocus) {
                                     watchlistHadFocus = true
@@ -485,11 +553,15 @@ fun HomeScreen(
                     item(key = "primary_trending_section") {
                         HomePrimaryShelfSection(
                             uiState = uiState,
+                            rowState = primaryRowState,
                             railFocusRequester = railFocusRequester,
                             heroFocusRequester = if (hasCw && hasWatchlist) watchlistFirstRequester else firstShelfFocusRequester,
                             firstShelfFocusRequester = trendingFirstRequester,
                             cardRequesters = onDemandRequesters,
-                            onSpotlightFocused = viewModel::selectSpotlight,
+                            onSpotlightFocused = { key ->
+                                lastFocusedPrimaryKey = key
+                                viewModel.selectSpotlight(key)
+                            },
                             onOpenVodDetail = onOpenVodDetail,
                             onQuickActions = { item, requester ->
                                 lastQuickActionRequester = requester
@@ -610,10 +682,16 @@ fun HomeScreen(
             val isWatched = target.tmdbId > 0L && watchedKey in uiState.watchedKeys
             val isInWatchlist = target.tmdbId > 0L &&
                 vodMediaKey(target.mediaType, target.tmdbId) in uiState.favoriteVodKeys
+            val isEpisodeInWatchlist = target.tmdbId > 0L &&
+                target.mediaType == "tv" &&
+                target.seasonNumber != null &&
+                target.episodeNumber != null &&
+                vodEpisodeWatchlistKey(target.tmdbId, target.seasonNumber, target.episodeNumber) in uiState.favoriteVodKeys
             VodQuickActionsSheet(
                 target = target,
                 isWatched = isWatched,
                 isInWatchlist = isInWatchlist,
+                isEpisodeInWatchlist = isEpisodeInWatchlist,
                 onPlayBestSource = { viewModel.smartPlayQuickAction(target) },
                 onChooseSource = {
                     if (target.tmdbId > 0L) {
@@ -651,6 +729,14 @@ fun HomeScreen(
                         }
                     }
                     viewModel.toggleWatchlistByTarget(target)
+                },
+                onToggleEpisodeWatchlist = if (target.mediaType == "tv" &&
+                    target.seasonNumber != null &&
+                    target.episodeNumber != null
+                ) {
+                    { viewModel.toggleEpisodeWatchlistByTarget(target) }
+                } else {
+                    null
                 },
                 onRemoveFromContinueWatching = target.continueWatchingMediaKey?.let { key ->
                     { viewModel.removeFromContinueWatching(key) }
@@ -765,7 +851,7 @@ private fun HomeHeroSpotlightBlock(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     filterButtonRequester: FocusRequester,
-    downShelfRequester: FocusRequester,
+    resolveDownShelfRequester: () -> FocusRequester,
     onOpenVodDetail: (Long, String) -> Unit,
     onSmartPlaySpotlight: (HomeOnDemandItem) -> Unit,
     onWatchTrailer: (String) -> Unit,
@@ -850,7 +936,7 @@ private fun HomeHeroSpotlightBlock(
                             .focusRequester(contentFocusRequester)
                             .focusProperties {
                                 left = railFocusRequester
-                                if (hasShelfTarget) down = downShelfRequester
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
                             },
                     )
 
@@ -861,7 +947,7 @@ private fun HomeHeroSpotlightBlock(
                             leadingIcon = null,
                             onClick = { onWatchTrailer(spotlightTrailerKey) },
                             modifier = Modifier.focusProperties {
-                                if (hasShelfTarget) down = downShelfRequester
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
                             },
                         )
                     }
@@ -876,7 +962,7 @@ private fun HomeHeroSpotlightBlock(
                         modifier = Modifier
                             .focusRequester(filterButtonRequester)
                             .focusProperties {
-                                if (hasShelfTarget) down = downShelfRequester
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
                             },
                     )
 
@@ -886,7 +972,7 @@ private fun HomeHeroSpotlightBlock(
                         isSelected = isInWatchlist,
                         onClick = { onToggleWatchlist(spotlight) },
                         modifier = Modifier.focusProperties {
-                            if (hasShelfTarget) down = downShelfRequester
+                            if (hasShelfTarget) down = resolveDownShelfRequester()
                         },
                     )
 
@@ -895,7 +981,7 @@ private fun HomeHeroSpotlightBlock(
                         leadingIcon = Icons.Rounded.Info,
                         onClick = { onOpenVodDetail(spotlight.tmdbId, spotlight.mediaType) },
                         modifier = Modifier.focusProperties {
-                            if (hasShelfTarget) down = downShelfRequester
+                            if (hasShelfTarget) down = resolveDownShelfRequester()
                         },
                     )
                 }
@@ -931,7 +1017,10 @@ private fun HomeHeroSpotlightBlock(
                         onClick = onResetFilter,
                         modifier = Modifier
                             .focusRequester(contentFocusRequester)
-                            .focusProperties { left = railFocusRequester },
+                            .focusProperties {
+                                left = railFocusRequester
+                                down = resolveDownShelfRequester()
+                            },
                     )
                     CinematicGlassPillButton(
                         label = "Filter & Browse",
@@ -940,7 +1029,11 @@ private fun HomeHeroSpotlightBlock(
                         badgeText = filterBadge,
                         isSelected = true,
                         onClick = onOpenFilterDrawer,
-                        modifier = Modifier.focusRequester(filterButtonRequester),
+                        modifier = Modifier
+                            .focusRequester(filterButtonRequester)
+                            .focusProperties {
+                                down = resolveDownShelfRequester()
+                            },
                     )
                 }
             }
@@ -996,24 +1089,36 @@ private fun HomeHeroSpotlightBlock(
                         onClick = { onLaunchPlayback(liveHero.playbackRequest) },
                         modifier = Modifier
                             .focusRequester(contentFocusRequester)
-                            .focusProperties { left = railFocusRequester },
+                            .focusProperties {
+                                left = railFocusRequester
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
+                            },
                     )
                     CinematicGlassPillButton(
                         label = "Live TV",
                         leadingIcon = Icons.Rounded.LiveTv,
                         onClick = { onNavigateToRoute(NexTVRoute.LiveTv) },
+                        modifier = Modifier.focusProperties {
+                            if (hasShelfTarget) down = resolveDownShelfRequester()
+                        },
                     )
                     if (uiState.tmdbError != null) {
                         CinematicGlassPillButton(
                             label = "Retry TMDB",
                             leadingIcon = Icons.Rounded.Refresh,
                             onClick = onRetryTmdb,
+                            modifier = Modifier.focusProperties {
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
+                            },
                         )
                     } else {
                         CinematicGlassPillButton(
                             label = "Configure TMDB",
                             leadingIcon = Icons.Rounded.Settings,
                             onClick = { onNavigateToRoute(NexTVRoute.Settings) },
+                            modifier = Modifier.focusProperties {
+                                if (hasShelfTarget) down = resolveDownShelfRequester()
+                            },
                         )
                     }
                 }
@@ -1071,7 +1176,7 @@ private fun HomeHeroSpotlightBlock(
                                 .focusRequester(contentFocusRequester)
                                 .focusProperties {
                                     left = railFocusRequester
-                                    down = downShelfRequester
+                                    down = resolveDownShelfRequester()
                                 },
                         )
                     } else {
@@ -1083,7 +1188,7 @@ private fun HomeHeroSpotlightBlock(
                                 .focusRequester(contentFocusRequester)
                                 .focusProperties {
                                     left = railFocusRequester
-                                    if (!uiState.hasTmdbKey) down = downShelfRequester
+                                    if (hasShelfTarget) down = resolveDownShelfRequester()
                                 },
                         )
                     }
@@ -1091,11 +1196,17 @@ private fun HomeHeroSpotlightBlock(
                         label = "Live TV",
                         leadingIcon = Icons.Rounded.LiveTv,
                         onClick = { onNavigateToRoute(NexTVRoute.LiveTv) },
+                        modifier = Modifier.focusProperties {
+                            if (hasShelfTarget) down = resolveDownShelfRequester()
+                        },
                     )
                     CinematicGlassPillButton(
                         label = "TV Guide",
                         leadingIcon = Icons.Rounded.CalendarViewWeek,
                         onClick = { onNavigateToRoute(NexTVRoute.Epg) },
+                        modifier = Modifier.focusProperties {
+                            if (hasShelfTarget) down = resolveDownShelfRequester()
+                        },
                     )
                 }
             }
@@ -1108,11 +1219,13 @@ private fun HomeHeroSpotlightBlock(
 private fun HomeWatchlistShelfSection(
     items: List<HomeOnDemandItem>,
     hasRealDebridToken: Boolean,
+    rowState: androidx.compose.foundation.lazy.LazyListState,
     railFocusRequester: FocusRequester,
     upFocusRequester: FocusRequester,
     downFocusRequester: FocusRequester?,
     rowFirstRequester: FocusRequester,
     cardRequesters: MutableMap<String, FocusRequester>,
+    onCardFocused: (String) -> Unit = {},
     onShelfFocusChanged: (Boolean) -> Unit = {},
     onOpenVodDetail: (Long, String) -> Unit,
     onQuickActions: (HomeOnDemandItem, FocusRequester) -> Unit,
@@ -1126,6 +1239,7 @@ private fun HomeWatchlistShelfSection(
             trailingLabel = "${items.size} saved • Hold OK for Options",
         )
         LazyRow(
+            state = rowState,
             modifier = Modifier.focusRestorer(rowFirstRequester),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
@@ -1147,6 +1261,11 @@ private fun HomeWatchlistShelfSection(
                     modifier = Modifier
                         .size(width = 118.dp, height = 176.dp)
                         .focusRequester(cardRequester)
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) {
+                                onCardFocused(item.key)
+                            }
+                        }
                         .then(
                             if (index == 0) {
                                 Modifier
@@ -1177,6 +1296,7 @@ private fun HomeWatchlistShelfSection(
 @Composable
 private fun HomePrimaryShelfSection(
     uiState: HomeUiState,
+    rowState: androidx.compose.foundation.lazy.LazyListState,
     railFocusRequester: FocusRequester,
     heroFocusRequester: FocusRequester,
     firstShelfFocusRequester: FocusRequester,
@@ -1208,6 +1328,7 @@ private fun HomePrimaryShelfSection(
         when {
             uiState.onDemandItems.isNotEmpty() -> {
                 LazyRow(
+                    state = rowState,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp),
                 ) {

@@ -177,6 +177,7 @@ data class PlaybackPrefs(
     val pinnedLiveCategories: List<String> = emptyList(),
     val autoEpgFallbackEnabled: Boolean = true,
     val customBackupEpgUrls: List<String> = emptyList(),
+    val favoriteVodKeys: Set<String> = emptySet(),
 )
 
 /**

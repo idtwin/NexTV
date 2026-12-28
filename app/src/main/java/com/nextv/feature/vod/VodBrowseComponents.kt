@@ -555,6 +555,11 @@ fun VodBrowseScreen(
                     .height(248.dp)
                     .padding(start = 88.dp, top = 12.dp, end = 24.dp),
             ) {
+                val heroDownTarget: FocusRequester? = if (uiState.items.isNotEmpty()) {
+                    visibleEntryMediaKey?.let { posterRequesters[it] } ?: restorePosterRequester
+                } else {
+                    null
+                }
                 ObsidianBrowseHeaderBar(
                     title = kind.screenTitle,
                     activeFilterChips = activeFilterChips,
@@ -566,7 +571,7 @@ fun VodBrowseScreen(
                     leftFocusRequester = railFocusRequester,
                     downFocusRequester = when {
                         focused != null -> heroPlayRequester
-                        uiState.items.isNotEmpty() -> gridRequester
+                        heroDownTarget != null -> heroDownTarget
                         else -> contentFocusRequester
                     },
                     onOpenFilter = {
@@ -644,7 +649,7 @@ fun VodBrowseScreen(
                                     .focusProperties {
                                         left = railFocusRequester
                                         up = filterButtonRequester
-                                        if (uiState.items.isNotEmpty()) down = gridRequester
+                                        if (heroDownTarget != null) down = heroDownTarget
                                     },
                             )
 
@@ -657,7 +662,7 @@ fun VodBrowseScreen(
                                     height = 38.dp,
                                     modifier = Modifier.focusProperties {
                                         up = filterButtonRequester
-                                        if (uiState.items.isNotEmpty()) down = gridRequester
+                                        if (heroDownTarget != null) down = heroDownTarget
                                     },
                                 )
                             }
@@ -669,7 +674,7 @@ fun VodBrowseScreen(
                                 height = 38.dp,
                                 modifier = Modifier.focusProperties {
                                     up = filterButtonRequester
-                                    if (uiState.items.isNotEmpty()) down = gridRequester
+                                    if (heroDownTarget != null) down = heroDownTarget
                                 },
                             )
                         }

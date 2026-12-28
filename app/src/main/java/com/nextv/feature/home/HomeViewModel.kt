@@ -15,6 +15,7 @@ import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.db.entity.normalizeVodMediaType
+import com.nextv.data.db.entity.vodEpisodeWatchlistKey
 import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.EpgQueryHelper
@@ -835,6 +836,34 @@ class HomeViewModel internal constructor(
                         tmdbId = target.tmdbId,
                         mediaType = normalizedType,
                         title = target.title,
+                        posterUrl = target.posterUrl,
+                        backdropUrl = target.backdropUrl,
+                        releaseYear = target.releaseYear,
+                        rating = target.rawRating,
+                        addedAtEpoch = nowProvider(),
+                    ),
+                )
+            }
+        }
+    }
+
+    fun toggleEpisodeWatchlistByTarget(target: VodQuickActionTarget) {
+        val dao = vodFavoriteDao ?: return
+        val season = target.seasonNumber ?: return
+        val episode = target.episodeNumber ?: return
+        if (target.tmdbId <= 0L || normalizeVodMediaType(target.mediaType) != "tv") return
+        val epKey = vodEpisodeWatchlistKey(target.tmdbId, season, episode)
+        viewModelScope.launch {
+            val existing = dao.getByMediaKey(epKey)
+            if (existing != null) {
+                dao.deleteByMediaKey(epKey)
+            } else {
+                dao.upsert(
+                    VodFavoriteEntity(
+                        mediaKey = epKey,
+                        tmdbId = target.tmdbId,
+                        mediaType = "tv",
+                        title = "${target.title} • S$season E$episode",
                         posterUrl = target.posterUrl,
                         backdropUrl = target.backdropUrl,
                         releaseYear = target.releaseYear,

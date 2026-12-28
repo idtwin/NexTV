@@ -16,7 +16,9 @@ import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
+import com.nextv.data.db.entity.isEpisodeWatchlistKey
 import com.nextv.data.db.entity.normalizeVodMediaType
+import com.nextv.data.db.entity.vodEpisodeWatchlistKeyForSeriesKey
 import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.debrid.DebridCandidate
 import com.nextv.data.debrid.RealDebridError
@@ -115,6 +117,14 @@ data class ActorFilmographyState(
         }
 }
 
+data class VodExtraVideoUi(
+    val id: String,
+    val name: String,
+    val youtubeKey: String,
+    val typeLabel: String,
+    val official: Boolean = false,
+)
+
 data class VodDetailContent(
     val tmdbId: Long,
     val mediaType: String,
@@ -136,6 +146,10 @@ data class VodDetailContent(
     val moreLikeThis: List<VodPosterItem> = emptyList(),
     val collectionId: Long? = null,
     val collectionName: String? = null,
+    val networkLabel: String? = null,
+    val contentRating: String? = null,
+    val episodeRuntimeMinutes: Int? = null,
+    val extras: List<VodExtraVideoUi> = emptyList(),
 )
 
 data class VodStreamOption(
@@ -175,6 +189,8 @@ data class VodDetailUiState(
     val errorMessage: String? = null,
     val detail: VodDetailContent? = null,
     val isInWatchlist: Boolean = false,
+    val isFavorited: Boolean = false,
+    val savedEpisodeWatchlistKeys: Set<String> = emptySet(),
     val isWatched: Boolean = false,
     val watchedKeys: Set<String> = emptySet(),
     val watchedEpisodeKeys: Set<String> = emptySet(),
@@ -182,6 +198,8 @@ data class VodDetailUiState(
     val inProgressEpisodeSeason: Int? = null,
     val inProgressEpisodeNumber: Int? = null,
     val inProgressEpisodePositionMs: Long = 0L,
+    val episodeProgressMs: Map<Pair<Int, Int>, Long> = emptyMap(),
+    val focusedEpisodeId: Long? = null,
     val selectedSeasonNumber: Int = 1,
     val isLoadingEpisodes: Boolean = false,
     val episodesError: String? = null,
@@ -217,13 +235,42 @@ data class VodDetailUiState(
             } ?: episodes.firstOrNull()
         }
 
+    val activePreviewEpisode: VodEpisodeUi?
+        get() {
+            if (mediaType != "tv") return null
+            return focusedEpisodeId?.let { id -> episodes.firstOrNull { it.id == id } }
+                ?: primaryEpisodeTarget
+        }
+
+    val primaryTargetResumePositionMs: Long
+        get() = if (mediaType == "tv") {
+            val target = primaryEpisodeTarget ?: return 0L
+            episodeProgressMs[target.seasonNumber to target.episodeNumber] ?: 0L
+        } else {
+            movieResumePositionMs
+        }
+
+    val seasonAvailabilityLabel: String?
+        get() {
+            if (mediaType != "tv") return null
+            val totalSeasons = detail?.seasons?.size ?: 0
+            return when {
+                totalSeasons > 1 -> "$totalSeasons Seasons Available"
+                totalSeasons == 1 -> "Season ${detail?.seasons?.first()?.seasonNumber ?: 1} Available"
+                else -> detail?.durationOrSeasonsLabel?.takeIf { it.isNotBlank() }?.let { "$it Available" }
+            }
+        }
+
     val primaryCtaLabel: String
         get() = if (mediaType == "tv") {
             val target = primaryEpisodeTarget
             if (target != null) {
-                "Play S${target.seasonNumber} E${target.episodeNumber}"
+                val resumeMs = episodeProgressMs[target.seasonNumber to target.episodeNumber] ?: 0L
+                val verb = if (resumeMs > 0L) "Resume" else "Play"
+                "$verb S${target.seasonNumber} E${target.episodeNumber}"
             } else if (inProgressEpisodeSeason != null && inProgressEpisodeNumber != null) {
-                "Play S$inProgressEpisodeSeason E$inProgressEpisodeNumber"
+                val verb = if (inProgressEpisodePositionMs > 0L) "Resume" else "Play"
+                "$verb S$inProgressEpisodeSeason E$inProgressEpisodeNumber"
             } else {
                 "Play"
             }
@@ -310,13 +357,33 @@ class VodDetailViewModel internal constructor(
 
     init {
         viewModelScope.launch {
-            vodFavoriteDao.observeIsFavorite(mediaKey).collect { saved ->
-                _uiState.update { it.copy(isInWatchlist = saved) }
+            vodFavoriteDao.getAll().collect { entries ->
+                val seriesSaved = entries.any { it.mediaKey == mediaKey }
+                val episodePrefix = if (mediaType == "tv") "$mediaKey:s" else null
+                val epKeys = if (episodePrefix != null) {
+                    entries.asSequence()
+                        .map { it.mediaKey }
+                        .filter { it.startsWith(episodePrefix) && isEpisodeWatchlistKey(it) }
+                        .toSet()
+                } else {
+                    emptySet()
+                }
+                _uiState.update {
+                    it.copy(
+                        isInWatchlist = seriesSaved,
+                        savedEpisodeWatchlistKeys = epKeys,
+                    )
+                }
             }
         }
         viewModelScope.launch {
             vaultRepository.playbackPrefs.collect { prefs ->
-                _uiState.update { it.copy(smartPlayEnabled = prefs.smartPlayEnabled) }
+                _uiState.update {
+                    it.copy(
+                        smartPlayEnabled = prefs.smartPlayEnabled,
+                        isFavorited = mediaKey in prefs.favoriteVodKeys,
+                    )
+                }
             }
         }
         watchProgressDao?.let { dao ->
@@ -412,6 +479,7 @@ class VodDetailViewModel internal constructor(
                     isLoadingEpisodes = false,
                     episodesError = null,
                     episodes = cached,
+                    focusedEpisodeId = cached.firstOrNull()?.id,
                 )
             }
             return
@@ -419,6 +487,13 @@ class VodDetailViewModel internal constructor(
         val key = cachedTmdbKey
         if (key.isNotEmpty()) {
             loadSeasonEpisodes(apiKey = key, seasonNumber = seasonNumber)
+        }
+    }
+
+    fun onEpisodeFocused(episode: VodEpisodeUi) {
+        _uiState.update { current ->
+            if (current.focusedEpisodeId == episode.id) current
+            else current.copy(focusedEpisodeId = episode.id)
         }
     }
 
@@ -442,6 +517,53 @@ class VodDetailViewModel internal constructor(
                         addedAtEpoch = System.currentTimeMillis(),
                     ),
                 )
+            }
+        }
+    }
+
+    fun toggleEpisodeWatchlist(episode: VodEpisodeUi) {
+        val detail = _uiState.value.detail ?: return
+        if (detail.mediaType != "tv") return
+        val epKey = vodEpisodeWatchlistKeyForSeriesKey(mediaKey, episode.seasonNumber, episode.episodeNumber)
+        viewModelScope.launch {
+            val currentlySaved = vodFavoriteDao.getByMediaKey(epKey) != null
+            if (currentlySaved) {
+                vodFavoriteDao.deleteByMediaKey(epKey)
+                showStatusMessage("Removed S${episode.seasonNumber} E${episode.episodeNumber} from Watchlist")
+            } else {
+                val epTag = "S${episode.seasonNumber} E${episode.episodeNumber}"
+                val epTitle = if (episode.name.isNotBlank()) {
+                    "${detail.title} • $epTag • ${episode.name}"
+                } else {
+                    "${detail.title} • $epTag"
+                }
+                vodFavoriteDao.upsert(
+                    VodFavoriteEntity(
+                        mediaKey = epKey,
+                        tmdbId = detail.tmdbId,
+                        mediaType = "tv",
+                        title = epTitle,
+                        posterUrl = detail.posterUrl,
+                        backdropUrl = episode.stillUrl ?: detail.backdropUrl,
+                        releaseYear = extractReleaseYear(episode.airDate) ?: detail.releaseYear,
+                        rating = detail.rawRating,
+                        addedAtEpoch = System.currentTimeMillis(),
+                    ),
+                )
+                showStatusMessage("Saved $epTag to Watchlist")
+            }
+        }
+    }
+
+    fun toggleFavorite() {
+        val key = mediaKey
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { prefs ->
+                val updated = prefs.favoriteVodKeys.toMutableSet()
+                if (!updated.add(key)) {
+                    updated.remove(key)
+                }
+                prefs.copy(favoriteVodKeys = updated)
             }
         }
     }
@@ -530,7 +652,37 @@ class VodDetailViewModel internal constructor(
         )
     }
 
-    fun smartPlayEpisode(episode: VodEpisodeUi) {
+    fun startOverPrimary() {
+        val state = _uiState.value
+        val detail = state.detail ?: return
+        if (detail.mediaType == "tv") {
+            val targetEpisode = state.primaryEpisodeTarget ?: state.episodes.firstOrNull()
+            if (targetEpisode != null) {
+                smartPlayEpisode(targetEpisode, startFromBeginning = true)
+            } else {
+                findStreamsPrimary()
+            }
+            return
+        }
+        smartPlayInternal(
+            addonType = "movie",
+            imdbId = detail.imdbId,
+            season = null,
+            episode = null,
+            queryTitle = detail.title,
+            playbackTitle = detail.title,
+            playbackSubtitle = null,
+            playbackMediaKey = "movie:${detail.tmdbId}",
+            resumePositionMs = 0L,
+            backdropUrl = detail.backdropUrl,
+            nextEpisodeHint = null,
+        )
+    }
+
+    fun smartPlayEpisode(
+        episode: VodEpisodeUi,
+        startFromBeginning: Boolean = false,
+    ) {
         val state = _uiState.value
         val detail = state.detail ?: return
         if (!state.smartPlayEnabled) {
@@ -552,7 +704,11 @@ class VodDetailViewModel internal constructor(
             detail = detail,
             followingEpisodes = followingEpisodes,
         )
-        val resumeMs = episodeProgressMsByCoord[episode.seasonNumber to episode.episodeNumber] ?: 0L
+        val resumeMs = if (startFromBeginning) {
+            0L
+        } else {
+            episodeProgressMsByCoord[episode.seasonNumber to episode.episodeNumber] ?: 0L
+        }
         smartPlayInternal(
             addonType = "series",
             imdbId = detail.imdbId,
@@ -920,6 +1076,7 @@ class VodDetailViewModel internal constructor(
                     inProgressEpisodeSeason = latestEntry?.first?.second,
                     inProgressEpisodeNumber = latestEntry?.first?.third,
                     inProgressEpisodePositionMs = latestEntry?.second ?: 0L,
+                    episodeProgressMs = episodeProgressMsByCoord.toMap(),
                 )
             }
             val activeDetail = _uiState.value.detail
@@ -1248,8 +1405,7 @@ class VodDetailViewModel internal constructor(
                                         seasonNumber = seasonNum,
                                         episodeNumber = video.episode ?: (idx + 1),
                                         name = video.title.ifBlank { "Episode ${video.episode ?: (idx + 1)}" },
-                                        overview = video.overview?.takeIf { it.isNotBlank() }
-                                            ?: "Select to resolve BYO add-on streams for this episode.",
+                                        overview = TmdbDetailEnrichment.normalizeEpisodeOverview(video.overview),
                                         airDate = video.released?.takeIf { it.isNotBlank() },
                                         runtimeMinutes = null,
                                         stillUrl = video.thumbnail?.takeIf { it.isNotBlank() },
@@ -1308,6 +1464,19 @@ class VodDetailViewModel internal constructor(
             seasonTabs.size > 1 -> "${seasonTabs.size} Seasons"
             else -> null
         }
+        val extrasList = trailerKeys
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .mapIndexed { idx, key ->
+                VodExtraVideoUi(
+                    id = "stremio-tr-$idx-$key",
+                    name = if (idx == 0) "Official Trailer" else "Trailer ${idx + 1}",
+                    youtubeKey = key,
+                    typeLabel = "Trailer",
+                    official = idx == 0,
+                )
+            }
         return VodDetailContent(
             tmdbId = tmdbId.coerceAtLeast(0L),
             mediaType = mediaType,
@@ -1315,13 +1484,16 @@ class VodDetailViewModel internal constructor(
             overview = description?.takeIf { it.isNotBlank() } ?: "Loaded from your BYO Stremio add-on catalog.",
             posterUrl = poster?.takeIf { it.isNotBlank() },
             backdropUrl = background?.takeIf { it.isNotBlank() },
+            clearLogoUrl = logo?.takeIf { it.isNotBlank() },
             releaseYear = year,
             ratingLabel = parsedRating?.let(::formatTmdbRating),
             rawRating = parsedRating,
-            durationOrSeasonsLabel = seasonLabel,
+            durationOrSeasonsLabel = seasonLabel ?: runtime?.trim()?.takeIf { it.isNotEmpty() },
             genres = genres.filter { it.isNotBlank() }.take(4),
             imdbId = cleanImdb,
             seasons = seasonTabs,
+            trailerKey = extrasList.firstOrNull()?.youtubeKey,
+            extras = extrasList,
         )
     }
 
@@ -1468,6 +1640,14 @@ class VodDetailViewModel internal constructor(
                         isLoadingEpisodes = false,
                         episodesError = null,
                         episodes = mapped,
+                        focusedEpisodeId = if (it.selectedSeasonNumber == seasonNumber &&
+                            it.focusedEpisodeId != null &&
+                            mapped.any { ep -> ep.id == it.focusedEpisodeId }
+                        ) {
+                            it.focusedEpisodeId
+                        } else {
+                            mapped.firstOrNull()?.id
+                        },
                     )
                 }
                 if (autoOpenStreamPicker && !didAutoOpenPicker) {
@@ -1678,6 +1858,15 @@ class VodDetailViewModel internal constructor(
             currentTmdbId = id,
             fallbackMediaType = "movie",
         ).map { it.toVodPosterItem(forcedMediaType = it.mediaType ?: "movie") }
+        val extras = TmdbDetailEnrichment.extractExtraVideos(videos).map { v ->
+            VodExtraVideoUi(
+                id = v.id.ifBlank { v.key },
+                name = v.name.ifBlank { v.type.ifBlank { "Extra" } },
+                youtubeKey = v.key.trim(),
+                typeLabel = v.type.ifBlank { "Video" },
+                official = v.official,
+            )
+        }
         return VodDetailContent(
             tmdbId = id,
             mediaType = "movie",
@@ -1701,6 +1890,9 @@ class VodDetailViewModel internal constructor(
             moreLikeThis = moreLikeThis,
             collectionId = belongsToCollection?.id?.takeIf { it > 0L },
             collectionName = belongsToCollection?.name?.takeIf { it.isNotBlank() },
+            networkLabel = productionCompanies.firstOrNull { it.name.isNotBlank() }?.name?.trim(),
+            contentRating = TmdbDetailEnrichment.extractMovieCertification(releaseDates),
+            extras = extras,
         )
     }
 
@@ -1737,6 +1929,15 @@ class VodDetailViewModel internal constructor(
             currentTmdbId = id,
             fallbackMediaType = "tv",
         ).map { it.toVodPosterItem(forcedMediaType = it.mediaType ?: "tv") }
+        val extras = TmdbDetailEnrichment.extractExtraVideos(videos).map { v ->
+            VodExtraVideoUi(
+                id = v.id.ifBlank { v.key },
+                name = v.name.ifBlank { v.type.ifBlank { "Extra" } },
+                youtubeKey = v.key.trim(),
+                typeLabel = v.type.ifBlank { "Video" },
+                official = v.official,
+            )
+        }
         return VodDetailContent(
             tmdbId = id,
             mediaType = "tv",
@@ -1759,6 +1960,10 @@ class VodDetailViewModel internal constructor(
             ),
             cast = cast,
             moreLikeThis = moreLikeThis,
+            networkLabel = networks.firstOrNull { it.name.isNotBlank() }?.name?.trim(),
+            contentRating = TmdbDetailEnrichment.extractTvContentRating(contentRatings),
+            episodeRuntimeMinutes = episodeRunTime.firstOrNull { it > 0 },
+            extras = extras,
         )
     }
 
@@ -1768,7 +1973,7 @@ class VodDetailViewModel internal constructor(
             seasonNumber = seasonNumber,
             episodeNumber = episodeNumber,
             name = name.ifBlank { "Episode $episodeNumber" },
-            overview = overview?.takeIf { it.isNotBlank() } ?: "Select to resolve BYO add-on streams for this episode.",
+            overview = TmdbDetailEnrichment.normalizeEpisodeOverview(overview),
             airDate = airDate?.takeIf { it.isNotBlank() },
             runtimeMinutes = runtime?.takeIf { it > 0 },
             stillUrl = stillUrl,

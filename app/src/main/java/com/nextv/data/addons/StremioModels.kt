@@ -62,6 +62,9 @@ data class StremioMetaDetail(
     val imdbRating: String? = null,
     val genres: List<String> = emptyList(),
     val videos: List<StremioVideoItem> = emptyList(),
+    val logo: String? = null,
+    val runtime: String? = null,
+    val trailerKeys: List<String> = emptyList(),
 )
 
 data class StremioStream(

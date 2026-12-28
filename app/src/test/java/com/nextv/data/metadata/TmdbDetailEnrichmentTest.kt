@@ -31,7 +31,7 @@ class TmdbDetailEnrichmentTest {
             when (request.url.encodedPath) {
                 "/3/movie/500" -> {
                     assertEquals(
-                        TmdbApiClient.DETAIL_APPEND_TO_RESPONSE,
+                        TmdbApiClient.MOVIE_DETAIL_APPEND_TO_RESPONSE,
                         request.url.parameters["append_to_response"],
                     )
                     assertEquals("en,null", request.url.parameters["include_image_language"])
@@ -231,6 +231,77 @@ class TmdbDetailEnrichmentTest {
         val cached = client.getPersonFilmography("v3_key", 42L)
         assertEquals("Elena Rostova", cached?.name)
         assertEquals(1, requests.get())
+    }
+
+    @Test
+    fun tvDetail_extractsNetworkContentRatingExtrasEpisodeFallbackAndCachesSeason() = runTest {
+        val requests = AtomicInteger(0)
+        val client = createClient { request ->
+            requests.incrementAndGet()
+            when (request.url.encodedPath) {
+                "/3/tv/777" -> {
+                    assertEquals(
+                        TmdbApiClient.TV_DETAIL_APPEND_TO_RESPONSE,
+                        request.url.parameters["append_to_response"],
+                    )
+                    respondJson(
+                        """
+                        {
+                          "id": 777,
+                          "name": "Meridian",
+                          "networks": [{"id": 49, "name": "HBO"}],
+                          "episode_run_time": [58],
+                          "content_ratings": {
+                            "results": [
+                              {"iso_3166_1": "DE", "rating": "16"},
+                              {"iso_3166_1": "US", "rating": "TV-MA"}
+                            ]
+                          },
+                          "videos": {
+                            "results": [
+                              {"id": "v_bts", "key": "yt_bts", "name": "Inside Episode 1", "site": "YouTube", "type": "Behind the Scenes", "official": true},
+                              {"id": "v_tr", "key": "yt_tr", "name": "Official Trailer", "site": "YouTube", "type": "Trailer", "official": true},
+                              {"id": "v_tr_dup", "key": "yt_tr", "name": "Official Trailer Dup", "site": "YouTube", "type": "Trailer", "official": true},
+                              {"id": "v_vimeo", "key": "vm_1", "name": "Vimeo Clip", "site": "Vimeo", "type": "Clip", "official": true}
+                            ]
+                          }
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                "/3/tv/777/season/1" -> respondJson(
+                    """
+                    {
+                      "id": 100,
+                      "name": "Season 1",
+                      "season_number": 1,
+                      "episodes": [
+                        {"id": 1, "episode_number": 1, "season_number": 1, "name": "Ep 1", "overview": "First episode synopsis."},
+                        {"id": 2, "episode_number": 2, "season_number": 1, "name": "Ep 2", "overview": "   "}
+                      ]
+                    }
+                    """.trimIndent(),
+                )
+                else -> respond("Not Found", HttpStatusCode.NotFound)
+            }
+        }
+
+        val tv = client.getTvDetail("v3_key", 777L)
+        assertEquals("HBO", tv.networks.first().name)
+        assertEquals("TV-MA", TmdbDetailEnrichment.extractTvContentRating(tv.contentRatings))
+        assertEquals(listOf("yt_tr", "yt_bts"), TmdbDetailEnrichment.extractExtraVideos(tv.videos).map { it.key })
+
+        val season1 = client.getSeasonDetail("v3_key", 777L, 1)
+        assertEquals("First episode synopsis.", TmdbDetailEnrichment.normalizeEpisodeOverview(season1.episodes[0].overview))
+        assertEquals(
+            TmdbDetailEnrichment.NO_EPISODE_DESCRIPTION,
+            TmdbDetailEnrichment.normalizeEpisodeOverview(season1.episodes[1].overview),
+        )
+        assertEquals(2, requests.get())
+
+        // Second call hits bounded in-memory seasonDetailCache
+        client.getSeasonDetail("v3_key", 777L, 1)
+        assertEquals(2, requests.get())
     }
 
     private fun createClient(

@@ -35,3 +35,19 @@ fun normalizeVodMediaType(rawType: String): String =
 
 fun vodMediaKey(mediaType: String, tmdbId: Long): String =
     "${normalizeVodMediaType(mediaType)}:$tmdbId"
+
+fun vodParentSeriesKey(tmdbId: Long): String = "tv:$tmdbId"
+
+fun vodEpisodeWatchlistKey(tmdbId: Long, seasonNumber: Int, episodeNumber: Int): String =
+    vodEpisodeWatchlistKeyForSeriesKey(vodParentSeriesKey(tmdbId), seasonNumber, episodeNumber)
+
+fun vodEpisodeWatchlistKeyForSeriesKey(
+    seriesMediaKey: String,
+    seasonNumber: Int,
+    episodeNumber: Int,
+): String = "$seriesMediaKey:s$seasonNumber:e$episodeNumber"
+
+fun isEpisodeWatchlistKey(mediaKey: String): Boolean =
+    (mediaKey.startsWith("tv:") || mediaKey.startsWith("stremio:tv:")) &&
+        mediaKey.contains(":s") &&
+        mediaKey.contains(":e")

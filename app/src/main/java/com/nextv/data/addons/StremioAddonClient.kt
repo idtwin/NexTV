@@ -210,9 +210,14 @@ class StremioAddonClient @Inject constructor(
                 season = vObj.optInt("season"),
                 episode = vObj.optInt("episode") ?: vObj.optInt("number"),
                 released = vObj.optStr("released"),
-                overview = vObj.optStr("overview"),
+                overview = vObj.optStr("overview") ?: vObj.optStr("description"),
                 thumbnail = vObj.optStr("thumbnail"),
             )
+        }.orEmpty()
+
+        val trailerKeys = (meta["trailers"] as? JsonArray)?.mapNotNull { element ->
+            val tObj = element as? JsonObject ?: return@mapNotNull null
+            tObj.optStr("source")
         }.orEmpty()
 
         return StremioMetaDetail(
@@ -226,6 +231,9 @@ class StremioAddonClient @Inject constructor(
             imdbRating = meta.optStr("imdbRating"),
             genres = genres,
             videos = videos,
+            logo = meta.optStr("logo"),
+            runtime = meta.optStr("runtime"),
+            trailerKeys = trailerKeys,
         )
     }
 

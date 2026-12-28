@@ -813,6 +813,124 @@ class VodDetailViewModelTest {
         assertNull(loaded.collection)
     }
 
+    @Test
+    fun seriesDetail_watchlistDefaultsToSeries_supportsOptionalEpisodeSave_andUpdatesPreviewOnFocus() = runBlocking {
+        // Pre-seed legacy/existing episode-level watchlist row for backwards compatibility
+        database.vodFavoriteDao().upsert(
+            com.nextv.data.db.entity.VodFavoriteEntity(
+                mediaKey = com.nextv.data.db.entity.vodEpisodeWatchlistKey(303L, 1, 1),
+                tmdbId = 303L,
+                mediaType = "tv",
+                title = "Black Signal • S1 E1 • Pilot",
+                addedAtEpoch = 1_700_000_000L,
+            ),
+        )
+
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/3/tv/303" -> respondJson(
+                        """
+                        {
+                          "id": 303,
+                          "name": "Black Signal",
+                          "overview": "Deep-space thriller.",
+                          "first_air_date": "2026-02-01",
+                          "number_of_seasons": 2,
+                          "networks": [{"id": 1, "name": "HBO"}],
+                          "episode_run_time": [52],
+                          "content_ratings": {"results": [{"iso_3166_1": "US", "rating": "TV-MA"}]},
+                          "external_ids": {"imdb_id": "tt1112223"},
+                          "seasons": [
+                            {"id": 1, "name": "Season 1", "season_number": 1, "episode_count": 2},
+                            {"id": 2, "name": "Season 2", "season_number": 2, "episode_count": 1}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    "/3/tv/303/season/1" -> respondJson(
+                        """
+                        {
+                          "id": 1,
+                          "name": "Season 1",
+                          "season_number": 1,
+                          "episodes": [
+                            {"id": 3001, "name": "Pilot", "episode_number": 1, "season_number": 1, "overview": "Opening episode plot.", "runtime": 54},
+                            {"id": 3002, "name": "Static", "episode_number": 2, "season_number": 1, "overview": "", "runtime": 49}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonRepo = AddonRepository(database.addonDao(), StremioAddonClient(mockHttp, json), json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key"))
+
+        val viewModel = VodDetailViewModel(
+            tmdbId = 303L,
+            rawMediaType = "tv",
+            tmdbApiClient = tmdbClient,
+            addonRepository = addonRepo,
+            realDebridResolver = rdResolver,
+            vaultRepository = vault,
+            vodFavoriteDao = database.vodFavoriteDao(),
+            addonDao = database.addonDao(),
+        )
+
+        val loaded = withTimeout(5_000L) {
+            viewModel.uiState.first {
+                it.detail != null && it.episodes.size == 2 && it.savedEpisodeWatchlistKeys.isNotEmpty()
+            }
+        }
+        assertEquals("HBO", loaded.detail?.networkLabel)
+        assertEquals("TV-MA", loaded.detail?.contentRating)
+        assertEquals("2 Seasons Available", loaded.seasonAvailabilityLabel)
+        assertEquals("Opening episode plot.", loaded.episodes[0].overview)
+        assertEquals(com.nextv.data.metadata.TmdbDetailEnrichment.NO_EPISODE_DESCRIPTION, loaded.episodes[1].overview)
+        // Existing episode-level row is visible without marking whole series as in-watchlist
+        assertFalse(loaded.isInWatchlist)
+        assertTrue("tv:303:s1:e1" in loaded.savedEpisodeWatchlistKeys)
+
+        // Focusing episode 2 updates active preview episode dynamically
+        viewModel.onEpisodeFocused(loaded.episodes[1])
+        val focusedState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.focusedEpisodeId == 3002L }
+        }
+        assertEquals("Static", focusedState.activePreviewEpisode?.name)
+
+        // Primary toggleWatchlist saves parent Series key ("tv:303")
+        viewModel.toggleWatchlist()
+        val seriesSaved = withTimeout(5_000L) {
+            viewModel.uiState.first { it.isInWatchlist }
+        }
+        assertTrue(seriesSaved.isInWatchlist)
+        assertNotNull(database.vodFavoriteDao().getByMediaKey("tv:303"))
+
+        // Secondary toggleEpisodeWatchlist saves optional episode row without touching parent Series
+        viewModel.toggleEpisodeWatchlist(loaded.episodes[1])
+        val ep2Saved = withTimeout(5_000L) {
+            viewModel.uiState.first { "tv:303:s1:e2" in it.savedEpisodeWatchlistKeys }
+        }
+        assertTrue(ep2Saved.isInWatchlist)
+        assertTrue("tv:303:s1:e2" in ep2Saved.savedEpisodeWatchlistKeys)
+
+        // Favorite heart persists in PlaybackPrefs
+        assertFalse(viewModel.uiState.value.isFavorited)
+        viewModel.toggleFavorite()
+        val favState = withTimeout(5_000L) {
+            viewModel.uiState.first { it.isFavorited }
+        }
+        assertTrue(favState.isFavorited)
+    }
+
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =
         respond(
             content = body,
@@ -841,6 +959,8 @@ class VodDetailViewModelTest {
         override suspend fun addAddonManifestUrl(rawUrl: String) = Unit
         override suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = Unit
         override suspend fun removeAddon(addonId: String, manifestUrl: String) = Unit
-        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) = Unit
+        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+            prefsFlow.value = transform(prefsFlow.value)
+        }
     }
 }

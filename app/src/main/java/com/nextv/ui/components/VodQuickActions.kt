@@ -165,9 +165,14 @@ fun VodQuickActionsSheet(
     onOpenDetails: () -> Unit,
     onToggleWatched: () -> Unit,
     onToggleWatchlist: () -> Unit,
+    isEpisodeInWatchlist: Boolean = false,
+    onToggleEpisodeWatchlist: (() -> Unit)? = null,
     onRemoveFromContinueWatching: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    val isTvEpisodeTarget = target.mediaType == "tv" &&
+        target.seasonNumber != null &&
+        target.episodeNumber != null
     val options = buildList {
         add(
             ObsidianActionSheetOption(
@@ -196,10 +201,26 @@ fun VodQuickActionsSheet(
             )
             add(
                 ObsidianActionSheetOption(
-                    label = if (isInWatchlist) "Remove from Watchlist" else "Add to Watchlist",
+                    label = if (isInWatchlist) {
+                        if (isTvEpisodeTarget) "Remove Series from Watchlist" else "Remove from Watchlist"
+                    } else {
+                        if (isTvEpisodeTarget) "Add Series to Watchlist" else "Add to Watchlist"
+                    },
                     onClick = onToggleWatchlist,
                 ),
             )
+            if (isTvEpisodeTarget && onToggleEpisodeWatchlist != null) {
+                add(
+                    ObsidianActionSheetOption(
+                        label = if (isEpisodeInWatchlist) {
+                            "Remove Episode from Watchlist"
+                        } else {
+                            "Save This Episode Only"
+                        },
+                        onClick = onToggleEpisodeWatchlist,
+                    ),
+                )
+            }
         }
         if (target.continueWatchingMediaKey != null && onRemoveFromContinueWatching != null) {
             add(

@@ -48,6 +48,10 @@ class TmdbApiClient internal constructor(
     private val backdropCache = ConcurrentHashMap<String, String>()
     private val collectionCache = ConcurrentHashMap<Long, TmdbCollectionDetailDto>()
     private val personFilmographyCache = ConcurrentHashMap<Long, TmdbPersonDetailDto>()
+    private val seasonDetailCache = object : LinkedHashMap<String, TmdbSeasonDetailDto>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TmdbSeasonDetailDto>?): Boolean =
+            size > MAX_SEASON_CACHE_ENTRIES
+    }
 
     fun isBearerCredential(apiKeyOrToken: String): Boolean {
         val trimmed = apiKeyOrToken.trim()
@@ -338,7 +342,7 @@ class TmdbApiClient internal constructor(
     ): TmdbMovieDetailDto {
         val params = if (includeEnrichment) {
             mapOf(
-                "append_to_response" to DETAIL_APPEND_TO_RESPONSE,
+                "append_to_response" to MOVIE_DETAIL_APPEND_TO_RESPONSE,
                 "include_image_language" to "en,null",
             )
         } else {
@@ -367,7 +371,7 @@ class TmdbApiClient internal constructor(
     ): TmdbTvDetailDto {
         val params = if (includeEnrichment) {
             mapOf(
-                "append_to_response" to DETAIL_APPEND_TO_RESPONSE,
+                "append_to_response" to TV_DETAIL_APPEND_TO_RESPONSE,
                 "include_image_language" to "en,null",
             )
         } else {
@@ -394,11 +398,19 @@ class TmdbApiClient internal constructor(
         tvId: Long,
         seasonNumber: Int,
     ): TmdbSeasonDetailDto {
+        val cacheKey = "$tvId:$seasonNumber"
+        synchronized(seasonDetailCache) {
+            seasonDetailCache[cacheKey]?.let { return it }
+        }
         val body = executeGet(
             credential = apiKeyOrToken,
             path = "/tv/$tvId/season/$seasonNumber",
         )
-        return decodeJson(body)
+        val dto = decodeJson<TmdbSeasonDetailDto>(body)
+        synchronized(seasonDetailCache) {
+            seasonDetailCache[cacheKey] = dto
+        }
+        return dto
     }
 
     suspend fun getClearLogoUrl(
@@ -634,6 +646,9 @@ class TmdbApiClient internal constructor(
         const val DEFAULT_BASE_URL = "https://api.themoviedb.org/3"
         const val DEFAULT_TOP_RATED_VOTE_COUNT = 150
         const val DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images"
+        const val MOVIE_DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images,release_dates"
+        const val TV_DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images,content_ratings"
+        const val MAX_SEASON_CACHE_ENTRIES = 40
     }
 }
 
