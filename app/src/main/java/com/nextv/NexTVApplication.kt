@@ -10,8 +10,10 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.allowRgb565
 import coil3.request.crossfade
+import com.nextv.data.cache.StartupWarmupCoordinator
 import com.nextv.data.metadata.TmdbBaseUrlProvider
 import dagger.hilt.android.HiltAndroidApp
+import javax.inject.Inject
 
 /**
  * Root application class configuring Hilt dependency injection and bounded Coil 3 TV caching.
@@ -19,9 +21,13 @@ import dagger.hilt.android.HiltAndroidApp
 @HiltAndroidApp
 class NexTVApplication : Application(), SingletonImageLoader.Factory {
 
+    @Inject
+    lateinit var startupWarmupCoordinator: StartupWarmupCoordinator
+
     override fun onCreate() {
         super.onCreate()
         TmdbBaseUrlProvider.configureForDebug(filesDir)
+        startupWarmupCoordinator.preloadDiskSnapshotsAsync()
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =

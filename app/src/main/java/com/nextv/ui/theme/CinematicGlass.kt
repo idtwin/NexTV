@@ -1,7 +1,8 @@
 package com.nextv.ui.theme
 
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -54,6 +55,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.WatchedCornerBadge
+import com.nextv.ui.components.rememberPosterThumbnailImageRequest
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
 import kotlin.math.pow
@@ -68,8 +70,8 @@ object CinematicGlass {
     val RailFillExpanded = Color(0xEB101216)
     val TopPillFill = Color(0xCC121418)
     val PrimaryCtaFill = Color(0xFFF5F7FA)
-    val GlassButtonFill = Color(0xB816181E)
-    val GlassButtonSelectedFill = Color(0xD6222630)
+    val GlassButtonFill = Color(0xA8101216)
+    val GlassButtonSelectedFill = Color(0xCC222630)
     val GlassButtonFocusedFill = Color(0x2EFFFFFF)
     val GlassPillFill = Color(0x18FFFFFF)
     val GlassPillSelected = Color(0x24FFFFFF)
@@ -78,15 +80,18 @@ object CinematicGlass {
     val GlassBorderButton = Color(0x26FFFFFF)
     val GlassBorderStrong = Color(0x38FFFFFF)
     val GlassDrawerFill = Color(0xF5101216)
-    val GlassSurfaceCard = Color(0xCC121418)
-    val GlassSurfaceCardFocused = Color(0xE61B1E24)
+    val GlassSurfaceCard = Color(0xB3101216)
+    val GlassSurfaceCardFocused = Color(0xE01B1E24)
     val MutedMeta = Color(0xFF8E94A0)
+
+    /** Strictly non-overshooting ease-out curve shared across all focus, rail, and shelf motion. */
+    val SmoothDecelEasing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
     val GlassGlowPrimary = Color.White.copy(alpha = 0.28f)
     val GlassGlowSecondary = Color.White.copy(alpha = 0.22f)
 
     val TopLitGlassBorderBrush: Brush = Brush.verticalGradient(
-        listOf(Color(0x38FFFFFF), Color(0x14FFFFFF), Color(0x0AFFFFFF)),
+        listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.07f), Color.White.copy(alpha = 0.04f)),
     )
     val TopLitGlassBorderStrongBrush: Brush = Brush.verticalGradient(
         listOf(Color(0x52FFFFFF), Color(0x22FFFFFF), Color(0x12FFFFFF)),
@@ -149,29 +154,31 @@ fun Modifier.appleTvFocusBloom(
     maxAlpha: Float = 0.22f,
     spread: Dp = 9.dp,
     ambientUnfocusedAlpha: Float = 0f,
+    durationMillis: Int = 150,
 ): Modifier = composed {
-    val springSpec = remember {
-        spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+    val animSpec = remember(durationMillis) {
+        tween<Float>(durationMillis = durationMillis, easing = CinematicGlass.SmoothDecelEasing)
     }
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isFocused) focusedScale else 1f,
-        animationSpec = springSpec,
+        animationSpec = animSpec,
         label = "appleTvFocusScale",
     )
-    val glowFactor by animateFloatAsState(
+    val glowFactorState = animateFloatAsState(
         targetValue = if (isFocused) 1f else 0f,
-        animationSpec = springSpec,
+        animationSpec = animSpec,
         label = "appleTvFocusGlow",
     )
 
     this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
             clip = false
         }
         .drawBehind {
-            val effectiveAlpha = ambientUnfocusedAlpha + (maxAlpha - ambientUnfocusedAlpha) * glowFactor
+            val effectiveAlpha = ambientUnfocusedAlpha + (maxAlpha - ambientUnfocusedAlpha) * glowFactorState.value
             if (effectiveAlpha <= 0.004f) return@drawBehind
             val baseCornerPx = cornerRadius.toPx()
             val spreadPx = spread.toPx()
@@ -418,6 +425,7 @@ fun CinematicPosterCard(
     isWatched: Boolean = false,
     newEpisodeCount: Int = 0,
     progressFraction: Float = 0f,
+    unfocusedVeilAlpha: Float = 0f,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
@@ -434,6 +442,7 @@ fun CinematicPosterCard(
                 focusedScale = 1.04f,
                 maxAlpha = 0.24f,
                 spread = 10.dp,
+                durationMillis = 100,
             )
             .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = CinematicGlass.PosterShape),
@@ -466,9 +475,10 @@ fun CinematicPosterCard(
                     .background(CinematicGlass.AmbientObsidianBackdrop),
                 contentAlignment = Alignment.Center,
             ) {
-                if (cleanUrl != null) {
+                val posterRequest = rememberPosterThumbnailImageRequest(cleanUrl)
+                if (posterRequest != null) {
                     AsyncImage(
-                        model = cleanUrl,
+                        model = posterRequest,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
@@ -500,6 +510,16 @@ fun CinematicPosterCard(
                         )
                     }
                 }
+            }
+
+            // Lightweight obsidian veil for calm unfocused hierarchy (zero offscreen saveLayer)
+            val clampedVeil = unfocusedVeilAlpha.coerceIn(0f, 0.7f)
+            if (!isFocused && clampedVeil > 0.004f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(CinematicGlass.ObsidianGround.copy(alpha = clampedVeil)),
+                )
             }
 
             // Top corner status badges only (redundant MOVIE / SERIES / RD badges removed)

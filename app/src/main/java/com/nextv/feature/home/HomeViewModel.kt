@@ -4,6 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
+import com.nextv.data.cache.HomeCatalogSnapshot
+import com.nextv.data.cache.MAX_SNAPSHOT_HOME_ITEMS
+import com.nextv.data.cache.StartupConfigFingerprint
+import com.nextv.data.cache.StartupSnapshotCache
+import com.nextv.data.cache.WarmHomeCatalog
+import com.nextv.data.cache.WarmTabStateStore
+import com.nextv.data.cache.toCachedVodCard
+import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
@@ -39,6 +47,7 @@ import com.nextv.player.ui.CurtainLoadStage
 import com.nextv.ui.components.VodQuickActionTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -48,9 +57,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 data class HomeLiveHero(
@@ -197,12 +208,19 @@ private data class ContinueWatchingArtwork(
 
 private data class HomeTmdbCacheState(
     val keyFingerprint: String = "",
+    val configFingerprint: String = "",
+    val cachedAtEpochMs: Long = 0L,
     val filterState: VodFilterState = VodFilterState(),
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
     val items: List<HomeOnDemandItem> = emptyList(),
     val topMovieBackdropUrl: String? = null,
     val topMovieOverview: String? = null,
+)
+
+private data class HomeConfigKey(
+    val tmdbApiKey: String,
+    val configFingerprint: String,
 )
 
 private data class HomeInteractiveOverlay(
@@ -230,7 +248,12 @@ class HomeViewModel internal constructor(
     iptvSourceDao: IptvSourceDao? = null,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
+    private val startupSnapshotCache: StartupSnapshotCache? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
+    private val addonDao: AddonDao? = null,
 ) : ViewModel() {
+
+    private val iptvSourceDaoRef: IptvSourceDao? = iptvSourceDao
 
     @Inject
     constructor(
@@ -245,6 +268,9 @@ class HomeViewModel internal constructor(
         epgQueryHelper: EpgQueryHelper,
         watchTrackingRepository: WatchTrackingRepository,
         smartVodPlaybackResolver: SmartVodPlaybackResolver,
+        startupSnapshotCache: StartupSnapshotCache,
+        warmTabStateStore: WarmTabStateStore,
+        addonDao: AddonDao,
     ) : this(
         channelDao = channelDao,
         epgProgramDao = epgProgramDao,
@@ -258,17 +284,41 @@ class HomeViewModel internal constructor(
         iptvSourceDao = iptvSourceDao,
         watchTrackingRepository = watchTrackingRepository,
         smartVodPlaybackResolver = smartVodPlaybackResolver,
+        startupSnapshotCache = startupSnapshotCache,
+        warmTabStateStore = warmTabStateStore,
+        addonDao = addonDao,
     )
 
-    private val tmdbCacheState = MutableStateFlow(HomeTmdbCacheState())
+    private val initialWarmCatalog = warmTabStateStore?.getHomeCatalog()
+    private val tmdbCacheState = MutableStateFlow(
+        if (initialWarmCatalog != null && initialWarmCatalog.items.isNotEmpty()) {
+            HomeTmdbCacheState(
+                configFingerprint = initialWarmCatalog.configFingerprint,
+                cachedAtEpochMs = initialWarmCatalog.cachedAtEpochMs,
+                isLoading = false,
+                errorMessage = null,
+                items = initialWarmCatalog.items,
+                topMovieBackdropUrl = initialWarmCatalog.topMovieBackdropUrl,
+                topMovieOverview = initialWarmCatalog.topMovieOverview,
+            )
+        } else {
+            HomeTmdbCacheState()
+        },
+    )
     private val selectedSpotlightKey = MutableStateFlow<String?>(null)
     private val activeFilterState = MutableStateFlow(VodFilterState())
     private val smartPlayCurtainFlow = MutableStateFlow<SmartPlayCurtainUi?>(null)
     private val pendingPlaybackFlow = MutableStateFlow<PlaybackRequest.VodStream?>(null)
     private val pendingDetailFallbackFlow = MutableStateFlow<Pair<Long, String>?>(null)
     private val pendingPickerDetailFlow = MutableStateFlow<Pair<Long, String>?>(null)
-    private val continueWatchingArtworkFlow = MutableStateFlow<Map<String, ContinueWatchingArtwork>>(emptyMap())
+    private val continueWatchingArtworkFlow = MutableStateFlow(
+        warmTabStateStore?.getContinueWatchingArtwork()?.mapValues { (_, pair) ->
+            ContinueWatchingArtwork(clearLogoUrl = pair.first, backdropUrl = pair.second)
+        } ?: emptyMap(),
+    )
     private val spotlightTrailerFlow = MutableStateFlow<Pair<String, String?>?>(null)
+    @Volatile
+    private var currentConfigFingerprint: String = initialWarmCatalog?.configFingerprint.orEmpty()
     private var fetchJob: Job? = null
     private var smartPlayJob: Job? = null
     private var trailerJob: Job? = null
@@ -276,21 +326,64 @@ class HomeViewModel internal constructor(
 
     init {
         viewModelScope.launch {
-            vaultRepository.secrets
-                .map { it.tmdbApiKey.trim() }
+            combine(
+                vaultRepository.secrets,
+                addonDao?.getEnabled() ?: flowOf(emptyList()),
+                iptvSourceDaoRef?.getAll() ?: flowOf(emptyList()),
+            ) { secrets, enabledAddons, sources ->
+                val fingerprint = StartupConfigFingerprint.fromSecrets(
+                    secrets = secrets,
+                    enabledAddonManifestUrls = if (addonDao != null) {
+                        enabledAddons.map { it.manifestUrl }
+                    } else {
+                        null
+                    },
+                    roomSourceKeys = if (iptvSourceDaoRef != null) {
+                        sources.map { "${it.id}:${it.profileId.orEmpty()}:${it.type}:${it.isEnabled}" }
+                    } else {
+                        null
+                    },
+                )
+                HomeConfigKey(
+                    tmdbApiKey = secrets.tmdbApiKey.trim(),
+                    configFingerprint = fingerprint,
+                )
+            }
                 .distinctUntilChanged()
-                .collect { key ->
+                .collect { config ->
+                    val key = config.tmdbApiKey
+                    val fingerprint = config.configFingerprint
+                    warmTabStateStore?.invalidateIfFingerprintChanged(fingerprint)
+                    val prevFingerprint = currentConfigFingerprint
+                    currentConfigFingerprint = fingerprint
                     if (key.isEmpty()) {
                         fetchJob?.cancel()
-                        tmdbCacheState.value = HomeTmdbCacheState(filterState = activeFilterState.value)
+                        tmdbCacheState.value = HomeTmdbCacheState(
+                            configFingerprint = fingerprint,
+                            filterState = activeFilterState.value,
+                        )
                     } else {
                         val filter = activeFilterState.value
-                        val current = tmdbCacheState.value
-                        if (current.keyFingerprint != key ||
-                            current.filterState != filter ||
-                            (current.items.isEmpty() && current.errorMessage != null)
-                        ) {
-                            launchFetch(apiKey = key, filter = filter)
+                        if (filter.isDefault) {
+                            hydrateDefaultAndRevalidate(
+                                apiKey = key,
+                                configFingerprint = fingerprint,
+                                previousFingerprint = prevFingerprint,
+                            )
+                        } else {
+                            val current = tmdbCacheState.value
+                            if (current.keyFingerprint != key ||
+                                current.configFingerprint != fingerprint ||
+                                current.filterState != filter ||
+                                (current.items.isEmpty() && current.errorMessage != null)
+                            ) {
+                                launchFetch(
+                                    apiKey = key,
+                                    filter = filter,
+                                    configFingerprint = fingerprint,
+                                    isQuietBackgroundRefresh = false,
+                                )
+                            }
                         }
                     }
                 }
@@ -613,10 +706,15 @@ class HomeViewModel internal constructor(
             pendingPickerDetail = pickerDetail,
             spotlightTrailerKey = activeSpotlightTrailerKey,
         )
+    }.onEach { state ->
+        val fp = currentConfigFingerprint
+        if (fp.isNotBlank()) {
+            warmTabStateStore?.saveHomeUiState(fp, state)
+        }
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = HomeUiState(),
+        initialValue = warmTabStateStore?.getHomeUiState() ?: HomeUiState(),
     )
 
     fun selectSpotlight(itemKey: String) {
@@ -913,6 +1011,9 @@ class HomeViewModel internal constructor(
             }
             if (updates.isNotEmpty()) {
                 continueWatchingArtworkFlow.value = continueWatchingArtworkFlow.value + updates
+                warmTabStateStore?.putContinueWatchingArtwork(
+                    updates.mapValues { (_, art) -> art.clearLogoUrl to art.backdropUrl },
+                )
             }
         }
     }
@@ -948,7 +1049,21 @@ class HomeViewModel internal constructor(
         viewModelScope.launch {
             val key = vaultRepository.currentSecrets().tmdbApiKey.trim()
             if (key.isNotEmpty()) {
-                launchFetch(apiKey = key, filter = filter)
+                val fp = currentConfigFingerprint.ifBlank { computeCurrentConfigFingerprint() }
+                if (filter.isDefault) {
+                    hydrateDefaultAndRevalidate(
+                        apiKey = key,
+                        configFingerprint = fp,
+                        previousFingerprint = fp,
+                    )
+                } else {
+                    launchFetch(
+                        apiKey = key,
+                        filter = filter,
+                        configFingerprint = fp,
+                        isQuietBackgroundRefresh = false,
+                    )
+                }
             }
         }
     }
@@ -961,9 +1076,113 @@ class HomeViewModel internal constructor(
         viewModelScope.launch {
             val key = vaultRepository.currentSecrets().tmdbApiKey.trim()
             if (key.isNotEmpty()) {
-                launchFetch(apiKey = key, filter = activeFilterState.value)
+                val fp = currentConfigFingerprint.ifBlank { computeCurrentConfigFingerprint() }
+                val hasItems = tmdbCacheState.value.items.isNotEmpty() &&
+                    tmdbCacheState.value.filterState == activeFilterState.value
+                launchFetch(
+                    apiKey = key,
+                    filter = activeFilterState.value,
+                    configFingerprint = fp,
+                    isQuietBackgroundRefresh = hasItems,
+                )
             }
         }
+    }
+
+    private suspend fun computeCurrentConfigFingerprint(): String {
+        val secrets = vaultRepository.currentSecrets()
+        return StartupConfigFingerprint.fromSecrets(
+            secrets = secrets,
+            enabledAddonManifestUrls = addonDao?.getEnabledOnce()?.map { it.manifestUrl },
+            roomSourceKeys = iptvSourceDaoRef?.getAllOnce()?.map {
+                "${it.id}:${it.profileId.orEmpty()}:${it.type}:${it.isEnabled}"
+            },
+        )
+    }
+
+    private suspend fun hydrateDefaultAndRevalidate(
+        apiKey: String,
+        configFingerprint: String,
+        previousFingerprint: String,
+    ) {
+        val defaultFilter = VodFilterState()
+        val existingState = tmdbCacheState.value
+        val existingMatches = existingState.configFingerprint == configFingerprint &&
+            existingState.filterState.isDefault &&
+            existingState.items.isNotEmpty()
+
+        val hydrated = if (existingMatches) {
+            WarmHomeCatalog(
+                configFingerprint = configFingerprint,
+                items = existingState.items,
+                topMovieBackdropUrl = existingState.topMovieBackdropUrl,
+                topMovieOverview = existingState.topMovieOverview,
+                cachedAtEpochMs = existingState.cachedAtEpochMs,
+            )
+        } else {
+            val fromWarm = warmTabStateStore?.getHomeCatalog(configFingerprint)
+            if (fromWarm != null && fromWarm.items.isNotEmpty()) {
+                fromWarm
+            } else {
+                val disk = withContext(Dispatchers.IO) {
+                    startupSnapshotCache?.readHomeCatalog(configFingerprint)
+                }
+                if (disk != null && disk.payload.items.isNotEmpty()) {
+                    val mapped = WarmHomeCatalog(
+                        configFingerprint = configFingerprint,
+                        items = disk.payload.items.map { it.toHomeOnDemandItem() },
+                        topMovieBackdropUrl = disk.payload.topMovieBackdropUrl,
+                        topMovieOverview = disk.payload.topMovieOverview,
+                        cachedAtEpochMs = disk.cachedAtEpochMs,
+                    )
+                    warmTabStateStore?.saveHomeCatalog(mapped)
+                    mapped
+                } else {
+                    null
+                }
+            }
+        }
+
+        if (hydrated != null && hydrated.items.isNotEmpty()) {
+            val updatedState = HomeTmdbCacheState(
+                keyFingerprint = apiKey,
+                configFingerprint = configFingerprint,
+                cachedAtEpochMs = hydrated.cachedAtEpochMs,
+                filterState = defaultFilter,
+                isLoading = false,
+                errorMessage = null,
+                items = hydrated.items,
+                topMovieBackdropUrl = hydrated.topMovieBackdropUrl,
+                topMovieOverview = hydrated.topMovieOverview,
+            )
+            if (!existingMatches || existingState.keyFingerprint != apiKey || existingState.isLoading) {
+                tmdbCacheState.value = updatedState
+            }
+            val isFresh = (nowProvider() - hydrated.cachedAtEpochMs) in 0L until HOME_REFRESH_TTL_MS
+            if (!isFresh) {
+                launchFetch(
+                    apiKey = apiKey,
+                    filter = defaultFilter,
+                    configFingerprint = configFingerprint,
+                    isQuietBackgroundRefresh = true,
+                )
+            }
+            return
+        }
+
+        if (previousFingerprint != configFingerprint && existingState.items.isNotEmpty()) {
+            tmdbCacheState.value = HomeTmdbCacheState(
+                keyFingerprint = apiKey,
+                configFingerprint = configFingerprint,
+                filterState = defaultFilter,
+            )
+        }
+        launchFetch(
+            apiKey = apiKey,
+            filter = defaultFilter,
+            configFingerprint = configFingerprint,
+            isQuietBackgroundRefresh = false,
+        )
     }
 
     fun toggleWatchlist(item: HomeOnDemandItem) {
@@ -994,22 +1213,34 @@ class HomeViewModel internal constructor(
     private fun launchFetch(
         apiKey: String,
         filter: VodFilterState,
+        configFingerprint: String,
+        isQuietBackgroundRefresh: Boolean,
     ) {
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
-            fetchCatalog(apiKey = apiKey, filter = filter)
+            fetchCatalog(
+                apiKey = apiKey,
+                filter = filter,
+                configFingerprint = configFingerprint,
+                isQuietBackgroundRefresh = isQuietBackgroundRefresh,
+            )
         }
     }
 
     private suspend fun fetchCatalog(
         apiKey: String,
         filter: VodFilterState,
+        configFingerprint: String,
+        isQuietBackgroundRefresh: Boolean,
     ) {
-        tmdbCacheState.value = HomeTmdbCacheState(
-            keyFingerprint = apiKey,
-            filterState = filter,
-            isLoading = true,
-        )
+        if (!isQuietBackgroundRefresh) {
+            tmdbCacheState.value = HomeTmdbCacheState(
+                keyFingerprint = apiKey,
+                configFingerprint = configFingerprint,
+                filterState = filter,
+                isLoading = true,
+            )
+        }
         try {
             val needMovies = filter.mediaFilter != HomeMediaFilter.SERIES
             val needTv = filter.mediaFilter != HomeMediaFilter.MOVIES
@@ -1096,28 +1327,73 @@ class HomeViewModel internal constructor(
 
             val spotlightMovie = movieDtos.firstOrNull() ?: tvDtos.firstOrNull()
 
-            if (activeFilterState.value == filter) {
+            if (activeFilterState.value == filter && currentConfigFingerprint == configFingerprint) {
+                val existing = tmdbCacheState.value
+                val finalItems = if (isQuietBackgroundRefresh && mergedItems.isEmpty() && existing.items.isNotEmpty()) {
+                    existing.items
+                } else {
+                    mergedItems
+                }
+                val fetchedAt = nowProvider()
+                val nextBackdrop = spotlightMovie?.backdropUrl ?: existing.topMovieBackdropUrl
+                val nextOverview = spotlightMovie?.overview ?: existing.topMovieOverview
                 tmdbCacheState.value = HomeTmdbCacheState(
                     keyFingerprint = apiKey,
+                    configFingerprint = configFingerprint,
+                    cachedAtEpochMs = fetchedAt,
                     filterState = filter,
                     isLoading = false,
                     errorMessage = null,
-                    items = mergedItems,
-                    topMovieBackdropUrl = spotlightMovie?.backdropUrl,
-                    topMovieOverview = spotlightMovie?.overview,
+                    items = finalItems,
+                    topMovieBackdropUrl = nextBackdrop,
+                    topMovieOverview = nextOverview,
                 )
+                if (filter.isDefault && finalItems.isNotEmpty()) {
+                    warmTabStateStore?.saveHomeCatalog(
+                        WarmHomeCatalog(
+                            configFingerprint = configFingerprint,
+                            items = finalItems,
+                            topMovieBackdropUrl = nextBackdrop,
+                            topMovieOverview = nextOverview,
+                            cachedAtEpochMs = fetchedAt,
+                        ),
+                    )
+                    if (startupSnapshotCache != null) {
+                        val snapshotPayload = HomeCatalogSnapshot(
+                            items = finalItems.take(MAX_SNAPSHOT_HOME_ITEMS).map { it.toCachedVodCard() },
+                            topMovieBackdropUrl = nextBackdrop,
+                            topMovieOverview = nextOverview,
+                        )
+                        withContext(Dispatchers.IO) {
+                            startupSnapshotCache.writeHomeCatalog(
+                                snapshot = snapshotPayload,
+                                configFingerprint = configFingerprint,
+                                cachedAtEpochMs = fetchedAt,
+                            )
+                        }
+                    }
+                }
             }
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
-            if (activeFilterState.value == filter) {
-                tmdbCacheState.value = HomeTmdbCacheState(
-                    keyFingerprint = apiKey,
-                    filterState = filter,
-                    isLoading = false,
-                    errorMessage = SafeNetworkError.summarize(t),
-                    items = emptyList(),
-                )
+            if (activeFilterState.value == filter && currentConfigFingerprint == configFingerprint) {
+                val existing = tmdbCacheState.value
+                if (isQuietBackgroundRefresh && existing.items.isNotEmpty()) {
+                    tmdbCacheState.value = existing.copy(
+                        isLoading = false,
+                        errorMessage = null,
+                    )
+                } else {
+                    tmdbCacheState.value = HomeTmdbCacheState(
+                        keyFingerprint = apiKey,
+                        configFingerprint = configFingerprint,
+                        filterState = filter,
+                        isLoading = false,
+                        errorMessage = SafeNetworkError.summarize(t),
+                        items = emptyList(),
+                    )
+                }
             }
         }
     }
@@ -1319,6 +1595,7 @@ class HomeViewModel internal constructor(
     }
 
     companion object {
+        const val HOME_REFRESH_TTL_MS = 20L * 60L * 1_000L
         private const val MAX_CHANNEL_CARDS = 12
         private const val MAX_ONDEMAND_CARDS = 16
         private const val PREVIEW_SLOT_COUNT = 3

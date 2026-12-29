@@ -6,6 +6,18 @@ import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.StremioCatalogOption
+import com.nextv.data.cache.CachedVodShelf
+import com.nextv.data.cache.MAX_SNAPSHOT_ITEMS_PER_SHELF
+import com.nextv.data.cache.MAX_SNAPSHOT_SHELVES
+import com.nextv.data.cache.StartupConfigFingerprint
+import com.nextv.data.cache.StartupSnapshotCache
+import com.nextv.data.cache.VodHubSnapshot
+import com.nextv.data.cache.WarmTabStateStore
+import com.nextv.data.cache.WarmVodHubState
+import com.nextv.data.cache.WarmVodPageEntry
+import com.nextv.data.cache.toCachedVodCard
+import com.nextv.data.db.dao.AddonDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.VodFavoriteEntity
@@ -23,18 +35,18 @@ import com.nextv.player.SmartVodPlaybackResolver
 import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import javax.inject.Inject
 
@@ -57,6 +69,16 @@ data class VodBrowseUiState(
     val errorMessage: String? = null,
     val items: List<VodPosterItem> = emptyList(),
     val totalResults: Int? = null,
+    val currentPage: Int = 1,
+    val totalPages: Int = 1,
+    val isLoadingMore: Boolean = false,
+    val canLoadMore: Boolean = false,
+    val loadMoreError: String? = null,
+    val browseMode: VodBrowseMode = VodBrowseMode.SHELF_HUB,
+    val shelves: List<VodShelfState> = emptyList(),
+    val activeShelfSubcategory: VodSubcategory? = null,
+    val seeAllSubcategory: VodSubcategory? = null,
+    val returnToShelfAfterGrid: Pair<VodSubcategory, String?>? = null,
     val stremioCatalogs: List<StremioCatalogOption> = emptyList(),
     val draftPreviewCount: Int? = null,
     val isDraftPreviewLoading: Boolean = false,
@@ -64,6 +86,7 @@ data class VodBrowseUiState(
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
     val focusedClearLogoUrl: String? = null,
+    val focusedClearLogoMediaKey: String? = null,
     val favoriteKeys: Set<String> = emptySet(),
     val watchedKeys: Set<String> = emptySet(),
     val unwatchedEpisodeCounts: Map<Int, Int> = emptyMap(),
@@ -79,11 +102,26 @@ private data class VodQueryCacheKey(
     val kind: VodCatalogKind,
     val filter: VodFilterState,
     val normalizedSearch: String,
+) {
+    fun storageKey(): String =
+        "${kind.name}|${filter.catalogSource.key}|${filter.subcategory?.name.orEmpty()}|" +
+            "${filter.sort.name}|${filter.effectiveGenres.sorted().joinToString(",")}|" +
+            "${filter.minRating ?: ""}|${filter.seasonalCollection.name}|" +
+            "${filter.network.name}|${filter.decade.name}|$normalizedSearch"
+}
+
+private data class VodConfigKey(
+    val tmdbApiKey: String,
+    val configFingerprint: String,
 )
 
 private data class CachedCatalogPage(
     val items: List<VodPosterItem>,
     val totalResults: Int,
+    val currentPage: Int = 1,
+    val totalPages: Int = 1,
+    val supportsPaging: Boolean = false,
+    val fetchedAtEpochMs: Long = 0L,
 )
 
 private data class VodCatalogRawState(
@@ -96,11 +134,21 @@ private data class VodCatalogRawState(
     val errorMessage: String? = null,
     val items: List<VodPosterItem> = emptyList(),
     val totalResults: Int? = null,
+    val currentPage: Int = 1,
+    val totalPages: Int = 1,
+    val isLoadingMore: Boolean = false,
+    val canLoadMore: Boolean = false,
+    val loadMoreError: String? = null,
+    val shelves: List<VodShelfState> = emptyList(),
+    val activeShelfSubcategory: VodSubcategory? = null,
+    val seeAllSubcategory: VodSubcategory? = null,
+    val returnToShelfAfterGrid: Pair<VodSubcategory, String?>? = null,
     val draftPreviewCount: Int? = null,
     val isDraftPreviewLoading: Boolean = false,
     val lastFocusedMediaKey: String? = null,
     val lastFocusedTmdbId: Long? = null,
     val focusedClearLogoUrl: String? = null,
+    val focusedClearLogoMediaKey: String? = null,
     val pendingDetailNav: PendingVodDetailNav? = null,
     val smartPlayCurtain: SmartPlayCurtainUi? = null,
     val pendingPlaybackRequest: PlaybackRequest.VodStream? = null,
@@ -118,6 +166,10 @@ class VodBrowseViewModel internal constructor(
     private val previewDebounceMs: Long = PREVIEW_DEBOUNCE_MS,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
+    private val startupSnapshotCache: StartupSnapshotCache? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
+    private val addonDao: AddonDao? = null,
+    private val iptvSourceDao: IptvSourceDao? = null,
 ) : ViewModel() {
 
     @Inject
@@ -129,6 +181,10 @@ class VodBrowseViewModel internal constructor(
         addonRepository: AddonRepository,
         watchTrackingRepository: WatchTrackingRepository,
         smartVodPlaybackResolver: SmartVodPlaybackResolver,
+        startupSnapshotCache: StartupSnapshotCache,
+        warmTabStateStore: WarmTabStateStore,
+        addonDao: AddonDao,
+        iptvSourceDao: IptvSourceDao,
     ) : this(
         tmdbApiClient = tmdbApiClient,
         vaultRepository = vaultRepository,
@@ -139,22 +195,41 @@ class VodBrowseViewModel internal constructor(
         nowDateProvider = LocalDate::now,
         watchTrackingRepository = watchTrackingRepository,
         smartVodPlaybackResolver = smartVodPlaybackResolver,
+        startupSnapshotCache = startupSnapshotCache,
+        warmTabStateStore = warmTabStateStore,
+        addonDao = addonDao,
+        iptvSourceDao = iptvSourceDao,
     )
 
     private val rawState = MutableStateFlow(VodCatalogRawState())
     private val stremioCatalogsFlow = MutableStateFlow<List<StremioCatalogOption>>(emptyList())
+    private val _uiState = MutableStateFlow(VodBrowseUiState())
+    val uiState: StateFlow<VodBrowseUiState> = _uiState.asStateFlow()
     private val pageCache = mutableMapOf<VodQueryCacheKey, CachedCatalogPage>()
+    private val pageOneSnapshotCache = mutableMapOf<VodSubcategory, List<VodPosterItem>>()
+    private val shelfFetchedAtMs = mutableMapOf<VodSubcategory, Long>()
     private var initializedKind: VodCatalogKind? = null
+    private var activeConfigFingerprint: String = ""
+    private var hydratedFingerprint: String? = null
     private var observeJob: Job? = null
     private var catalogsJob: Job? = null
     private var fetchJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private val shelfFetchJobs = mutableMapOf<VodSubcategory, Job>()
+    private val shelfLoadMoreJobs = mutableMapOf<VodSubcategory, Job>()
     private var searchDebounceJob: Job? = null
     private var previewJob: Job? = null
     private var resolveDetailJob: Job? = null
     private var smartPlayJob: Job? = null
     private var clearLogoJob: Job? = null
+    private var diskSaveJob: Job? = null
     private val clearLogoCache = mutableMapOf<String, String?>()
     private var cachedApiKey: String = ""
+    private var latestHasRealDebridToken: Boolean = false
+    private var latestFavorites: List<VodFavoriteEntity> = emptyList()
+    private var latestProgressList: List<WatchProgressEntity> = emptyList()
+    private var latestWatchedKeys: Set<String> = emptySet()
+    private var latestUnwatchedCounts: Map<Int, Int> = emptyMap()
 
     private val trackingSignalsFlow = combine(
         watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
@@ -163,38 +238,102 @@ class VodBrowseViewModel internal constructor(
         watchedKeys to unwatchedCounts
     }
 
-    val uiState: StateFlow<VodBrowseUiState> = combine(
-        rawState,
-        vaultRepository.secrets,
-        vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
-        watchProgressDao?.getRecent(20) ?: flowOf(emptyList()),
-        combine(stremioCatalogsFlow, trackingSignalsFlow) { catalogs, tracking ->
-            catalogs to tracking
-        },
-    ) { raw, secrets, favorites, progressList, (catalogs, tracking) ->
-        val (watchedKeys, unwatchedCounts) = tracking
-        val progressMap = buildProgressMap(progressList)
-        val enrichedItems = raw.items.map { item ->
-            val progress = progressMap[item.mediaKey] ?: 0f
-            if (progress != item.progressFraction) item.copy(progressFraction = progress) else item
+    init {
+        viewModelScope.launch {
+            combine(
+                rawState,
+                vaultRepository.secrets,
+                vodFavoriteDao?.getAll() ?: flowOf(emptyList()),
+                watchProgressDao?.getRecent(20) ?: flowOf(emptyList()),
+                combine(stremioCatalogsFlow, trackingSignalsFlow) { catalogs, tracking ->
+                    catalogs to tracking
+                },
+            ) { raw, secrets, favorites, progressList, (catalogs, tracking) ->
+                val (watchedKeys, unwatchedCounts) = tracking
+                latestHasRealDebridToken = secrets.hasRealDebridToken
+                latestFavorites = favorites
+                latestProgressList = progressList
+                latestWatchedKeys = watchedKeys
+                latestUnwatchedCounts = unwatchedCounts
+                buildUiState(
+                    raw = raw,
+                    hasRealDebridToken = secrets.hasRealDebridToken,
+                    favorites = favorites,
+                    progressList = progressList,
+                    catalogs = catalogs,
+                    watchedKeys = watchedKeys,
+                    unwatchedCounts = unwatchedCounts,
+                )
+            }.collect { next ->
+                _uiState.value = next
+            }
         }
-        val focusedItem = raw.lastFocusedMediaKey?.let { key ->
-            enrichedItems.firstOrNull { it.mediaKey == key }
-        } ?: raw.lastFocusedTmdbId?.takeIf { it > 0L }?.let { id ->
-            enrichedItems.firstOrNull { it.tmdbId == id }
-        } ?: enrichedItems.firstOrNull()
+    }
 
-        VodBrowseUiState(
+    private fun buildUiState(
+        raw: VodCatalogRawState,
+        hasRealDebridToken: Boolean,
+        favorites: List<VodFavoriteEntity>,
+        progressList: List<WatchProgressEntity>,
+        catalogs: List<StremioCatalogOption>,
+        watchedKeys: Set<String>,
+        unwatchedCounts: Map<Int, Int>,
+    ): VodBrowseUiState {
+        val progressMap = buildProgressMap(progressList)
+        val enrichedItems = enrichItemsWithProgress(raw.items, progressMap)
+        val enrichedShelves = enrichShelvesWithProgress(raw.shelves, progressMap)
+        val browseMode = resolveVodBrowseMode(
+            filterState = raw.filterState,
+            searchQuery = raw.searchQuery,
+            seeAllSubcategory = raw.seeAllSubcategory,
+            hasTmdbKey = raw.hasTmdbKey,
+            defaultStremioCatalogKey = catalogs.firstOrNull()?.key,
+        )
+        val focusedItem = if (browseMode == VodBrowseMode.SHELF_HUB) {
+            val activeShelf = raw.activeShelfSubcategory?.let { sub ->
+                enrichedShelves.firstOrNull { it.subcategory == sub }
+            }
+            raw.lastFocusedMediaKey?.let { key ->
+                activeShelf?.items?.firstOrNull { it.mediaKey == key }
+                    ?: enrichedShelves.firstNotNullOfOrNull { shelf ->
+                        shelf.items.firstOrNull { it.mediaKey == key }
+                    }
+            } ?: raw.lastFocusedTmdbId?.takeIf { it > 0L }?.let { id ->
+                activeShelf?.items?.firstOrNull { it.tmdbId == id }
+                    ?: enrichedShelves.firstNotNullOfOrNull { shelf ->
+                        shelf.items.firstOrNull { it.tmdbId == id }
+                    }
+            } ?: enrichedShelves.firstOrNull { it.items.isNotEmpty() }?.items?.firstOrNull()
+                ?: enrichedItems.firstOrNull()
+        } else {
+            raw.lastFocusedMediaKey?.let { key ->
+                enrichedItems.firstOrNull { it.mediaKey == key }
+            } ?: raw.lastFocusedTmdbId?.takeIf { it > 0L }?.let { id ->
+                enrichedItems.firstOrNull { it.tmdbId == id }
+            } ?: enrichedItems.firstOrNull()
+        }
+
+        return VodBrowseUiState(
             kind = raw.kind,
             filterState = raw.filterState,
             searchQuery = raw.searchQuery,
             hasTmdbKey = raw.hasTmdbKey,
-            hasRealDebridToken = secrets.hasRealDebridToken,
+            hasRealDebridToken = hasRealDebridToken,
             isLoading = raw.isLoading,
             isResolvingDetail = raw.isResolvingDetail,
             errorMessage = raw.errorMessage,
             items = enrichedItems,
             totalResults = raw.totalResults,
+            currentPage = raw.currentPage,
+            totalPages = raw.totalPages,
+            isLoadingMore = raw.isLoadingMore,
+            canLoadMore = raw.canLoadMore,
+            loadMoreError = raw.loadMoreError,
+            browseMode = browseMode,
+            shelves = enrichedShelves,
+            activeShelfSubcategory = raw.activeShelfSubcategory,
+            seeAllSubcategory = raw.seeAllSubcategory,
+            returnToShelfAfterGrid = raw.returnToShelfAfterGrid,
             stremioCatalogs = catalogs,
             draftPreviewCount = raw.draftPreviewCount,
             isDraftPreviewLoading = raw.isDraftPreviewLoading,
@@ -202,6 +341,7 @@ class VodBrowseViewModel internal constructor(
             lastFocusedMediaKey = raw.lastFocusedMediaKey,
             lastFocusedTmdbId = raw.lastFocusedTmdbId,
             focusedClearLogoUrl = raw.focusedClearLogoUrl,
+            focusedClearLogoMediaKey = raw.focusedClearLogoMediaKey,
             favoriteKeys = favorites.mapTo(HashSet(favorites.size)) { it.mediaKey },
             watchedKeys = watchedKeys,
             unwatchedEpisodeCounts = unwatchedCounts,
@@ -209,19 +349,101 @@ class VodBrowseViewModel internal constructor(
             smartPlayCurtain = raw.smartPlayCurtain,
             pendingPlaybackRequest = raw.pendingPlaybackRequest,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = VodBrowseUiState(),
-    )
+    }
 
     fun initialize(kind: VodCatalogKind) {
         if (initializedKind == kind) return
         initializedKind = kind
         pageCache.clear()
-        rawState.update {
-            VodCatalogRawState(kind = kind)
+        pageOneSnapshotCache.clear()
+        shelfFetchedAtMs.clear()
+        cancelAllShelfJobs()
+
+        val warm = warmTabStateStore?.getVodHub(kind)
+        if (warm != null && warm.shelves.isNotEmpty()) {
+            hydratedFingerprint = warm.configFingerprint
+            activeConfigFingerprint = warm.configFingerprint
+            shelfFetchedAtMs.putAll(warm.shelfFetchedAtMs)
+            clearLogoCache.clear()
+            clearLogoCache.putAll(warm.clearLogoCache)
+            stremioCatalogsFlow.value = warm.stremioCatalogs
+            warm.shelves.forEach { shelf ->
+                if (shelf.items.isNotEmpty()) {
+                    pageOneSnapshotCache[shelf.subcategory] = shelf.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                    val shelfSource = if (warm.hasTmdbKey) {
+                        VodCatalogSource.TmdbDiscover
+                    } else {
+                        warm.stremioCatalogs.firstOrNull()?.let(VodCatalogSource::StremioCatalog)
+                            ?: VodCatalogSource.TmdbDiscover
+                    }
+                    val shelfFilter = VodFilterState(
+                        catalogSource = shelfSource,
+                        subcategory = shelf.subcategory,
+                        sort = shelf.subcategory.defaultSort,
+                    )
+                    val shelfKey = VodQueryCacheKey(
+                        kind = kind,
+                        filter = shelfFilter,
+                        normalizedSearch = "",
+                    )
+                    pageCache[shelfKey] = CachedCatalogPage(
+                        items = shelf.items,
+                        totalResults = shelf.items.size,
+                        currentPage = shelf.pagination.currentPage,
+                        totalPages = shelf.pagination.effectiveTotalPages,
+                        supportsPaging = shelf.pagination.supportsPaging,
+                        fetchedAtEpochMs = warm.shelfFetchedAtMs[shelf.subcategory] ?: 0L,
+                    )
+                }
+            }
+            val seededRaw = VodCatalogRawState(
+                kind = kind,
+                filterState = warm.filterState,
+                searchQuery = warm.searchQuery,
+                hasTmdbKey = warm.hasTmdbKey,
+                isLoading = false,
+                items = warm.items,
+                totalResults = warm.totalResults,
+                currentPage = warm.currentPage,
+                totalPages = warm.totalPages,
+                canLoadMore = warm.canLoadMore,
+                shelves = warm.shelves,
+                activeShelfSubcategory = warm.activeShelfSubcategory ?: VodSubcategory.defaultFor(kind),
+                seeAllSubcategory = warm.seeAllSubcategory,
+                lastFocusedMediaKey = warm.lastFocusedMediaKey,
+                lastFocusedTmdbId = warm.lastFocusedTmdbId,
+                focusedClearLogoUrl = warm.focusedClearLogoUrl,
+                focusedClearLogoMediaKey = warm.focusedClearLogoMediaKey,
+            )
+            rawState.value = seededRaw
+            _uiState.value = buildUiState(
+                raw = seededRaw,
+                hasRealDebridToken = latestHasRealDebridToken,
+                favorites = latestFavorites,
+                progressList = latestProgressList,
+                catalogs = warm.stremioCatalogs,
+                watchedKeys = latestWatchedKeys,
+                unwatchedCounts = latestUnwatchedCounts,
+            )
+        } else {
+            val initialShelves = VodSubcategory.forKind(kind).map { VodShelfState(subcategory = it) }
+            val initialRaw = VodCatalogRawState(
+                kind = kind,
+                shelves = initialShelves,
+                activeShelfSubcategory = VodSubcategory.defaultFor(kind),
+            )
+            rawState.value = initialRaw
+            _uiState.value = buildUiState(
+                raw = initialRaw,
+                hasRealDebridToken = latestHasRealDebridToken,
+                favorites = latestFavorites,
+                progressList = latestProgressList,
+                catalogs = stremioCatalogsFlow.value,
+                watchedKeys = latestWatchedKeys,
+                unwatchedCounts = latestUnwatchedCounts,
+            )
         }
+
         catalogsJob?.cancel()
         catalogsJob = addonRepository?.let { repo ->
             viewModelScope.launch {
@@ -259,14 +481,54 @@ class VodBrowseViewModel internal constructor(
         }
         observeJob?.cancel()
         observeJob = viewModelScope.launch {
-            vaultRepository.secrets
-                .map { it.tmdbApiKey.trim() }
+            combine(
+                vaultRepository.secrets,
+                addonDao?.getEnabled() ?: flowOf(emptyList()),
+                iptvSourceDao?.getAll() ?: flowOf(emptyList()),
+            ) { secrets, enabledAddons, sources ->
+                val fingerprint = StartupConfigFingerprint.fromSecrets(
+                    secrets = secrets,
+                    enabledAddonManifestUrls = if (addonDao != null) {
+                        enabledAddons.map { it.manifestUrl }
+                    } else {
+                        null
+                    },
+                    roomSourceKeys = if (iptvSourceDao != null) {
+                        sources.map { "${it.id}:${it.profileId.orEmpty()}:${it.type}:${it.isEnabled}" }
+                    } else {
+                        null
+                    },
+                )
+                VodConfigKey(
+                    tmdbApiKey = secrets.tmdbApiKey.trim(),
+                    configFingerprint = fingerprint,
+                )
+            }
                 .distinctUntilChanged()
-                .collect { key ->
-                    if (key != cachedApiKey) {
+                .collect { config ->
+                    val key = config.tmdbApiKey
+                    val fingerprint = config.configFingerprint
+                    warmTabStateStore?.invalidateIfFingerprintChanged(fingerprint)
+                    activeConfigFingerprint = fingerprint
+
+                    val keyChanged = key != cachedApiKey
+                    val fingerprintChangedAfterHydrate = hydratedFingerprint != null && hydratedFingerprint != fingerprint
+                    val isFirstKeyObservation = cachedApiKey.isEmpty() && hydratedFingerprint == fingerprint
+                    if ((keyChanged && !isFirstKeyObservation) || fingerprintChangedAfterHydrate) {
                         pageCache.clear()
-                        cachedApiKey = key
+                        pageOneSnapshotCache.clear()
+                        shelfFetchedAtMs.clear()
+                        cancelAllShelfJobs()
+                        hydratedFingerprint = null
+                        rawState.update { current ->
+                            current.copy(
+                                shelves = VodSubcategory.forKind(kind).map { VodShelfState(subcategory = it) },
+                                activeShelfSubcategory = VodSubcategory.defaultFor(kind),
+                            )
+                        }
                     }
+                    cachedApiKey = key
+
                     val current = rawState.value
                     if (key.isEmpty()) {
                         rawState.update { it.copy(hasTmdbKey = false) }
@@ -285,10 +547,16 @@ class VodBrowseViewModel internal constructor(
                                 )
                             } else {
                                 fetchJob?.cancel()
+                                loadMoreJob?.cancel()
                                 rawState.update {
                                     it.copy(
                                         hasTmdbKey = false,
                                         isLoading = false,
+                                        isLoadingMore = false,
+                                        canLoadMore = false,
+                                        loadMoreError = null,
+                                        currentPage = 1,
+                                        totalPages = 1,
                                         errorMessage = null,
                                         items = emptyList(),
                                         totalResults = null,
@@ -298,11 +566,10 @@ class VodBrowseViewModel internal constructor(
                         }
                     } else {
                         rawState.update { it.copy(hasTmdbKey = true) }
-                        loadCatalog(
+                        hydrateDefaultHubAndRevalidate(
                             kind = kind,
-                            filter = rawState.value.filterState,
-                            searchQuery = rawState.value.searchQuery,
                             apiKey = key,
+                            configFingerprint = fingerprint,
                         )
                     }
                 }
@@ -313,10 +580,18 @@ class VodBrowseViewModel internal constructor(
         val state = rawState.value
         val normalized = normalizeFilter(filter)
         previewJob?.cancel()
+        loadMoreJob?.cancel()
         rawState.update {
             it.copy(
                 filterState = normalized,
+                seeAllSubcategory = null,
+                returnToShelfAfterGrid = null,
                 errorMessage = null,
+                currentPage = 1,
+                totalPages = 1,
+                isLoadingMore = false,
+                canLoadMore = false,
+                loadMoreError = null,
                 lastFocusedMediaKey = null,
                 lastFocusedTmdbId = null,
                 draftPreviewCount = null,
@@ -331,6 +606,342 @@ class VodBrowseViewModel internal constructor(
         )
     }
 
+    fun selectSubcategory(subcategory: VodSubcategory) {
+        val state = rawState.value
+        if (subcategory.kind != state.kind) return
+        val nextFilter = state.filterState.copy(
+            subcategory = subcategory,
+            genreLabel = "All",
+            selectedGenres = emptySet(),
+            sort = if (subcategory.defaultSort != VodSortOption.TRENDING) {
+                subcategory.defaultSort
+            } else {
+                VodSortOption.TRENDING
+            },
+        )
+        applyFilter(nextFilter)
+    }
+
+    fun ensureShelvesLoadedAround(visibleShelfIndex: Int) {
+        val state = rawState.value
+        val defaultCatalogKey = stremioCatalogsFlow.value.firstOrNull()?.key
+        val mode = resolveVodBrowseMode(
+            filterState = state.filterState,
+            searchQuery = state.searchQuery,
+            seeAllSubcategory = state.seeAllSubcategory,
+            hasTmdbKey = state.hasTmdbKey,
+            defaultStremioCatalogKey = defaultCatalogKey,
+        )
+        if (mode != VodBrowseMode.SHELF_HUB) return
+        val baseSource = resolveBaseHubSource(state) ?: return
+        val shelves = state.shelves
+        if (shelves.isEmpty()) return
+
+        val nowMs = nowProvider()
+        val indices = resolveShelfIndicesToLoad(
+            visibleShelfIndex = visibleShelfIndex,
+            totalShelfCount = shelves.size,
+        )
+        for (idx in indices) {
+            val shelf = shelves.getOrNull(idx) ?: continue
+            if (shelf.isLoading) continue
+            if (shelfFetchJobs[shelf.subcategory]?.isActive == true) continue
+            if (shelfLoadMoreJobs[shelf.subcategory]?.isActive == true) continue
+            // Shelf #0 shares the primary fetchJob launched by loadCatalog().
+            if (idx == 0 && fetchJob?.isActive == true) continue
+
+            if (shelf.hasLoadedOnce && shelf.items.isNotEmpty()) {
+                val fetchedAt = shelfFetchedAtMs[shelf.subcategory]
+                val ttlMs = vodShelfRefreshTtlMs(shelf.subcategory)
+                val isFresh = fetchedAt != null && (nowMs - fetchedAt) in 0L until ttlMs
+                if (isFresh) continue
+                fetchShelfPageOne(
+                    kind = state.kind,
+                    subcategory = shelf.subcategory,
+                    baseSource = baseSource,
+                    apiKey = cachedApiKey,
+                    isQuietBackgroundRefresh = true,
+                )
+            } else if (!shelf.hasLoadedOnce) {
+                fetchShelfPageOne(
+                    kind = state.kind,
+                    subcategory = shelf.subcategory,
+                    baseSource = baseSource,
+                    apiKey = cachedApiKey,
+                    isQuietBackgroundRefresh = false,
+                )
+            }
+        }
+    }
+
+    fun loadNextPageForShelf(subcategory: VodSubcategory) {
+        val state = rawState.value
+        if (!state.hasTmdbKey) return
+        val apiKey = cachedApiKey
+        if (apiKey.isEmpty()) return
+        val shelf = state.shelves.firstOrNull { it.subcategory == subcategory } ?: return
+        if (shelf.isLoading || !shelf.pagination.canLoadMore) return
+        if (shelfLoadMoreJobs[subcategory]?.isActive == true) return
+        val nextPage = shelf.pagination.currentPage + 1
+        if (nextPage > VOD_MAX_TMDB_PAGES) {
+            updateShelf(subcategory) { it.copy(pagination = it.pagination.copy(supportsPaging = false)) }
+            return
+        }
+
+        val shelfFilter = VodFilterState(
+            catalogSource = VodCatalogSource.TmdbDiscover,
+            subcategory = subcategory,
+            sort = subcategory.defaultSort,
+        )
+        val cacheKey = VodQueryCacheKey(
+            kind = state.kind,
+            filter = shelfFilter,
+            normalizedSearch = "",
+        )
+        updateShelf(subcategory) {
+            it.copy(pagination = it.pagination.copy(isLoadingMore = true, loadMoreError = null))
+        }
+        shelfLoadMoreJobs[subcategory]?.cancel()
+        shelfLoadMoreJobs[subcategory] = viewModelScope.launch {
+            try {
+                val pageResult = executeCatalogQuery(
+                    kind = state.kind,
+                    filter = shelfFilter,
+                    searchQuery = "",
+                    apiKey = apiKey,
+                    page = nextPage,
+                )
+                rawState.update { current ->
+                    if (current.kind != state.kind || cachedApiKey != apiKey) {
+                        return@update current
+                    }
+                    val nextShelves = current.shelves.map { existing ->
+                        if (existing.subcategory != subcategory) {
+                            existing
+                        } else {
+                            val merged = mergePaginatedVodItems(existing.items, pageResult.items)
+                            val cappedTotal = minOf(maxOf(pageResult.totalPages, nextPage), VOD_MAX_TMDB_PAGES)
+                            pageCache[cacheKey] = CachedCatalogPage(
+                                items = merged,
+                                totalResults = maxOf(pageResult.totalResults, merged.size),
+                                currentPage = nextPage,
+                                totalPages = cappedTotal,
+                                supportsPaging = pageResult.supportsPaging,
+                                fetchedAtEpochMs = shelfFetchedAtMs[subcategory] ?: nowProvider(),
+                            )
+                            existing.copy(
+                                items = merged,
+                                isLoading = false,
+                                hasLoadedOnce = true,
+                                pagination = VodPaginationState(
+                                    currentPage = nextPage,
+                                    totalPages = cappedTotal,
+                                    isLoadingMore = false,
+                                    loadMoreError = null,
+                                    supportsPaging = pageResult.supportsPaging && pageResult.items.isNotEmpty(),
+                                ),
+                            )
+                        }
+                    }
+                    current.copy(shelves = nextShelves)
+                }
+                persistWarmHubState()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                updateShelf(subcategory) {
+                    it.copy(
+                        pagination = it.pagination.copy(
+                            isLoadingMore = false,
+                            loadMoreError = SafeNetworkError.summarize(t),
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    fun rememberFocusedShelfItem(
+        subcategory: VodSubcategory,
+        item: VodPosterItem,
+    ) {
+        rawState.update { current ->
+            val updatedShelves = current.shelves.map { shelf ->
+                if (shelf.subcategory == subcategory && shelf.lastFocusedMediaKey != item.mediaKey) {
+                    shelf.copy(lastFocusedMediaKey = item.mediaKey)
+                } else {
+                    shelf
+                }
+            }
+            current.copy(
+                activeShelfSubcategory = subcategory,
+                lastFocusedMediaKey = item.mediaKey,
+                lastFocusedTmdbId = item.tmdbId.takeIf { it > 0L },
+                shelves = updatedShelves,
+            )
+        }
+        persistWarmHubState()
+    }
+
+    fun openSeeAll(subcategory: VodSubcategory) {
+        val state = rawState.value
+        if (subcategory.kind != state.kind) return
+        val shelf = state.shelves.firstOrNull { it.subcategory == subcategory }
+        val baseSource = resolveBaseHubSource(state) ?: VodCatalogSource.TmdbDiscover
+        val nextFilter = normalizeFilter(
+            VodFilterState(
+                catalogSource = baseSource,
+                subcategory = subcategory,
+                sort = subcategory.defaultSort,
+            ),
+        )
+        previewJob?.cancel()
+        loadMoreJob?.cancel()
+
+        val hasSeededItems = shelf != null && shelf.hasLoadedOnce && shelf.items.isNotEmpty()
+        rawState.update { current ->
+            current.copy(
+                filterState = nextFilter,
+                activeShelfSubcategory = subcategory,
+                seeAllSubcategory = subcategory,
+                returnToShelfAfterGrid = subcategory to shelf?.lastFocusedMediaKey,
+                errorMessage = null,
+                items = if (hasSeededItems) shelf.items else emptyList(),
+                totalResults = if (hasSeededItems) shelf.items.size else null,
+                currentPage = if (hasSeededItems) shelf.pagination.currentPage else 1,
+                totalPages = if (hasSeededItems) shelf.pagination.effectiveTotalPages else 1,
+                isLoading = !hasSeededItems,
+                isLoadingMore = false,
+                canLoadMore = if (hasSeededItems) shelf.pagination.canLoadMore else false,
+                loadMoreError = null,
+                lastFocusedMediaKey = shelf?.lastFocusedMediaKey,
+            )
+        }
+        if (!hasSeededItems) {
+            loadCatalog(
+                kind = state.kind,
+                filter = nextFilter,
+                searchQuery = "",
+                apiKey = cachedApiKey,
+            )
+        }
+    }
+
+    fun exitSeeAll() {
+        val state = rawState.value
+        val fallbackSource = resolveBaseHubSource(state) ?: VodCatalogSource.TmdbDiscover
+        val defaultFilter = VodFilterState(catalogSource = fallbackSource)
+        val returnSub = state.returnToShelfAfterGrid?.first ?: VodSubcategory.defaultFor(state.kind)
+        val defaultShelf = state.shelves.firstOrNull { it.subcategory == returnSub } ?: state.shelves.firstOrNull()
+        loadMoreJob?.cancel()
+        previewJob?.cancel()
+        rawState.update { current ->
+            current.copy(
+                filterState = defaultFilter,
+                activeShelfSubcategory = returnSub,
+                seeAllSubcategory = null,
+                searchQuery = "",
+                errorMessage = null,
+                items = defaultShelf?.items ?: current.items,
+                currentPage = defaultShelf?.pagination?.currentPage ?: 1,
+                totalPages = defaultShelf?.pagination?.effectiveTotalPages ?: 1,
+                canLoadMore = defaultShelf?.pagination?.canLoadMore ?: false,
+                isLoading = false,
+                isLoadingMore = false,
+                loadMoreError = null,
+            )
+        }
+    }
+
+    fun consumeReturnToShelfAfterGrid() {
+        rawState.update { it.copy(returnToShelfAfterGrid = null) }
+        persistWarmHubState()
+    }
+
+    fun loadNextPage() {
+        val state = rawState.value
+        if (state.isLoading || state.isLoadingMore || !state.canLoadMore || state.loadMoreError != null) {
+            return
+        }
+        if (!state.hasTmdbKey || state.filterState.catalogSource is VodCatalogSource.StremioCatalog) {
+            return
+        }
+        val nextPage = state.currentPage + 1
+        if (nextPage > VOD_MAX_TMDB_PAGES) {
+            rawState.update { it.copy(canLoadMore = false) }
+            return
+        }
+        val apiKey = cachedApiKey
+        if (apiKey.isEmpty()) return
+
+        val cacheKey = VodQueryCacheKey(
+            kind = state.kind,
+            filter = state.filterState,
+            normalizedSearch = normalizedSearchToken(state.searchQuery),
+        )
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
+            rawState.update { it.copy(isLoadingMore = true, loadMoreError = null) }
+            try {
+                val pageResult = executeCatalogQuery(
+                    kind = state.kind,
+                    filter = state.filterState,
+                    searchQuery = state.searchQuery,
+                    apiKey = apiKey,
+                    page = nextPage,
+                )
+                rawState.update { current ->
+                    val currentKey = VodQueryCacheKey(
+                        kind = current.kind,
+                        filter = current.filterState,
+                        normalizedSearch = normalizedSearchToken(current.searchQuery),
+                    )
+                    if (currentKey != cacheKey || cachedApiKey != apiKey) {
+                        return@update current
+                    }
+                    val merged = mergePaginatedVodItems(current.items, pageResult.items)
+                    val cappedTotalPages = minOf(maxOf(pageResult.totalPages, nextPage), VOD_MAX_TMDB_PAGES)
+                    val hasMore = nextPage < cappedTotalPages && pageResult.items.isNotEmpty()
+                    pageCache[cacheKey] = CachedCatalogPage(
+                        items = merged,
+                        totalResults = maxOf(current.totalResults ?: 0, pageResult.totalResults, merged.size),
+                        currentPage = nextPage,
+                        totalPages = cappedTotalPages,
+                        supportsPaging = pageResult.supportsPaging,
+                    )
+                    current.copy(
+                        items = merged,
+                        totalResults = maxOf(current.totalResults ?: 0, pageResult.totalResults, merged.size),
+                        currentPage = nextPage,
+                        totalPages = cappedTotalPages,
+                        isLoadingMore = false,
+                        canLoadMore = hasMore,
+                        loadMoreError = null,
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                rawState.update { current ->
+                    val currentKey = VodQueryCacheKey(
+                        kind = current.kind,
+                        filter = current.filterState,
+                        normalizedSearch = normalizedSearchToken(current.searchQuery),
+                    )
+                    if (currentKey == cacheKey) {
+                        current.copy(
+                            isLoadingMore = false,
+                            canLoadMore = false,
+                            loadMoreError = SafeNetworkError.summarize(t),
+                        )
+                    } else {
+                        current
+                    }
+                }
+            }
+        }
+    }
+
     fun resetFilter() {
         val fallbackSource = if (cachedApiKey.isNotEmpty()) {
             VodCatalogSource.TmdbDiscover
@@ -339,6 +950,319 @@ class VodBrowseViewModel internal constructor(
                 ?: VodCatalogSource.TmdbDiscover
         }
         applyFilter(VodFilterState(catalogSource = fallbackSource))
+    }
+
+    private fun resolveBaseHubSource(state: VodCatalogRawState): VodCatalogSource? = when {
+        cachedApiKey.isNotEmpty() -> VodCatalogSource.TmdbDiscover
+        stremioCatalogsFlow.value.isNotEmpty() ->
+            VodCatalogSource.StremioCatalog(stremioCatalogsFlow.value.first())
+        state.filterState.catalogSource is VodCatalogSource.StremioCatalog ->
+            state.filterState.catalogSource
+        else -> null
+    }
+
+    private fun cancelAllShelfJobs() {
+        shelfFetchJobs.values.forEach { it.cancel() }
+        shelfFetchJobs.clear()
+        shelfLoadMoreJobs.values.forEach { it.cancel() }
+        shelfLoadMoreJobs.clear()
+    }
+
+    private fun updateShelf(
+        subcategory: VodSubcategory,
+        transform: (VodShelfState) -> VodShelfState,
+    ) {
+        rawState.update { current ->
+            current.copy(
+                shelves = current.shelves.map { shelf ->
+                    if (shelf.subcategory == subcategory) transform(shelf) else shelf
+                },
+            )
+        }
+    }
+
+    private fun fetchShelfPageOne(
+        kind: VodCatalogKind,
+        subcategory: VodSubcategory,
+        baseSource: VodCatalogSource,
+        apiKey: String,
+        isQuietBackgroundRefresh: Boolean = false,
+    ) {
+        val shelfFilter = VodFilterState(
+            catalogSource = baseSource,
+            subcategory = subcategory,
+            sort = subcategory.defaultSort,
+        )
+        val cacheKey = VodQueryCacheKey(
+            kind = kind,
+            filter = shelfFilter,
+            normalizedSearch = "",
+        )
+        if (!isQuietBackgroundRefresh) {
+            val cached = pageCache[cacheKey]
+            if (cached != null) {
+                val fetchedAt = shelfFetchedAtMs[subcategory] ?: cached.fetchedAtEpochMs
+                val ttlMs = vodShelfRefreshTtlMs(subcategory)
+                val isFresh = fetchedAt > 0L && (nowProvider() - fetchedAt) in 0L until ttlMs
+                val cappedTotal = cached.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES)
+                updateShelf(subcategory) {
+                    it.copy(
+                        items = cached.items,
+                        isLoading = false,
+                        hasLoadedOnce = true,
+                        errorMessage = null,
+                        pagination = VodPaginationState(
+                            currentPage = cached.currentPage,
+                            totalPages = cappedTotal,
+                            supportsPaging = cached.supportsPaging,
+                        ),
+                    )
+                }
+                if (isFresh) return
+                fetchShelfPageOne(
+                    kind = kind,
+                    subcategory = subcategory,
+                    baseSource = baseSource,
+                    apiKey = apiKey,
+                    isQuietBackgroundRefresh = true,
+                )
+                return
+            }
+            updateShelf(subcategory) { it.copy(isLoading = true, errorMessage = null) }
+        }
+        shelfFetchJobs[subcategory] = viewModelScope.launch {
+            try {
+                val page = executeCatalogQuery(
+                    kind = kind,
+                    filter = shelfFilter,
+                    searchQuery = "",
+                    apiKey = apiKey,
+                    page = 1,
+                )
+                val fetchedAt = nowProvider()
+                val stampedPage = page.copy(fetchedAtEpochMs = fetchedAt)
+                if (page.items.isNotEmpty()) {
+                    pageOneSnapshotCache[subcategory] = page.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                }
+                shelfFetchedAtMs[subcategory] = fetchedAt
+                val cappedTotal = page.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES)
+                rawState.update { current ->
+                    if (current.kind != kind || cachedApiKey != apiKey) return@update current
+                    current.copy(
+                        shelves = current.shelves.map { shelf ->
+                            if (shelf.subcategory != subcategory) {
+                                shelf
+                            } else {
+                                val mergedItems = mergeRefreshedShelfPageOne(
+                                    freshPageOne = page.items,
+                                    existingItems = shelf.items,
+                                    currentPage = shelf.pagination.currentPage,
+                                )
+                                val preservedPage = maxOf(shelf.pagination.currentPage, page.currentPage)
+                                val preservedTotal = maxOf(cappedTotal, shelf.pagination.totalPages, preservedPage)
+                                pageCache[cacheKey] = stampedPage.copy(
+                                    items = mergedItems,
+                                    totalResults = maxOf(page.totalResults, mergedItems.size),
+                                    currentPage = preservedPage,
+                                    totalPages = preservedTotal,
+                                )
+                                shelf.copy(
+                                    items = mergedItems,
+                                    isLoading = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null,
+                                    pagination = shelf.pagination.copy(
+                                        currentPage = preservedPage,
+                                        totalPages = preservedTotal,
+                                        supportsPaging = page.supportsPaging || shelf.pagination.supportsPaging,
+                                    ),
+                                )
+                            }
+                        },
+                    )
+                }
+                persistWarmHubState()
+                persistDiskHubSnapshotAsync()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                rawState.update { current ->
+                    current.copy(
+                        shelves = current.shelves.map { shelf ->
+                            if (shelf.subcategory != subcategory) {
+                                shelf
+                            } else if (isQuietBackgroundRefresh && shelf.items.isNotEmpty()) {
+                                shelf.copy(
+                                    isLoading = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null,
+                                )
+                            } else {
+                                shelf.copy(
+                                    isLoading = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = SafeNetworkError.summarize(t),
+                                )
+                            }
+                        },
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun hydrateDefaultHubAndRevalidate(
+        kind: VodCatalogKind,
+        apiKey: String,
+        configFingerprint: String,
+    ) {
+        val current = rawState.value
+        val defaultSub = VodSubcategory.defaultFor(kind)
+        val isHubFilter = current.searchQuery.trim().length < 2 &&
+            current.seeAllSubcategory == null &&
+            current.filterState.isDefault
+
+        if (!isHubFilter) {
+            loadCatalog(
+                kind = kind,
+                filter = current.filterState,
+                searchQuery = current.searchQuery,
+                apiKey = apiKey,
+            )
+            return
+        }
+
+        val currentDefaultShelf = current.shelves.firstOrNull { it.subcategory == defaultSub }
+        if (hydratedFingerprint != configFingerprint || currentDefaultShelf?.items.isNullOrEmpty()) {
+            val fromWarm = warmTabStateStore?.getVodHub(kind, configFingerprint)
+            if (fromWarm != null && fromWarm.shelves.any { it.items.isNotEmpty() }) {
+                hydratedFingerprint = configFingerprint
+                shelfFetchedAtMs.clear()
+                shelfFetchedAtMs.putAll(fromWarm.shelfFetchedAtMs)
+                fromWarm.shelves.forEach { shelf ->
+                    if (shelf.items.isNotEmpty()) {
+                        pageOneSnapshotCache[shelf.subcategory] = shelf.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                    }
+                }
+                rawState.update { state ->
+                    state.copy(
+                        hasTmdbKey = true,
+                        isLoading = false,
+                        errorMessage = null,
+                        items = fromWarm.items,
+                        totalResults = fromWarm.totalResults,
+                        currentPage = fromWarm.currentPage,
+                        totalPages = fromWarm.totalPages,
+                        canLoadMore = fromWarm.canLoadMore,
+                        shelves = fromWarm.shelves,
+                        activeShelfSubcategory = fromWarm.activeShelfSubcategory ?: defaultSub,
+                        lastFocusedMediaKey = fromWarm.lastFocusedMediaKey,
+                        lastFocusedTmdbId = fromWarm.lastFocusedTmdbId,
+                        focusedClearLogoUrl = fromWarm.focusedClearLogoUrl,
+                        focusedClearLogoMediaKey = fromWarm.focusedClearLogoMediaKey,
+                    )
+                }
+            } else {
+                val disk = withContext(Dispatchers.IO) {
+                    startupSnapshotCache?.readVodHub(kind, configFingerprint)
+                }
+                if (disk != null && disk.payload.sourceKey == "tmdb" && disk.payload.shelves.isNotEmpty()) {
+                    hydratedFingerprint = configFingerprint
+                    val restoredBySub = HashMap<VodSubcategory, CachedVodShelf>()
+                    disk.payload.shelves.forEach { cachedShelf ->
+                        val sub = runCatching { VodSubcategory.valueOf(cachedShelf.subcategoryName) }.getOrNull()
+                        if (sub != null && sub.kind == kind && cachedShelf.items.isNotEmpty()) {
+                            restoredBySub[sub] = cachedShelf
+                        }
+                    }
+                    if (restoredBySub.isNotEmpty()) {
+                        val restoredShelves = VodSubcategory.forKind(kind).map { sub ->
+                            val cachedShelf = restoredBySub[sub]
+                            if (cachedShelf != null) {
+                                val mappedItems = cachedShelf.items.map { it.toVodPosterItem() }
+                                val shelfFetchedAt = cachedShelf.cachedAtEpochMs.takeIf { it > 0L } ?: disk.cachedAtEpochMs
+                                shelfFetchedAtMs[sub] = shelfFetchedAt
+                                pageOneSnapshotCache[sub] = mappedItems.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                                val shelfCacheKey = VodQueryCacheKey(
+                                    kind = kind,
+                                    filter = VodFilterState(
+                                        catalogSource = VodCatalogSource.TmdbDiscover,
+                                        subcategory = sub,
+                                        sort = sub.defaultSort,
+                                    ),
+                                    normalizedSearch = "",
+                                )
+                                pageCache[shelfCacheKey] = CachedCatalogPage(
+                                    items = mappedItems,
+                                    totalResults = maxOf(cachedShelf.totalResults, mappedItems.size),
+                                    currentPage = 1,
+                                    totalPages = cachedShelf.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES),
+                                    supportsPaging = cachedShelf.supportsPaging,
+                                    fetchedAtEpochMs = shelfFetchedAt,
+                                )
+                                VodShelfState(
+                                    subcategory = sub,
+                                    items = mappedItems,
+                                    isLoading = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null,
+                                    pagination = VodPaginationState(
+                                        currentPage = 1,
+                                        totalPages = cachedShelf.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES),
+                                        supportsPaging = cachedShelf.supportsPaging,
+                                    ),
+                                )
+                            } else {
+                                VodShelfState(subcategory = sub)
+                            }
+                        }
+                        val firstShelf = restoredShelves.firstOrNull { it.subcategory == defaultSub }
+                            ?: restoredShelves.firstOrNull()
+                        rawState.update { state ->
+                            state.copy(
+                                hasTmdbKey = true,
+                                isLoading = false,
+                                errorMessage = null,
+                                items = firstShelf?.items.orEmpty(),
+                                totalResults = firstShelf?.items?.size,
+                                currentPage = 1,
+                                totalPages = firstShelf?.pagination?.effectiveTotalPages ?: 1,
+                                canLoadMore = firstShelf?.pagination?.canLoadMore ?: false,
+                                shelves = restoredShelves,
+                                activeShelfSubcategory = state.activeShelfSubcategory ?: defaultSub,
+                            )
+                        }
+                        persistWarmHubState()
+                    }
+                }
+            }
+        }
+
+        val updatedDefaultShelf = rawState.value.shelves.firstOrNull { it.subcategory == defaultSub }
+        if (updatedDefaultShelf != null && updatedDefaultShelf.items.isNotEmpty()) {
+            val fetchedAt = shelfFetchedAtMs[defaultSub]
+            val ttlMs = vodShelfRefreshTtlMs(defaultSub)
+            val isFresh = fetchedAt != null && (nowProvider() - fetchedAt) in 0L until ttlMs
+            if (!isFresh) {
+                loadCatalog(
+                    kind = kind,
+                    filter = rawState.value.filterState,
+                    searchQuery = rawState.value.searchQuery,
+                    apiKey = apiKey,
+                    isQuietBackgroundRefresh = true,
+                    forceRefresh = true,
+                )
+            }
+        } else {
+            loadCatalog(
+                kind = kind,
+                filter = rawState.value.filterState,
+                searchQuery = rawState.value.searchQuery,
+                apiKey = apiKey,
+                isQuietBackgroundRefresh = false,
+                forceRefresh = false,
+            )
+        }
     }
 
     fun updateSearchQuery(query: String) {
@@ -447,6 +1371,8 @@ class VodBrowseViewModel internal constructor(
             filter = state.filterState,
             searchQuery = state.searchQuery,
             apiKey = cachedApiKey,
+            isQuietBackgroundRefresh = state.items.isNotEmpty(),
+            forceRefresh = true,
         )
     }
 
@@ -461,6 +1387,7 @@ class VodBrowseViewModel internal constructor(
                 )
             }
         }
+        persistWarmHubState()
     }
 
     fun rememberFocusedItem(tmdbId: Long) {
@@ -470,31 +1397,30 @@ class VodBrowseViewModel internal constructor(
     }
 
     /**
-     * Lazily fetches and caches the TMDB clearlogo PNG for the currently focused spotlight item.
-     * Triggered strictly from Compose LaunchedEffect so catalog loading stays single-request.
+     * Lazily fetches and caches the TMDB clearlogo PNG for the currently settled spotlight item.
+     * Caller debounces rapid D-pad navigation before invoking so focus changes never spam requests.
      */
     fun loadFocusedClearLogo(item: VodPosterItem) {
         clearLogoJob?.cancel()
         val apiKey = cachedApiKey
         if (item.tmdbId <= 0L || apiKey.isEmpty()) {
-            if (rawState.value.focusedClearLogoUrl != null) {
-                rawState.update { it.copy(focusedClearLogoUrl = null) }
+            if (rawState.value.focusedClearLogoUrl != null || rawState.value.focusedClearLogoMediaKey != null) {
+                rawState.update { it.copy(focusedClearLogoUrl = null, focusedClearLogoMediaKey = null) }
             }
             return
         }
         val mediaKey = item.mediaKey
         if (clearLogoCache.containsKey(mediaKey)) {
             val cached = clearLogoCache[mediaKey]
-            if (rawState.value.focusedClearLogoUrl != cached) {
-                rawState.update { it.copy(focusedClearLogoUrl = cached) }
+            if (rawState.value.focusedClearLogoUrl != cached || rawState.value.focusedClearLogoMediaKey != mediaKey) {
+                rawState.update { it.copy(focusedClearLogoUrl = cached, focusedClearLogoMediaKey = mediaKey) }
             }
             return
         }
-        if (rawState.value.focusedClearLogoUrl != null) {
-            rawState.update { it.copy(focusedClearLogoUrl = null) }
+        if (rawState.value.focusedClearLogoUrl != null || rawState.value.focusedClearLogoMediaKey != null) {
+            rawState.update { it.copy(focusedClearLogoUrl = null, focusedClearLogoMediaKey = null) }
         }
         clearLogoJob = viewModelScope.launch {
-            delay(180L)
             val logoUrl = try {
                 tmdbApiClient.getClearLogoUrl(
                     apiKeyOrToken = apiKey,
@@ -510,11 +1436,12 @@ class VodBrowseViewModel internal constructor(
             rawState.update { current ->
                 val activeKey = current.lastFocusedMediaKey ?: current.items.firstOrNull()?.mediaKey
                 if (activeKey == mediaKey) {
-                    current.copy(focusedClearLogoUrl = logoUrl)
+                    current.copy(focusedClearLogoUrl = logoUrl, focusedClearLogoMediaKey = mediaKey)
                 } else {
                     current
                 }
             }
+            persistWarmHubState()
         }
     }
 
@@ -717,40 +1644,104 @@ class VodBrowseViewModel internal constructor(
         filter: VodFilterState,
         searchQuery: String,
         apiKey: String,
+        isQuietBackgroundRefresh: Boolean = false,
+        forceRefresh: Boolean = false,
     ) {
         if (filter.catalogSource is VodCatalogSource.TmdbDiscover && apiKey.isEmpty()) {
             return
         }
+        loadMoreJob?.cancel()
         val normalizedSearch = normalizedSearchToken(searchQuery)
+        val isDefaultShelfZero = normalizedSearch.isEmpty() &&
+            filter.sort == VodSortOption.TRENDING &&
+            filter.effectiveGenres.isEmpty() &&
+            filter.minRating == null &&
+            filter.seasonalCollection == SeasonalCollection.NONE &&
+            filter.network == VodNetworkFacet.ALL &&
+            filter.decade == VodDecadeFacet.ALL &&
+            (filter.subcategory == null || filter.subcategory.isDefaultForKind(kind))
+        val defaultSub = VodSubcategory.defaultFor(kind)
         val cacheKey = VodQueryCacheKey(
             kind = kind,
             filter = filter,
             normalizedSearch = normalizedSearch,
         )
-        val cached = pageCache[cacheKey]
+        val cached = if (!forceRefresh) pageCache[cacheKey] else null
         if (cached != null) {
+            fetchJob?.cancel()
+            val cappedTotal = cached.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES)
+            val hasMore = cached.supportsPaging &&
+                cached.currentPage < cappedTotal &&
+                cached.items.isNotEmpty()
             rawState.update { current ->
                 val keepFocus = current.lastFocusedMediaKey != null &&
                     cached.items.any { it.mediaKey == current.lastFocusedMediaKey }
                 current.copy(
                     isLoading = false,
+                    isLoadingMore = false,
+                    loadMoreError = null,
+                    canLoadMore = hasMore,
+                    currentPage = cached.currentPage,
+                    totalPages = cappedTotal,
                     errorMessage = null,
                     items = cached.items,
                     totalResults = cached.totalResults,
+                    shelves = if (isDefaultShelfZero) {
+                        current.shelves.map { shelf ->
+                            if (shelf.subcategory == defaultSub) {
+                                shelf.copy(
+                                    items = cached.items,
+                                    isLoading = false,
+                                    hasLoadedOnce = true,
+                                    errorMessage = null,
+                                    pagination = VodPaginationState(
+                                        currentPage = cached.currentPage,
+                                        totalPages = cappedTotal,
+                                        supportsPaging = cached.supportsPaging,
+                                    ),
+                                )
+                            } else {
+                                shelf
+                            }
+                        }
+                    } else {
+                        current.shelves
+                    },
                     lastFocusedMediaKey = if (keepFocus) current.lastFocusedMediaKey else null,
                     lastFocusedTmdbId = if (keepFocus) current.lastFocusedTmdbId else null,
                 )
+            }
+            if (isDefaultShelfZero) {
+                val fetchedAt = shelfFetchedAtMs[defaultSub] ?: cached.fetchedAtEpochMs
+                val ttlMs = vodShelfRefreshTtlMs(defaultSub)
+                if (fetchedAt > 0L && (nowProvider() - fetchedAt) !in 0L until ttlMs) {
+                    loadCatalog(
+                        kind = kind,
+                        filter = filter,
+                        searchQuery = searchQuery,
+                        apiKey = apiKey,
+                        isQuietBackgroundRefresh = true,
+                        forceRefresh = true,
+                    )
+                }
             }
             return
         }
 
         fetchJob?.cancel()
         fetchJob = viewModelScope.launch {
-            rawState.update {
-                it.copy(
-                    isLoading = true,
-                    errorMessage = null,
-                )
+            if (!isQuietBackgroundRefresh) {
+                rawState.update {
+                    it.copy(
+                        isLoading = true,
+                        isLoadingMore = false,
+                        canLoadMore = false,
+                        loadMoreError = null,
+                        currentPage = 1,
+                        totalPages = 1,
+                        errorMessage = null,
+                    )
+                }
             }
             try {
                 val page = executeCatalogQuery(
@@ -758,8 +1749,17 @@ class VodBrowseViewModel internal constructor(
                     filter = filter,
                     searchQuery = searchQuery,
                     apiKey = apiKey,
+                    page = 1,
                 )
-                pageCache[cacheKey] = page
+                val fetchedAt = nowProvider()
+                val stampedPage = page.copy(fetchedAtEpochMs = fetchedAt)
+                if (isDefaultShelfZero) {
+                    if (page.items.isNotEmpty()) {
+                        pageOneSnapshotCache[defaultSub] = page.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                    }
+                    shelfFetchedAtMs[defaultSub] = fetchedAt
+                }
+                pageCache[cacheKey] = stampedPage
                 rawState.update { current ->
                     val currentKey = VodQueryCacheKey(
                         kind = current.kind,
@@ -767,19 +1767,86 @@ class VodBrowseViewModel internal constructor(
                         normalizedSearch = normalizedSearchToken(current.searchQuery),
                     )
                     if (currentKey == cacheKey && cachedApiKey == apiKey) {
-                        val keepFocus = current.lastFocusedMediaKey != null &&
-                            page.items.any { it.mediaKey == current.lastFocusedMediaKey }
+                        val mergedItems = if (isQuietBackgroundRefresh) {
+                            mergeRefreshedShelfPageOne(
+                                freshPageOne = page.items,
+                                existingItems = current.items,
+                                currentPage = current.currentPage,
+                            )
+                        } else {
+                            page.items
+                        }
+                        val keepFocus = isQuietBackgroundRefresh ||
+                            (current.lastFocusedMediaKey != null &&
+                                mergedItems.any { it.mediaKey == current.lastFocusedMediaKey })
+                        val preservedPage = if (isQuietBackgroundRefresh) {
+                            maxOf(current.currentPage, page.currentPage)
+                        } else {
+                            page.currentPage
+                        }
+                        val cappedTotal = maxOf(
+                            page.totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES),
+                            if (isQuietBackgroundRefresh) current.totalPages else 1,
+                            preservedPage,
+                        )
+                        val hasMore = (page.supportsPaging || (isQuietBackgroundRefresh && current.canLoadMore)) &&
+                            preservedPage < cappedTotal &&
+                            mergedItems.isNotEmpty()
+                        pageCache[cacheKey] = stampedPage.copy(
+                            items = mergedItems,
+                            totalResults = maxOf(page.totalResults, mergedItems.size),
+                            currentPage = preservedPage,
+                            totalPages = cappedTotal,
+                        )
                         current.copy(
                             isLoading = false,
+                            isLoadingMore = false,
+                            loadMoreError = null,
+                            canLoadMore = hasMore,
+                            currentPage = preservedPage,
+                            totalPages = cappedTotal,
                             errorMessage = null,
-                            items = page.items,
-                            totalResults = page.totalResults,
+                            items = mergedItems,
+                            totalResults = maxOf(page.totalResults, mergedItems.size),
+                            shelves = if (isDefaultShelfZero) {
+                                current.shelves.map { shelf ->
+                                    if (shelf.subcategory == defaultSub) {
+                                        val shelfMerged = mergeRefreshedShelfPageOne(
+                                            freshPageOne = page.items,
+                                            existingItems = shelf.items,
+                                            currentPage = shelf.pagination.currentPage,
+                                        )
+                                        val shelfPage = maxOf(shelf.pagination.currentPage, page.currentPage)
+                                        val shelfTotal = maxOf(cappedTotal, shelf.pagination.totalPages, shelfPage)
+                                        shelf.copy(
+                                            items = shelfMerged,
+                                            isLoading = false,
+                                            hasLoadedOnce = true,
+                                            errorMessage = null,
+                                            pagination = shelf.pagination.copy(
+                                                currentPage = shelfPage,
+                                                totalPages = shelfTotal,
+                                                supportsPaging = page.supportsPaging || shelf.pagination.supportsPaging,
+                                            ),
+                                        )
+                                    } else {
+                                        shelf
+                                    }
+                                }
+                            } else {
+                                current.shelves
+                            },
                             lastFocusedMediaKey = if (keepFocus) current.lastFocusedMediaKey else null,
                             lastFocusedTmdbId = if (keepFocus) current.lastFocusedTmdbId else null,
                         )
                     } else {
                         current
                     }
+                }
+                if (isDefaultShelfZero) {
+                    hydratedFingerprint = activeConfigFingerprint.ifBlank { null }
+                    persistWarmHubState()
+                    persistDiskHubSnapshotAsync()
                 }
             } catch (ce: CancellationException) {
                 throw ce
@@ -791,10 +1858,20 @@ class VodBrowseViewModel internal constructor(
                         normalizedSearch = normalizedSearchToken(current.searchQuery),
                     )
                     if (currentKey == cacheKey) {
-                        current.copy(
-                            isLoading = false,
-                            errorMessage = SafeNetworkError.summarize(t),
-                        )
+                        if (isQuietBackgroundRefresh && current.items.isNotEmpty()) {
+                            current.copy(
+                                isLoading = false,
+                                isLoadingMore = false,
+                                errorMessage = null,
+                            )
+                        } else {
+                            current.copy(
+                                isLoading = false,
+                                isLoadingMore = false,
+                                canLoadMore = false,
+                                errorMessage = SafeNetworkError.summarize(t),
+                            )
+                        }
                     } else {
                         current
                     }
@@ -803,18 +1880,109 @@ class VodBrowseViewModel internal constructor(
         }
     }
 
+    private fun persistWarmHubState() {
+        val store = warmTabStateStore ?: return
+        val fp = activeConfigFingerprint.ifBlank { hydratedFingerprint.orEmpty() }
+        if (fp.isBlank()) return
+        val current = rawState.value
+        val serializedPages = pageCache.entries.associate { (key, page) ->
+            key.storageKey() to WarmVodPageEntry(
+                items = page.items,
+                totalResults = page.totalResults,
+                currentPage = page.currentPage,
+                totalPages = page.totalPages,
+                supportsPaging = page.supportsPaging,
+                fetchedAtEpochMs = page.fetchedAtEpochMs,
+            )
+        }
+        store.saveVodHub(
+            WarmVodHubState(
+                configFingerprint = fp,
+                kind = current.kind,
+                hasTmdbKey = current.hasTmdbKey,
+                stremioCatalogs = stremioCatalogsFlow.value,
+                filterState = current.filterState,
+                searchQuery = current.searchQuery,
+                items = current.items,
+                totalResults = current.totalResults,
+                currentPage = current.currentPage,
+                totalPages = current.totalPages,
+                canLoadMore = current.canLoadMore,
+                shelves = current.shelves,
+                shelfFetchedAtMs = HashMap(shelfFetchedAtMs),
+                activeShelfSubcategory = current.activeShelfSubcategory,
+                seeAllSubcategory = current.seeAllSubcategory,
+                lastFocusedMediaKey = current.lastFocusedMediaKey,
+                lastFocusedTmdbId = current.lastFocusedTmdbId,
+                focusedClearLogoUrl = current.focusedClearLogoUrl,
+                focusedClearLogoMediaKey = current.focusedClearLogoMediaKey,
+                clearLogoCache = HashMap(clearLogoCache),
+                pageCache = serializedPages,
+            ),
+        )
+    }
+
+    private fun persistDiskHubSnapshotAsync() {
+        val cache = startupSnapshotCache ?: return
+        val fp = activeConfigFingerprint
+        if (fp.isBlank()) return
+        val current = rawState.value
+        val sourceKey = if (cachedApiKey.isNotEmpty()) {
+            "tmdb"
+        } else {
+            stremioCatalogsFlow.value.firstOrNull()?.key ?: return
+        }
+        val cachedShelves = current.shelves
+            .take(MAX_SNAPSHOT_SHELVES)
+            .mapNotNull { shelf ->
+                val pageOne = pageOneSnapshotCache[shelf.subcategory]
+                    ?: shelf.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                if (pageOne.isEmpty()) return@mapNotNull null
+                CachedVodShelf(
+                    subcategoryName = shelf.subcategory.name,
+                    cachedAtEpochMs = shelfFetchedAtMs[shelf.subcategory] ?: nowProvider(),
+                    items = pageOne.take(MAX_SNAPSHOT_ITEMS_PER_SHELF).map { it.toCachedVodCard() },
+                    totalResults = maxOf(shelf.items.size, pageOne.size),
+                    totalPages = shelf.pagination.effectiveTotalPages,
+                    supportsPaging = shelf.pagination.supportsPaging,
+                )
+            }
+        if (cachedShelves.isEmpty()) return
+        val snapshot = VodHubSnapshot(
+            kindName = current.kind.name,
+            sourceKey = sourceKey,
+            shelves = cachedShelves,
+        )
+        diskSaveJob?.cancel()
+        diskSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            cache.writeVodHub(
+                kind = current.kind,
+                snapshot = snapshot,
+                configFingerprint = fp,
+                cachedAtEpochMs = nowProvider(),
+            )
+        }
+    }
+
     private suspend fun executeCatalogQuery(
         kind: VodCatalogKind,
         filter: VodFilterState,
         searchQuery: String,
         apiKey: String,
+        page: Int = 1,
     ): CachedCatalogPage {
+        val safePage = page.coerceAtLeast(1)
         val cleanSearch = searchQuery.trim().takeIf { it.length >= 2 }
+        val effectiveSubcategory = filter.subcategory?.takeIf { it.kind == kind }
+            ?: VodSubcategory.defaultFor(kind)
         val catalogSource = filter.catalogSource
         if (catalogSource is VodCatalogSource.StremioCatalog) {
             val repo = addonRepository
                 ?: throw IllegalStateException("Stremio add-on catalogs are unavailable.")
-            val selectedGenre = filter.effectiveGenres.firstOrNull()
+            val hintGenre = effectiveSubcategory.stremioGenreHint?.let { hint ->
+                catalogSource.option.genres.firstOrNull { it.equals(hint, ignoreCase = true) }
+            }
+            val selectedGenre = filter.effectiveGenres.firstOrNull() ?: hintGenre
             val metas = repo.fetchCatalogItems(
                 option = catalogSource.option,
                 genre = if (cleanSearch == null) selectedGenre else null,
@@ -826,15 +1994,27 @@ class VodBrowseViewModel internal constructor(
                     addonId = catalogSource.option.addonId,
                 )
             }
-            if (cleanSearch != null && selectedGenre != null) {
-                // Keep search results intact; Stremio search rarely supports simultaneous genre filtering
+            if (filter.decade != VodDecadeFacet.ALL) {
+                items = items.filter { filter.decade.matchesYear(it.yearLabel) }
             }
-            items = when (filter.sort) {
-                VodSortOption.TOP_RATED -> items.sortedByDescending { it.rawRating ?: 0.0 }
-                VodSortOption.NEWEST -> items.sortedByDescending { it.yearLabel.orEmpty() }
+            items = when {
+                filter.sort == VodSortOption.TOP_RATED ||
+                    (filter.sort == VodSortOption.TRENDING && effectiveSubcategory == VodSubcategory.MOVIE_TOP_RATED) ->
+                    items.sortedByDescending { it.rawRating ?: 0.0 }
+                filter.sort == VodSortOption.NEWEST ||
+                    (filter.sort == VodSortOption.TRENDING &&
+                        (effectiveSubcategory == VodSubcategory.MOVIE_NEW_RELEASES ||
+                            effectiveSubcategory == VodSubcategory.SERIES_AIRING_TODAY)) ->
+                    items.sortedByDescending { it.yearLabel.orEmpty() }
                 else -> items
             }
-            return CachedCatalogPage(items = items, totalResults = items.size)
+            return CachedCatalogPage(
+                items = items,
+                totalResults = items.size,
+                currentPage = 1,
+                totalPages = 1,
+                supportsPaging = false,
+            )
         }
 
         if (cleanSearch != null) {
@@ -842,103 +2022,208 @@ class VodBrowseViewModel internal constructor(
                 VodCatalogKind.MOVIES -> tmdbApiClient.searchMovies(
                     apiKeyOrToken = apiKey,
                     query = cleanSearch,
-                    page = 1,
+                    page = safePage,
                 )
                 VodCatalogKind.SERIES -> tmdbApiClient.searchTv(
                     apiKeyOrToken = apiKey,
                     query = cleanSearch,
-                    page = 1,
+                    page = safePage,
                 )
             }
             val mapped = response.results.map { dto ->
                 dto.toVodPosterItem(forcedMediaType = kind.mediaType)
             }
             val total = response.totalResults.takeIf { it > 0 } ?: mapped.size
-            return CachedCatalogPage(items = mapped, totalResults = total)
+            val totalPages = response.totalPages.takeIf { it > 0 } ?: 1
+            return CachedCatalogPage(
+                items = mapped,
+                totalResults = total,
+                currentPage = safePage,
+                totalPages = totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES),
+                supportsPaging = true,
+            )
         }
 
         val isSeries = kind == VodCatalogKind.SERIES
         val userGenres = filter.effectiveGenres
-        val useDiscover = filter.seasonalCollection != SeasonalCollection.NONE ||
-            userGenres.isNotEmpty() ||
-            filter.minRating != null ||
-            filter.sort == VodSortOption.NEWEST ||
-            filter.sort == VodSortOption.MOST_VOTED
+        val hasExtraFacets = filter.network != VodNetworkFacet.ALL ||
+            filter.decade != VodDecadeFacet.ALL
+        val hasNonDefaultSubcategory = !effectiveSubcategory.isDefaultForKind(kind)
+        val useSimpleSubcategoryEndpoint = !hasExtraFacets &&
+            filter.seasonalCollection == SeasonalCollection.NONE &&
+            userGenres.isEmpty() &&
+            filter.minRating == null &&
+            (filter.sort == VodSortOption.TRENDING ||
+                (effectiveSubcategory == VodSubcategory.MOVIE_TOP_RATED && filter.sort == VodSortOption.TOP_RATED))
 
-        val response = if (useDiscover) {
-            val genreIds = filter.selectedGenreIds(isSeries = isSeries)
-            val discoverQuery = filter.seasonalCollection.toDiscoverQuery(
-                isSeries = isSeries,
-                sortBy = if (isSeries) filter.sort.tvDiscoverSort else filter.sort.movieDiscoverSort,
-                userGenreIds = genreIds,
-                userMinRating = filter.minRating,
-                page = 1,
-                nowDateProvider = nowDateProvider,
-            )
-            val useLegacySingleGenre = filter.seasonalCollection == SeasonalCollection.NONE &&
-                discoverQuery.genreIds.size <= 1 &&
-                discoverQuery.orGenreIds.isEmpty() &&
-                discoverQuery.keywordIds.isEmpty() &&
-                discoverQuery.releaseDateGte == null &&
-                filter.sort != VodSortOption.MOST_VOTED &&
-                filter.sort != VodSortOption.TOP_RATED
-            when (kind) {
-                VodCatalogKind.MOVIES -> if (useLegacySingleGenre) {
-                    tmdbApiClient.discoverMovies(
-                        apiKeyOrToken = apiKey,
-                        sortBy = discoverQuery.sortBy,
-                        genreId = discoverQuery.genreIds.firstOrNull(),
-                        minRating = discoverQuery.minRating,
-                        page = 1,
-                    )
-                } else {
-                    tmdbApiClient.discoverMovies(
-                        apiKeyOrToken = apiKey,
-                        query = discoverQuery,
-                    )
-                }
-
-                VodCatalogKind.SERIES -> if (useLegacySingleGenre) {
-                    tmdbApiClient.discoverTv(
-                        apiKeyOrToken = apiKey,
-                        sortBy = discoverQuery.sortBy,
-                        genreId = discoverQuery.genreIds.firstOrNull(),
-                        minRating = discoverQuery.minRating,
-                        page = 1,
-                    )
-                } else {
-                    tmdbApiClient.discoverTv(
-                        apiKeyOrToken = apiKey,
-                        query = discoverQuery,
-                    )
-                }
+        val simpleEndpointResponse = if (useSimpleSubcategoryEndpoint) {
+            when (effectiveSubcategory) {
+                VodSubcategory.MOVIE_TRENDING -> tmdbApiClient.getTrendingMovies(apiKey, page = safePage)
+                VodSubcategory.MOVIE_NEW_RELEASES -> tmdbApiClient.getNowPlayingMovies(apiKey, page = safePage)
+                VodSubcategory.MOVIE_TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = safePage)
+                VodSubcategory.SERIES_TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = safePage)
+                VodSubcategory.SERIES_AIRING_TODAY -> tmdbApiClient.getAiringTodayTv(apiKey, page = safePage)
+                VodSubcategory.MOVIE_ACTION_ADVENTURE,
+                VodSubcategory.MOVIE_COMEDY,
+                VodSubcategory.MOVIE_SCIFI_FANTASY,
+                VodSubcategory.MOVIE_THRILLER_CRIME,
+                VodSubcategory.MOVIE_HORROR,
+                VodSubcategory.MOVIE_DOCUMENTARY,
+                VodSubcategory.MOVIE_ANIMATION,
+                VodSubcategory.SERIES_DRAMA,
+                VodSubcategory.SERIES_SCIFI_FANTASY,
+                VodSubcategory.SERIES_CRIME_MYSTERY,
+                VodSubcategory.SERIES_COMEDY,
+                VodSubcategory.SERIES_DOCUSERIES,
+                VodSubcategory.SERIES_ANIMATION,
+                VodSubcategory.SERIES_LIMITED,
+                -> null
             }
         } else {
-            when (kind) {
-                VodCatalogKind.MOVIES -> when (filter.sort) {
-                    VodSortOption.TRENDING -> tmdbApiClient.getTrendingMovies(apiKey, page = 1)
-                    VodSortOption.POPULAR -> tmdbApiClient.getPopularMovies(apiKey, page = 1)
-                    VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = 1)
-                    VodSortOption.NEWEST,
-                    VodSortOption.MOST_VOTED,
-                    -> tmdbApiClient.discoverMovies(
-                        apiKeyOrToken = apiKey,
-                        sortBy = filter.sort.movieDiscoverSort,
-                        page = 1,
-                    )
-                }
+            null
+        }
 
-                VodCatalogKind.SERIES -> when (filter.sort) {
-                    VodSortOption.TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = 1)
-                    VodSortOption.POPULAR -> tmdbApiClient.getPopularTv(apiKey, page = 1)
-                    VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedTv(apiKey, page = 1)
-                    VodSortOption.NEWEST,
-                    VodSortOption.MOST_VOTED,
-                    -> tmdbApiClient.discoverTv(
-                        apiKeyOrToken = apiKey,
-                        sortBy = filter.sort.tvDiscoverSort,
-                        page = 1,
-                    )
+        val response = simpleEndpointResponse ?: run {
+            val useDiscover = filter.seasonalCollection != SeasonalCollection.NONE ||
+                userGenres.isNotEmpty() ||
+                filter.minRating != null ||
+                hasExtraFacets ||
+                hasNonDefaultSubcategory ||
+                filter.sort == VodSortOption.NEWEST ||
+                filter.sort == VodSortOption.MOST_VOTED
+
+            if (useDiscover) {
+                val userGenreIds = filter.selectedGenreIds(isSeries = isSeries)
+                val baseDiscover = filter.seasonalCollection.toDiscoverQuery(
+                    isSeries = isSeries,
+                    sortBy = if (isSeries) filter.sort.tvDiscoverSort else filter.sort.movieDiscoverSort,
+                    userGenreIds = userGenreIds,
+                    userMinRating = filter.minRating,
+                    page = safePage,
+                    nowDateProvider = nowDateProvider,
+                )
+                val combinedGenreIds = (baseDiscover.genreIds + effectiveSubcategory.genreIds).distinct()
+                val combinedOrGenres = if (combinedGenreIds.isEmpty()) {
+                    (baseDiscover.orGenreIds + effectiveSubcategory.orGenreIds).distinct()
+                } else {
+                    emptyList()
+                }
+                val today = nowDateProvider()
+                val releaseDateGte = when {
+                    filter.decade.startDate != null -> filter.decade.startDate
+                    effectiveSubcategory == VodSubcategory.MOVIE_NEW_RELEASES && baseDiscover.releaseDateGte == null ->
+                        today.minusDays(90).toString()
+                    else -> baseDiscover.releaseDateGte
+                }
+                val releaseDateLte = when {
+                    filter.decade.endDate != null -> filter.decade.endDate
+                    effectiveSubcategory == VodSubcategory.MOVIE_NEW_RELEASES -> today.toString()
+                    else -> null
+                }
+                val airDateGte = if (isSeries && effectiveSubcategory == VodSubcategory.SERIES_AIRING_TODAY) {
+                    today.toString()
+                } else {
+                    null
+                }
+                val airDateLte = if (isSeries && effectiveSubcategory == VodSubcategory.SERIES_AIRING_TODAY) {
+                    today.toString()
+                } else {
+                    null
+                }
+                val effectiveSort = if (filter.sort == VodSortOption.TRENDING &&
+                    effectiveSubcategory.defaultSort != VodSortOption.TRENDING
+                ) {
+                    if (isSeries) effectiveSubcategory.defaultSort.tvDiscoverSort else effectiveSubcategory.defaultSort.movieDiscoverSort
+                } else {
+                    baseDiscover.sortBy
+                }
+                val effectiveMinVotes = baseDiscover.minVoteCount ?: effectiveSubcategory.minVoteCount
+                val discoverQuery = baseDiscover.copy(
+                    sortBy = effectiveSort,
+                    genreIds = combinedGenreIds,
+                    orGenreIds = combinedOrGenres,
+                    minVoteCount = effectiveMinVotes,
+                    releaseDateGte = releaseDateGte,
+                    releaseDateLte = releaseDateLte,
+                    airDateGte = airDateGte,
+                    airDateLte = airDateLte,
+                    networkIds = if (isSeries) filter.network.tvNetworkIds else emptyList(),
+                    watchProviderIds = if (!isSeries) filter.network.watchProviderIds else emptyList(),
+                    tvType = if (isSeries) effectiveSubcategory.tvType else null,
+                    page = safePage,
+                )
+                val useLegacySingleGenre = filter.seasonalCollection == SeasonalCollection.NONE &&
+                    discoverQuery.genreIds.size <= 1 &&
+                    discoverQuery.orGenreIds.isEmpty() &&
+                    discoverQuery.keywordIds.isEmpty() &&
+                    discoverQuery.releaseDateGte == null &&
+                    discoverQuery.releaseDateLte == null &&
+                    discoverQuery.airDateGte == null &&
+                    discoverQuery.airDateLte == null &&
+                    discoverQuery.networkIds.isEmpty() &&
+                    discoverQuery.watchProviderIds.isEmpty() &&
+                    discoverQuery.tvType == null &&
+                    filter.sort != VodSortOption.MOST_VOTED &&
+                    filter.sort != VodSortOption.TOP_RATED &&
+                    discoverQuery.minVoteCount == null
+                when (kind) {
+                    VodCatalogKind.MOVIES -> if (useLegacySingleGenre) {
+                        tmdbApiClient.discoverMovies(
+                            apiKeyOrToken = apiKey,
+                            sortBy = discoverQuery.sortBy,
+                            genreId = discoverQuery.genreIds.firstOrNull(),
+                            minRating = discoverQuery.minRating,
+                            page = safePage,
+                        )
+                    } else {
+                        tmdbApiClient.discoverMovies(
+                            apiKeyOrToken = apiKey,
+                            query = discoverQuery,
+                        )
+                    }
+
+                    VodCatalogKind.SERIES -> if (useLegacySingleGenre) {
+                        tmdbApiClient.discoverTv(
+                            apiKeyOrToken = apiKey,
+                            sortBy = discoverQuery.sortBy,
+                            genreId = discoverQuery.genreIds.firstOrNull(),
+                            minRating = discoverQuery.minRating,
+                            page = safePage,
+                        )
+                    } else {
+                        tmdbApiClient.discoverTv(
+                            apiKeyOrToken = apiKey,
+                            query = discoverQuery,
+                        )
+                    }
+                }
+            } else {
+                when (kind) {
+                    VodCatalogKind.MOVIES -> when (filter.sort) {
+                        VodSortOption.TRENDING -> tmdbApiClient.getTrendingMovies(apiKey, page = safePage)
+                        VodSortOption.POPULAR -> tmdbApiClient.getPopularMovies(apiKey, page = safePage)
+                        VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = safePage)
+                        VodSortOption.NEWEST,
+                        VodSortOption.MOST_VOTED,
+                        -> tmdbApiClient.discoverMovies(
+                            apiKeyOrToken = apiKey,
+                            sortBy = filter.sort.movieDiscoverSort,
+                            page = safePage,
+                        )
+                    }
+
+                    VodCatalogKind.SERIES -> when (filter.sort) {
+                        VodSortOption.TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = safePage)
+                        VodSortOption.POPULAR -> tmdbApiClient.getPopularTv(apiKey, page = safePage)
+                        VodSortOption.TOP_RATED -> tmdbApiClient.getTopRatedTv(apiKey, page = safePage)
+                        VodSortOption.NEWEST,
+                        VodSortOption.MOST_VOTED,
+                        -> tmdbApiClient.discoverTv(
+                            apiKeyOrToken = apiKey,
+                            sortBy = filter.sort.tvDiscoverSort,
+                            page = safePage,
+                        )
+                    }
                 }
             }
         }
@@ -947,7 +2232,51 @@ class VodBrowseViewModel internal constructor(
             dto.toVodPosterItem(forcedMediaType = kind.mediaType)
         }
         val total = response.totalResults.takeIf { it > 0 } ?: mapped.size
-        return CachedCatalogPage(items = mapped, totalResults = total)
+        val totalPages = response.totalPages.takeIf { it > 0 } ?: 1
+        return CachedCatalogPage(
+            items = mapped,
+            totalResults = total,
+            currentPage = safePage,
+            totalPages = totalPages.coerceIn(1, VOD_MAX_TMDB_PAGES),
+            supportsPaging = true,
+        )
+    }
+
+    private fun enrichItemsWithProgress(
+        items: List<VodPosterItem>,
+        progressMap: Map<String, Float>,
+    ): List<VodPosterItem> {
+        var changed = false
+        for (i in items.indices) {
+            val item = items[i]
+            val progress = progressMap[item.mediaKey] ?: 0f
+            if (progress != item.progressFraction) {
+                changed = true
+                break
+            }
+        }
+        if (!changed) return items
+        return items.map { item ->
+            val progress = progressMap[item.mediaKey] ?: 0f
+            if (progress != item.progressFraction) item.copy(progressFraction = progress) else item
+        }
+    }
+
+    private fun enrichShelvesWithProgress(
+        shelves: List<VodShelfState>,
+        progressMap: Map<String, Float>,
+    ): List<VodShelfState> {
+        var anyShelfChanged = false
+        val updated = shelves.map { shelf ->
+            val mappedItems = enrichItemsWithProgress(shelf.items, progressMap)
+            if (mappedItems !== shelf.items) {
+                anyShelfChanged = true
+                shelf.copy(items = mappedItems)
+            } else {
+                shelf
+            }
+        }
+        return if (anyShelfChanged) updated else shelves
     }
 
     private fun buildProgressMap(progressList: List<WatchProgressEntity>): Map<String, Float> {

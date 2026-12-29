@@ -96,6 +96,16 @@ object DoubleBackExitPolicy {
     }
 }
 
+internal fun shouldRetainLivePiPForRoute(
+    isDetailRoute: Boolean,
+    activeRoute: NexTVRoute,
+    isEpgGridRoute: Boolean = false,
+): Boolean = !isDetailRoute && (
+    activeRoute == NexTVRoute.LiveTv ||
+        activeRoute == NexTVRoute.Epg ||
+        isEpgGridRoute
+    )
+
 @Composable
 fun NexTVShell(
     status: SystemStatus,
@@ -103,6 +113,7 @@ fun NexTVShell(
     livePiPState: LivePiPState = LivePiPState(),
     onStopLivePiP: () -> Unit = {},
     onVodPlaybackStarting: () -> Unit = {},
+    onLiveFullscreenStarting: (PlaybackRequest.LiveChannel) -> PlaybackRequest.LiveChannel = { it },
     updateState: AppUpdateState = AppUpdateState.Idle,
     showUpdatePrompt: Boolean = false,
     currentVersionName: String = "0.1.0",
@@ -114,10 +125,15 @@ fun NexTVShell(
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val isDetailRoute = backStackEntry?.destination?.hasRoute(NexTVRoute.VodDetail::class) == true
+    val isEpgGridRoute = backStackEntry?.destination?.hasRoute(NexTVRoute.Epg::class) == true
     val matchedTopLevel = remember(backStackEntry) {
-        NexTVNavItems.firstOrNull { item ->
-            backStackEntry?.destination?.hasRoute(item.route::class) == true
-        }?.route
+        if (backStackEntry?.destination?.hasRoute(NexTVRoute.Epg::class) == true) {
+            NexTVRoute.LiveTv
+        } else {
+            NexTVNavItems.firstOrNull { item ->
+                backStackEntry?.destination?.hasRoute(item.route::class) == true
+            }?.route
+        }
     }
     var lastTopLevelRoute by remember { mutableStateOf<NexTVRoute>(NexTVRoute.Home) }
     if (matchedTopLevel != null && matchedTopLevel != lastTopLevelRoute) {
@@ -132,11 +148,12 @@ fun NexTVShell(
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
     }
     val detailContentFocusRequester = remember { FocusRequester() }
+    val epgContentFocusRequester = remember { FocusRequester() }
     val activeRailFocusRequester = railFocusRequesters.getValue(activeRoute)
-    val activeContentFocusRequester = if (isDetailRoute) {
-        detailContentFocusRequester
-    } else {
-        contentFocusRequesters.getValue(activeRoute)
+    val activeContentFocusRequester = when {
+        isDetailRoute -> detailContentFocusRequester
+        isEpgGridRoute -> epgContentFocusRequester
+        else -> contentFocusRequesters.getValue(activeRoute)
     }
 
     val context = LocalContext.current
@@ -187,10 +204,14 @@ fun NexTVShell(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(activeRoute, isDetailRoute, livePiPState.isEpgPipActive, activePlaybackRequest) {
+    LaunchedEffect(activeRoute, isDetailRoute, isEpgGridRoute, livePiPState.isEpgPipActive, activePlaybackRequest) {
         if (activePlaybackRequest == null &&
             livePiPState.isEpgPipActive &&
-            (isDetailRoute || (activeRoute != NexTVRoute.Epg && activeRoute != NexTVRoute.LiveTv))
+            !shouldRetainLivePiPForRoute(
+                isDetailRoute = isDetailRoute,
+                activeRoute = activeRoute,
+                isEpgGridRoute = isEpgGridRoute,
+            )
         ) {
             onStopLivePiP()
         }
@@ -198,7 +219,9 @@ fun NexTVShell(
 
     val navigateToRoute: (NexTVRoute) -> Unit = remember(navController) {
         { targetRoute ->
-            while (navController.currentDestination?.hasRoute(NexTVRoute.VodDetail::class) == true) {
+            while (navController.currentDestination?.hasRoute(NexTVRoute.VodDetail::class) == true ||
+                navController.currentDestination?.hasRoute(NexTVRoute.Epg::class) == true
+            ) {
                 if (!navController.popBackStack()) break
             }
             val alreadyOnTarget = navController.currentDestination?.hasRoute(targetRoute::class) == true
@@ -211,6 +234,30 @@ fun NexTVShell(
                     restoreState = true
                 }
             }
+        }
+    }
+    val navigateToEpgGrid: () -> Unit = remember(navController) {
+        {
+            if (navController.currentDestination?.hasRoute(NexTVRoute.Epg::class) == true) {
+                focusContentTrigger++
+            } else {
+                if (navController.currentDestination?.hasRoute(NexTVRoute.LiveTv::class) != true) {
+                    navigateToRoute(NexTVRoute.LiveTv)
+                }
+                navController.navigate(NexTVRoute.Epg) {
+                    launchSingleTop = true
+                }
+                focusContentTrigger++
+            }
+        }
+    }
+    val navigateBackFromEpgGrid: () -> Unit = remember(navController) {
+        {
+            val popped = navController.popBackStack()
+            if (!popped) {
+                navigateToRoute(NexTVRoute.LiveTv)
+            }
+            focusContentTrigger++
         }
     }
     val navigateToVodDetail: (Long, String, Boolean) -> Unit = remember(navController) {
@@ -283,13 +330,13 @@ fun NexTVShell(
     LaunchedEffect(focusContentTrigger) {
         if (focusContentTrigger > 0) {
             try {
-                for (attempt in 0 until 4) {
+                for (attempt in 0 until 10) {
                     withFrameNanos { }
                     if (isDetailRoute && isContentFocused && !isRestoringFromPlayback) break
-                    val target = if (isDetailRoute) {
-                        detailContentFocusRequester
-                    } else {
-                        contentFocusRequesters.getValue(activeRoute)
+                    val target = when {
+                        isDetailRoute -> detailContentFocusRequester
+                        isEpgGridRoute -> epgContentFocusRequester
+                        else -> contentFocusRequesters.getValue(activeRoute)
                     }
                     val focused = runCatching { target.requestFocus() }.getOrElse { false }
                     if (focused && !isRestoringFromPlayback) break
@@ -300,9 +347,20 @@ fun NexTVShell(
         }
     }
 
+    val updateVersionLabel = when (updateState) {
+        is AppUpdateState.Available -> updateState.release.versionName
+        is AppUpdateState.ReadyToInstall -> updateState.release.versionName
+        else -> null
+    }
+    val topStatusBarEndClearance = TopStatusBarLayout.endClearanceDp(
+        status = status,
+        updateVersionLabel = updateVersionLabel,
+    )
+
     CompositionLocalProvider(
         LocalPlaybackReturnTick provides playbackReturnTick,
         LocalIsRailFocused provides isRailFocused,
+        LocalTopStatusBarEndClearance provides topStatusBarEndClearance,
     ) {
     Box(
         modifier = modifier
@@ -321,11 +379,14 @@ fun NexTVShell(
                 navController = navController,
                 contentFocusRequesters = contentFocusRequesters,
                 detailContentFocusRequester = detailContentFocusRequester,
+                epgContentFocusRequester = epgContentFocusRequester,
                 activeRailFocusRequester = activeRailFocusRequester,
                 onNavigateToRoute = { target ->
                     navigateToRoute(target)
                     focusContentTrigger++
                 },
+                onOpenEpgGrid = navigateToEpgGrid,
+                onNavigateBackFromEpgGrid = navigateBackFromEpgGrid,
                 onOpenVodDetail = { tmdbId, mediaType ->
                     navigateToVodDetail(tmdbId, mediaType, false)
                 },
@@ -343,7 +404,9 @@ fun NexTVShell(
                     if (request is PlaybackRequest.VodStream) {
                         onVodPlaybackStarting()
                     }
-                    if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
+                    if (request is PlaybackRequest.LiveChannel) {
+                        activePlaybackRequest = onLiveFullscreenStarting(request)
+                    } else if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
                         val target = parseTmdbTargetFromMediaKey(request.mediaKey)
                         if (target != null) {
                             navigateToVodDetail(target.first, target.second, false)
@@ -356,7 +419,10 @@ fun NexTVShell(
                 },
             )
             BackHandler(enabled = activePlaybackRequest == null && !isDetailRoute && !showUpdatePrompt) {
-                if (activeRoute != NexTVRoute.Home && !isRailFocused) {
+                if (isEpgGridRoute) {
+                    resetExitHint()
+                    navigateBackFromEpgGrid()
+                } else if (activeRoute != NexTVRoute.Home && !isRailFocused) {
                     resetExitHint()
                     runCatching { activeRailFocusRequester.requestFocus() }
                 } else {
@@ -396,11 +462,6 @@ fun NexTVShell(
                 )
             }
 
-            val updateVersionLabel = when (updateState) {
-                is AppUpdateState.Available -> updateState.release.versionName
-                is AppUpdateState.ReadyToInstall -> updateState.release.versionName
-                else -> null
-            }
             TopStatusBar(
                 status = status,
                 updateVersionLabel = updateVersionLabel,
@@ -421,8 +482,10 @@ fun NexTVShell(
                 onActivateRoute = { route ->
                     if (isDetailRoute && route == activeRoute) {
                         navigateBackFromDetail()
+                    } else if (isEpgGridRoute && route == activeRoute) {
+                        navigateBackFromEpgGrid()
                     } else {
-                        if (route != activeRoute || isDetailRoute) {
+                        if (route != activeRoute || isDetailRoute || isEpgGridRoute) {
                             navigateToRoute(route)
                         }
                         focusContentTrigger++
@@ -434,9 +497,7 @@ fun NexTVShell(
                 onRailFocusChanged = { focused ->
                     isRailFocused = focused
                 },
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 16.dp, top = 16.dp, bottom = 16.dp),
+                modifier = Modifier.align(Alignment.CenterStart),
             )
         }
 
@@ -445,8 +506,14 @@ fun NexTVShell(
         }
 
         activePlaybackRequest?.let { request ->
+            val retainLivePipOnExit = shouldRetainLivePiPForRoute(
+                isDetailRoute = isDetailRoute,
+                activeRoute = activeRoute,
+                isEpgGridRoute = isEpgGridRoute,
+            )
             PlayerScreen(
                 request = request,
+                retainLiveAsMiniPipOnExit = retainLivePipOnExit,
                 onExit = {
                     isRestoringFromPlayback = true
                     activePlaybackRequest = null
@@ -457,8 +524,7 @@ fun NexTVShell(
                     isRestoringFromPlayback = true
                     activePlaybackRequest = null
                     playbackReturnTick++
-                    navigateToRoute(NexTVRoute.Epg)
-                    focusContentTrigger++
+                    navigateToEpgGrid()
                 },
             )
         }

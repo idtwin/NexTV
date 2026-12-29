@@ -1,5 +1,6 @@
 package com.nextv.feature.epg
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -26,11 +27,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
-import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.RestartAlt
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -61,10 +60,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
@@ -81,6 +84,8 @@ import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.XmltvChannelEntry
+import com.nextv.feature.livetv.ChannelAlphaIndex
+import com.nextv.feature.livetv.ChannelAlphaIndexer
 import com.nextv.feature.livetv.LiveTvSortOption
 import com.nextv.feature.livetv.LiveTvUiState
 import com.nextv.player.LivePiPState
@@ -88,6 +93,7 @@ import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.AssignEpgGuideDialog
 import com.nextv.ui.components.ChannelQuickActionTarget
 import com.nextv.ui.components.ChannelQuickActionsSheet
+import com.nextv.ui.components.LocalTopStatusBarEndClearance
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.ObsidianBrowseHeaderBar
@@ -97,20 +103,10 @@ import com.nextv.ui.components.ObsidianInlineSearchOverlay
 import com.nextv.ui.components.SettingsHairlineActionRow
 import com.nextv.ui.components.SettingsHairlineSelectRow
 import com.nextv.ui.components.SettingsHairlineToggleRow
+import com.nextv.ui.components.TopStatusBarLayout
 import com.nextv.ui.components.tvLongPressAndMenu
 import com.nextv.ui.theme.CinematicGlass
-import com.nextv.ui.theme.CinematicGlassPillButton
 import com.nextv.ui.theme.CinematicPrimaryPillButton
-import com.nextv.ui.theme.NexTVAmber
-import com.nextv.ui.theme.NexTVBackground
-import com.nextv.ui.theme.NexTVBorder
-import com.nextv.ui.theme.NexTVFocusRing
-import com.nextv.ui.theme.NexTVLiveRed
-import com.nextv.ui.theme.NexTVSurface
-import com.nextv.ui.theme.NexTVSurfaceElevated
-import com.nextv.ui.theme.NexTVTextMuted
-import com.nextv.ui.theme.NexTVTextPrimary
-import com.nextv.ui.theme.NexTVTextSecondary
 import com.nextv.ui.theme.appleTvFocusBloom
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +115,53 @@ import kotlin.math.roundToInt
 private val PinnedChannelColumnWidth = 176.dp
 private val EpgRowHeight = 62.dp
 private val TimeRulerHeight = 32.dp
+private val EpgPipHeaderHeight = 146.dp
+private val EpgPipPreviewWidth = 260.dp
+
+/**
+ * Pure-Kotlin helper governing the EPG header `A–Z` jump picker overlay.
+ * Reuses [ChannelAlphaIndex] so unpopulated/blank buckets are strict no-ops.
+ */
+object EpgAzPickerPolicy {
+    fun selectBucket(
+        alphaIndex: ChannelAlphaIndex,
+        bucketLabel: String,
+    ): Int? = alphaIndex.findIndexForBucket(bucketLabel)
+
+    fun initialFocusBucketLabel(
+        alphaIndex: ChannelAlphaIndex,
+        activeBucket: String?,
+    ): String? {
+        if (!activeBucket.isNullOrBlank() && alphaIndex.findIndexForBucket(activeBucket) != null) {
+            return activeBucket.trim().uppercase()
+        }
+        return alphaIndex.enabledBuckets.firstOrNull()?.label
+    }
+}
+
+/**
+ * Neutral obsidian glass palette aligned 1:1 with Fast Guide (`CinematicChannelDrawer`,
+ * `ChannelGlassRow`, and `CinematicGlassTokens`).
+ */
+private object EpgObsidianPalette {
+    val Ground = Color(0xFF08090C)
+    val Panel = Color(0xFF101216)
+    val PanelElevated = Color(0xFF181B21)
+    val PanelRecessed = Color(0xFF0B0D10)
+    val PanelPast = Color(0xFF0D0F13)
+    val CellLive = Color(0xFF15181D)
+    val CellFocused = Color(0xFF1F2228)
+    val LogoContainer = Color(0x14FFFFFF)
+    val Hairline = Color(0x1FFFFFFF)
+    val HairlineSubtle = Color(0x16FFFFFF)
+    val HairlineSelected = Color(0x4DFFFFFF)
+    val HairlineLive = Color(0x38FFFFFF)
+    val FocusRim = Color.White
+    val AmberAccent = Color(0xFFE5A93C)
+    val TextPrimary = Color(0xFFF2F4F7)
+    val TextSecondary = Color(0xBDF2F4F7)
+    val TextMuted = Color(0x8AF2F4F7)
+}
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -127,6 +170,7 @@ fun EpgScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
+    onNavigateBack: () -> Unit = {},
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     viewModel: EpgViewModel = hiltViewModel(),
 ) {
@@ -135,6 +179,7 @@ fun EpgScreen(
     val livePiPPlayer by viewModel.livePiPPlayer.collectAsStateWithLifecycle()
 
     if (uiState.totalUnfilteredChannelCount == 0) {
+        BackHandler(enabled = true) { onNavigateBack() }
         EpgEmptyState(
             contentFocusRequester = contentFocusRequester,
             railFocusRequester = railFocusRequester,
@@ -153,6 +198,9 @@ fun EpgScreen(
     var wasFilterDrawerOpen by remember { mutableStateOf(false) }
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var wasSearchOverlayOpen by remember { mutableStateOf(false) }
+    var isAzPickerOpen by remember { mutableStateOf(false) }
+    var wasAzPickerOpen by remember { mutableStateOf(false) }
+    var azDismissedBySelection by remember { mutableStateOf(false) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
     var focusedGridRowForActions by remember { mutableStateOf<EpgChannelRow?>(null) }
     var focusedGridCellKey by remember { mutableStateOf<String?>(null) }
@@ -165,12 +213,32 @@ fun EpgScreen(
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var pendingRemovalFocus by remember { mutableStateOf<Triple<Long, String?, Boolean>?>(null) }
 
+    val azButtonRequester = remember { FocusRequester() }
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
     val clearFiltersRequester = remember { FocusRequester() }
-    val pipFullscreenRequester = remember { FocusRequester() }
-    val pipStopRequester = remember { FocusRequester() }
+    val pipPreviewRequester = remember { FocusRequester() }
+    val launchLiveFullscreen: (PlaybackRequest.LiveChannel) -> Unit = { request ->
+        val prepared = viewModel.prepareFullscreenExpansion(request)
+        onLaunchPlayback(prepared)
+    }
     val isPipVisible = livePiPState.isEpgPipActive
+    val statusBarEndClearance = LocalTopStatusBarEndClearance.current
+    val headerEndPadding = TopStatusBarLayout.headerEndPaddingDp(
+        clearanceDp = statusBarEndClearance,
+        parentEndPaddingDp = 20.dp,
+    )
+    val channelNames = remember(uiState.rows) { uiState.rows.map { it.channel.effectiveName } }
+    val alphaIndex = remember(channelNames) { ChannelAlphaIndexer.buildIndex(channelNames) }
+    val hasAlphaBuckets = alphaIndex.enabledBuckets.isNotEmpty()
+    val activeAlphaBucket by remember(lazyListState, channelNames) {
+        derivedStateOf {
+            ChannelAlphaIndexer.activeBucketForIndex(
+                channelNames = channelNames,
+                index = lazyListState.firstVisibleItemIndex,
+            )
+        }
+    }
 
     LaunchedEffect(toastMessage) {
         if (!toastMessage.isNullOrBlank()) {
@@ -198,6 +266,16 @@ fun EpgScreen(
             }
         }
         wasSearchOverlayOpen = isSearchOverlayOpen
+    }
+
+    LaunchedEffect(isAzPickerOpen) {
+        if (wasAzPickerOpen && !isAzPickerOpen && !azDismissedBySelection) {
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { azButtonRequester.requestFocus() }.getOrElse { false }) break
+            }
+        }
+        wasAzPickerOpen = isAzPickerOpen
     }
 
     var viewportWidthPx by remember { mutableIntStateOf(0) }
@@ -275,10 +353,14 @@ fun EpgScreen(
         }
     }
 
-    val isInWindowOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val isInWindowOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen || isAzPickerOpen
     val isAnyOverlayOpen = isInWindowOverlayOpen ||
         channelQuickActionTarget != null ||
         assignEpgTarget != null
+
+    BackHandler(enabled = !isAnyOverlayOpen && uiState.futureNotice == null) {
+        onNavigateBack()
+    }
 
     LaunchedEffect(channelQuickActionTarget, assignEpgTarget, pendingRemovalFocus) {
         val quickOpen = channelQuickActionTarget != null
@@ -340,22 +422,28 @@ fun EpgScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
+            .background(EpgObsidianPalette.Ground)
             .onPreviewKeyEvent { keyEvent ->
-                if (!isAnyOverlayOpen &&
-                    keyEvent.type == KeyEventType.KeyDown &&
-                    keyEvent.key == Key.Menu
-                ) {
-                    val activeRow = focusedGridRowForActions
-                    if (activeRow != null) {
-                        val activeCell = activeRow.cells.firstOrNull { it.cellKey == focusedGridCellKey }
-                            ?: activeRow.cells.firstOrNull()
-                        openRowQuickActions(activeRow, activeCell)
-                    } else {
-                        drawerRestoreTarget = filterButtonRequester
-                        isFilterDrawerOpen = true
+                if (!isAnyOverlayOpen && keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.Search -> {
+                            isSearchOverlayOpen = true
+                            true
+                        }
+                        Key.Menu -> {
+                            val activeRow = focusedGridRowForActions
+                            if (activeRow != null) {
+                                val activeCell = activeRow.cells.firstOrNull { it.cellKey == focusedGridCellKey }
+                                    ?: activeRow.cells.firstOrNull()
+                                openRowQuickActions(activeRow, activeCell)
+                            } else {
+                                drawerRestoreTarget = filterButtonRequester
+                                isFilterDrawerOpen = true
+                            }
+                            true
+                        }
+                        else -> false
                     }
-                    true
                 } else {
                     false
                 }
@@ -376,17 +464,27 @@ fun EpgScreen(
                 filterFocusRequester = filterButtonRequester,
                 searchFocusRequester = searchButtonRequester,
                 leftFocusRequester = railFocusRequester,
+                azFocusRequester = if (hasAlphaBuckets) azButtonRequester else null,
+                rightFocusRequester = null,
                 downFocusRequester = when {
-                    isPipVisible -> pipFullscreenRequester
+                    isPipVisible -> pipPreviewRequester
                     uiState.rows.isEmpty() -> clearFiltersRequester
                     else -> initialEntryKey?.let { cellFocusRequesters[it] }
+                },
+                onOpenAzJump = if (hasAlphaBuckets) {
+                    {
+                        azDismissedBySelection = false
+                        isAzPickerOpen = true
+                    }
+                } else {
+                    null
                 },
                 onOpenFilter = {
                     drawerRestoreTarget = filterButtonRequester
                     isFilterDrawerOpen = true
                 },
                 onOpenSearch = { isSearchOverlayOpen = true },
-                modifier = Modifier.padding(end = 88.dp),
+                modifier = Modifier.padding(end = headerEndPadding),
             )
 
             if (uiState.rows.isEmpty()) {
@@ -395,8 +493,8 @@ fun EpgScreen(
                         .weight(1f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(14.dp))
-                        .background(NexTVSurface)
-                        .border(1.dp, NexTVBorder, RoundedCornerShape(14.dp)),
+                        .background(EpgObsidianPalette.Panel)
+                        .border(CinematicGlass.TopLitGlassStrokeWidth, EpgObsidianPalette.Hairline, RoundedCornerShape(14.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     Column(
@@ -407,12 +505,12 @@ fun EpgScreen(
                         Text(
                             text = "No matching channels",
                             style = MaterialTheme.typography.titleMedium,
-                            color = NexTVTextPrimary,
+                            color = EpgObsidianPalette.TextPrimary,
                         )
                         Text(
                             text = "Adjust your search query or filter selections to display guide listings.",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = NexTVTextSecondary,
+                            color = EpgObsidianPalette.TextSecondary,
                         )
                         CinematicPrimaryPillButton(
                             label = "Clear Filters",
@@ -435,31 +533,28 @@ fun EpgScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(104.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            .height(EpgPipHeaderHeight),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
+                        EpgLivePiPCard(
+                            pipState = livePiPState,
+                            player = livePiPPlayer,
+                            previewRequester = pipPreviewRequester,
+                            leftRequester = railFocusRequester,
+                            upRequester = if (hasAlphaBuckets) azButtonRequester else filterButtonRequester,
+                            downRequester = topRowEntryRequester,
+                            onFullscreen = {
+                                livePiPState.activeRequest?.let(launchLiveFullscreen)
+                            },
+                        )
                         EpgDetailHeader(
                             channel = uiState.focusedChannel,
                             cell = uiState.focusedCell,
                             nowMs = timeline.nowMs,
                             futureNotice = uiState.futureNotice,
-                            headerHeight = 104.dp,
+                            headerHeight = EpgPipHeaderHeight,
                             modifier = Modifier.weight(1f),
-                        )
-                        EpgLivePiPCard(
-                            pipState = livePiPState,
-                            player = livePiPPlayer,
-                            fullscreenRequester = pipFullscreenRequester,
-                            stopRequester = pipStopRequester,
-                            upRequester = filterButtonRequester,
-                            downRequester = topRowEntryRequester,
-                            onFullscreen = {
-                                livePiPState.activeRequest?.let { req ->
-                                    onLaunchPlayback(req)
-                                }
-                            },
-                            onStop = viewModel::stopPip,
                         )
                     }
                 } else {
@@ -483,16 +578,16 @@ fun EpgScreen(
                             .width(PinnedChannelColumnWidth)
                             .fillMaxHeight()
                             .clip(RoundedCornerShape(8.dp))
-                            .background(NexTVSurface)
-                            .border(1.dp, NexTVBorder, RoundedCornerShape(8.dp))
+                            .background(EpgObsidianPalette.Panel)
+                            .border(CinematicGlass.TopLitGlassStrokeWidth, EpgObsidianPalette.Hairline, RoundedCornerShape(8.dp))
                             .padding(horizontal = 10.dp),
                         contentAlignment = Alignment.CenterStart,
                     ) {
                         Text(
                             text = "CHANNELS",
                             style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = NexTVTextSecondary,
+                            fontWeight = FontWeight.SemiBold,
+                            color = EpgObsidianPalette.TextMuted,
                         )
                     }
 
@@ -518,18 +613,26 @@ fun EpgScreen(
                                         .fillMaxHeight()
                                         .border(
                                             width = 0.5.dp,
-                                            color = NexTVBorder,
+                                            color = EpgObsidianPalette.HairlineSubtle,
                                         )
                                         .background(
-                                            if (isCurrentHalfHour) NexTVAmber.copy(alpha = 0.14f) else NexTVSurface,
+                                            if (isCurrentHalfHour) {
+                                                EpgObsidianPalette.AmberAccent.copy(alpha = 0.12f)
+                                            } else {
+                                                EpgObsidianPalette.Panel
+                                            },
                                         )
                                         .padding(horizontal = 8.dp),
                                     contentAlignment = Alignment.CenterStart,
                                 ) {
                                     Text(
                                         text = EpgQueryHelper.formatClock(tickMs),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (isCurrentHalfHour) NexTVAmber else NexTVTextSecondary,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = if (isCurrentHalfHour) {
+                                            EpgObsidianPalette.AmberAccent
+                                        } else {
+                                            EpgObsidianPalette.TextMuted
+                                        },
                                         maxLines = 1,
                                     )
                                 }
@@ -547,26 +650,32 @@ fun EpgScreen(
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
-                                    .size(6.dp)
+                                    .size(5.dp)
                                     .clip(CircleShape)
-                                    .background(NexTVLiveRed),
+                                    .background(EpgObsidianPalette.AmberAccent),
                             )
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.Center)
-                                    .width(2.dp)
+                                    .width(1.5.dp)
                                     .fillMaxHeight()
-                                    .background(NexTVLiveRed),
+                                    .background(EpgObsidianPalette.AmberAccent),
                             )
                         }
                     }
                 }
 
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                 LazyColumn(
                     state = lazyListState,
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxHeight(),
                     contentPadding = PaddingValues(top = 2.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
@@ -627,6 +736,7 @@ fun EpgScreen(
 
                                         EpgProgramGridCell(
                                             cell = cell,
+                                            nowMs = timeline.nowMs,
                                             nowOffsetInCellDp = nowInCellDp,
                                             modifier = Modifier
                                                 .width(cell.widthDp.dp)
@@ -699,7 +809,12 @@ fun EpgScreen(
                                                                     }
                                                                 }
                                                             } else {
-                                                                runCatching { filterButtonRequester.requestFocus() }
+                                                                val upTarget = if (isPipVisible) {
+                                                                    pipPreviewRequester
+                                                                } else {
+                                                                    filterButtonRequester
+                                                                }
+                                                                runCatching { upTarget.requestFocus() }
                                                             }
                                                             true
                                                         }
@@ -749,12 +864,12 @@ fun EpgScreen(
                                                     )
                                                     if (isPipVisible) {
                                                         if (livePiPState.channelId == row.channel.id) {
-                                                            onLaunchPlayback(livePiPState.activeRequest ?: channelRequest)
+                                                            launchLiveFullscreen(livePiPState.activeRequest ?: channelRequest)
                                                         } else {
                                                             viewModel.swapPipChannel(channelRequest)
                                                         }
                                                     } else {
-                                                        onLaunchPlayback(channelRequest)
+                                                        launchLiveFullscreen(channelRequest)
                                                     }
                                                 }
                                             },
@@ -764,6 +879,7 @@ fun EpgScreen(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -881,10 +997,50 @@ fun EpgScreen(
             onDismiss = { isSearchOverlayOpen = false },
         )
 
+        if (isAzPickerOpen) {
+            EpgAzJumpPickerDialog(
+                alphaIndex = alphaIndex,
+                activeBucket = activeAlphaBucket,
+                onSelectBucket = { bucketLabel ->
+                    val targetRowIdx = EpgAzPickerPolicy.selectBucket(alphaIndex, bucketLabel)
+                    if (targetRowIdx != null && targetRowIdx in uiState.rows.indices) {
+                        azDismissedBySelection = true
+                        isAzPickerOpen = false
+                        val targetRow = uiState.rows[targetRowIdx]
+                        val bestIdx = EpgGridBuilder.findBestCellIndexForAnchor(
+                            cells = targetRow.cells,
+                            anchorEpochMs = uiState.anchorEpochMs,
+                        )
+                        val targetCell = targetRow.cells.getOrNull(bestIdx)
+                        if (targetCell != null) {
+                            preserveNextAnchor = true
+                            val visible = lazyListState.layoutInfo.visibleItemsInfo.any { it.index == targetRowIdx }
+                            val targetReq = cellFocusRequesters[targetCell.cellKey]
+                            if (visible && targetReq != null) {
+                                coroutineScope.launch {
+                                    withFrameNanos { }
+                                    runCatching { targetReq.requestFocus() }
+                                }
+                            } else {
+                                pendingVerticalFocusKey = targetCell.cellKey
+                                coroutineScope.launch {
+                                    lazyListState.scrollToItem(targetRowIdx)
+                                }
+                            }
+                        }
+                    }
+                },
+                onDismiss = {
+                    azDismissedBySelection = false
+                    isAzPickerOpen = false
+                },
+            )
+        }
+
         channelQuickActionTarget?.let { target ->
             ChannelQuickActionsSheet(
                 target = target,
-                onPlay = { onLaunchPlayback(target.playbackRequest) },
+                onPlay = { launchLiveFullscreen(target.playbackRequest) },
                 onToggleFavorite = {
                     viewModel.toggleFavorite(
                         channelId = target.channel.id,
@@ -963,23 +1119,33 @@ private fun EpgDetailHeader(
     modifier: Modifier = Modifier,
 ) {
     val badgeText: String
-    val badgeColor: Color
+    val badgeFill: Color
+    val badgeBorder: Color
+    val badgeTextColor: Color
     when {
         cell == null || cell.isPlaceholder -> {
             badgeText = "GUIDE"
-            badgeColor = NexTVTextSecondary
+            badgeFill = Color(0x0EFFFFFF)
+            badgeBorder = EpgObsidianPalette.HairlineSubtle
+            badgeTextColor = EpgObsidianPalette.TextMuted
         }
         cell.isLiveNow -> {
             badgeText = "LIVE"
-            badgeColor = NexTVLiveRed
+            badgeFill = EpgObsidianPalette.AmberAccent.copy(alpha = 0.16f)
+            badgeBorder = EpgObsidianPalette.AmberAccent.copy(alpha = 0.55f)
+            badgeTextColor = EpgObsidianPalette.AmberAccent
         }
         cell.isFuture -> {
             badgeText = "UPCOMING"
-            badgeColor = NexTVAmber
+            badgeFill = Color(0x14FFFFFF)
+            badgeBorder = EpgObsidianPalette.Hairline
+            badgeTextColor = EpgObsidianPalette.TextSecondary
         }
         else -> {
             badgeText = "AIRED"
-            badgeColor = NexTVTextMuted
+            badgeFill = Color(0x0EFFFFFF)
+            badgeBorder = EpgObsidianPalette.HairlineSubtle
+            badgeTextColor = EpgObsidianPalette.TextMuted
         }
     }
 
@@ -988,7 +1154,7 @@ private fun EpgDetailHeader(
             .fillMaxWidth()
             .height(headerHeight)
             .clip(RoundedCornerShape(10.dp))
-            .background(NexTVSurface)
+            .background(EpgObsidianPalette.Panel)
             .border(
                 CinematicGlass.TopLitGlassStrokeWidth,
                 CinematicGlass.TopLitGlassBorderBrush,
@@ -1007,6 +1173,7 @@ private fun EpgDetailHeader(
                 contentDescription = channel?.name,
                 fallbackIcon = Icons.Rounded.LiveTv,
                 fallbackLabel = channel?.name,
+                containerColor = EpgObsidianPalette.LogoContainer,
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(8.dp)),
@@ -1023,30 +1190,30 @@ private fun EpgDetailHeader(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
-                            .background(badgeColor.copy(alpha = 0.2f))
-                            .border(1.dp, badgeColor.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                            .background(badgeFill)
+                            .border(0.75.dp, badgeBorder, RoundedCornerShape(5.dp))
                             .padding(horizontal = 7.dp, vertical = 1.dp),
                     ) {
                         Text(
                             text = badgeText,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
-                            color = badgeColor,
+                            color = badgeTextColor,
                         )
                     }
                     Text(
                         text = channel?.effectiveName.orEmpty(),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Medium,
-                        color = NexTVAmber,
+                        color = EpgObsidianPalette.TextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (cell != null) {
                         Text(
                             text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = CinematicGlass.MutedMeta,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = EpgObsidianPalette.TextMuted,
                             maxLines = 1,
                         )
                     }
@@ -1056,7 +1223,7 @@ private fun EpgDetailHeader(
                     text = cell?.title ?: EpgGridBuilder.NO_GUIDE_TITLE,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Medium,
-                    color = NexTVTextPrimary,
+                    color = Color.White,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1079,15 +1246,15 @@ private fun EpgDetailHeader(
                         Icon(
                             imageVector = Icons.Rounded.NotificationsActive,
                             contentDescription = null,
-                            tint = NexTVAmber,
+                            tint = EpgObsidianPalette.AmberAccent,
                             modifier = Modifier.size(14.dp),
                         )
                     }
                     Text(
                         text = synopsis,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (futureNotice != null) NexTVAmber else CinematicGlass.MutedMeta,
-                        maxLines = 1,
+                        color = if (futureNotice != null) EpgObsidianPalette.AmberAccent else EpgObsidianPalette.TextSecondary,
+                        maxLines = if (headerHeight >= 130.dp) 3 else 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
@@ -1103,15 +1270,15 @@ private fun EpgDetailHeader(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(3.dp)
+                    .height(2.5.dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(Color(0x1FFFFFFF)),
+                    .background(EpgObsidianPalette.Hairline),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(liveFraction)
                         .fillMaxHeight()
-                        .background(NexTVLiveRed),
+                        .background(EpgObsidianPalette.AmberAccent),
                 )
             }
         }
@@ -1124,78 +1291,85 @@ private fun EpgDetailHeader(
 private fun EpgLivePiPCard(
     pipState: LivePiPState,
     player: ExoPlayer?,
-    fullscreenRequester: FocusRequester,
-    stopRequester: FocusRequester,
+    previewRequester: FocusRequester,
+    leftRequester: FocusRequester,
     upRequester: FocusRequester,
     downRequester: FocusRequester,
     onFullscreen: () -> Unit,
-    onStop: () -> Unit,
 ) {
-    Row(
-        modifier = Modifier.height(104.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            horizontalAlignment = Alignment.End,
-        ) {
-            CinematicPrimaryPillButton(
-                label = "Fullscreen",
-                icon = Icons.Rounded.Fullscreen,
-                onClick = onFullscreen,
-                height = 38.dp,
-                modifier = Modifier
-                    .focusRequester(fullscreenRequester)
-                    .focusProperties {
-                        up = upRequester
-                        down = stopRequester
-                    },
-            )
-            CinematicGlassPillButton(
-                label = "Stop",
-                leadingIcon = Icons.Rounded.Stop,
-                onClick = onStop,
-                height = 38.dp,
-                modifier = Modifier
-                    .focusRequester(stopRequester)
-                    .focusProperties {
-                        up = fullscreenRequester
-                        down = downRequester
-                    },
-            )
-        }
+    val cardShape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
 
-        Box(
-            modifier = Modifier
-                .width(184.dp)
-                .height(104.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(Color.Black)
-                .border(1.5.dp, NexTVLiveRed.copy(alpha = 0.72f), RoundedCornerShape(10.dp))
-                .focusProperties { canFocus = false },
-        ) {
-            ContentFrame(
-                player = player,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .focusProperties { canFocus = false },
-                contentScale = ContentScale.Fit,
-                keepContentOnReset = false,
-                shutter = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                    )
-                },
+    Surface(
+        onClick = onFullscreen,
+        modifier = Modifier
+            .width(EpgPipPreviewWidth)
+            .height(EpgPipHeaderHeight)
+            .focusRequester(previewRequester)
+            .appleTvFocusBloom(
+                isFocused = isFocused,
+                cornerRadius = 10.dp,
+                focusedScale = 1.025f,
+                maxAlpha = 0.24f,
+                spread = 7.dp,
             )
+            .focusProperties {
+                left = leftRequester
+                right = FocusRequester.Cancel
+                up = upRequester
+                down = downRequester
+            }
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(shape = cardShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color.Black,
+            contentColor = Color.White,
+            focusedContainerColor = Color.Black,
+            focusedContentColor = Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(1.dp, EpgObsidianPalette.AmberAccent.copy(alpha = 0.65f)),
+                shape = cardShape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, EpgObsidianPalette.FocusRim),
+                shape = cardShape,
+            ),
+        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+    ) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (player != null) {
+                ContentFrame(
+                    player = player,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties { canFocus = false },
+                    contentScale = ContentScale.Fit,
+                    keepContentOnReset = false,
+                    shutter = {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black),
+                        )
+                    },
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                )
+            }
 
             if (pipState.isBuffering) {
                 CircularProgressIndicator(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .size(22.dp),
+                        .size(20.dp),
                     strokeWidth = 2.dp,
                     color = Color.White,
                 )
@@ -1213,9 +1387,9 @@ private fun EpgLivePiPCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(6.dp)
+                        .size(5.dp)
                         .clip(CircleShape)
-                        .background(NexTVLiveRed),
+                        .background(EpgObsidianPalette.AmberAccent),
                 )
                 Text(
                     text = pipState.channelName,
@@ -1240,13 +1414,15 @@ private fun EpgPinnedChannelCell(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(if (isFocused) NexTVSurfaceElevated else NexTVSurface)
+            .background(
+                if (isFocused || isPlayingInPip) EpgObsidianPalette.PanelElevated else EpgObsidianPalette.Panel,
+            )
             .border(
                 width = CinematicGlass.TopLitGlassStrokeWidth,
                 color = when {
-                    isPlayingInPip -> NexTVLiveRed.copy(alpha = 0.85f)
-                    isFocused -> NexTVAmber.copy(alpha = 0.75f)
-                    else -> Color(0x1FFFFFFF)
+                    isPlayingInPip -> EpgObsidianPalette.AmberAccent.copy(alpha = 0.65f)
+                    isFocused -> EpgObsidianPalette.HairlineSelected
+                    else -> EpgObsidianPalette.Hairline
                 },
                 shape = RoundedCornerShape(10.dp),
             )
@@ -1259,6 +1435,7 @@ private fun EpgPinnedChannelCell(
             contentDescription = channel.effectiveName,
             fallbackIcon = Icons.Rounded.LiveTv,
             fallbackLabel = channel.effectiveName,
+            containerColor = EpgObsidianPalette.LogoContainer,
             modifier = Modifier
                 .size(32.dp)
                 .clip(RoundedCornerShape(6.dp)),
@@ -1267,7 +1444,7 @@ private fun EpgPinnedChannelCell(
             text = channel.effectiveName,
             style = MaterialTheme.typography.titleSmall,
             fontWeight = FontWeight.Medium,
-            color = if (isFocused || isPlayingInPip) NexTVTextPrimary else NexTVTextSecondary,
+            color = if (isFocused || isPlayingInPip) Color.White else EpgObsidianPalette.TextSecondary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -1275,9 +1452,9 @@ private fun EpgPinnedChannelCell(
         if (isPlayingInPip) {
             Box(
                 modifier = Modifier
-                    .size(7.dp)
+                    .size(6.dp)
                     .clip(CircleShape)
-                    .background(NexTVLiveRed),
+                    .background(EpgObsidianPalette.AmberAccent),
             )
         }
     }
@@ -1287,6 +1464,7 @@ private fun EpgPinnedChannelCell(
 @Composable
 private fun EpgProgramGridCell(
     cell: EpgProgramCell,
+    nowMs: Long,
     nowOffsetInCellDp: Float?,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
@@ -1295,13 +1473,19 @@ private fun EpgProgramGridCell(
     val shape = RoundedCornerShape(10.dp)
     var isFocused by remember { mutableStateOf(false) }
     val containerColor = when {
-        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.14f)
-        cell.isPlaceholder -> Color(0xFF0C0E12)
-        else -> Color(0xFF111318)
+        cell.isLiveNow && !cell.isPlaceholder -> EpgObsidianPalette.CellLive
+        cell.isPlaceholder -> EpgObsidianPalette.PanelRecessed
+        cell.isPast -> EpgObsidianPalette.PanelPast
+        else -> EpgObsidianPalette.Panel
     }
     val borderColor = when {
-        cell.isLiveNow && !cell.isPlaceholder -> NexTVLiveRed.copy(alpha = 0.48f)
-        else -> Color(0x16FFFFFF)
+        cell.isLiveNow && !cell.isPlaceholder -> EpgObsidianPalette.HairlineLive
+        else -> EpgObsidianPalette.HairlineSubtle
+    }
+    val liveProgressFraction = if (cell.isLiveNow && !cell.isPlaceholder) {
+        EpgQueryHelper.computeElapsedProgress(cell.startEpoch, cell.endEpoch, nowMs)
+    } else {
+        0f
     }
 
     Surface(
@@ -1319,8 +1503,12 @@ private fun EpgProgramGridCell(
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = containerColor,
-            contentColor = if (cell.isPlaceholder || cell.isPast) NexTVTextMuted else NexTVTextPrimary,
-            focusedContainerColor = Color(0xFF1D2028),
+            contentColor = if (cell.isPlaceholder || cell.isPast) {
+                EpgObsidianPalette.TextMuted
+            } else {
+                EpgObsidianPalette.TextPrimary
+            },
+            focusedContainerColor = EpgObsidianPalette.CellFocused,
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
@@ -1329,7 +1517,7 @@ private fun EpgProgramGridCell(
                 shape = shape,
             ),
             focusedBorder = Border(
-                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                border = BorderStroke(CinematicGlass.FocusRimWidth, EpgObsidianPalette.FocusRim),
                 shape = shape,
             ),
         ),
@@ -1342,9 +1530,9 @@ private fun EpgProgramGridCell(
                         .offset {
                             IntOffset(with(density) { nowOffsetInCellDp.dp.roundToPx() }, 0)
                         }
-                        .width(2.dp)
+                        .width(1.5.dp)
                         .fillMaxHeight()
-                        .background(NexTVLiveRed.copy(alpha = 0.42f)),
+                        .background(EpgObsidianPalette.AmberAccent.copy(alpha = 0.45f)),
                 )
             }
             Column(
@@ -1356,18 +1544,233 @@ private fun EpgProgramGridCell(
                 Text(
                     text = cell.title,
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Medium,
+                    fontWeight = if (cell.isLiveNow && !cell.isPlaceholder) FontWeight.SemiBold else FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!cell.isPlaceholder) {
                     Text(
                         text = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (cell.isLiveNow) NexTVAmber else CinematicGlass.MutedMeta,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = when {
+                            isFocused -> EpgObsidianPalette.TextSecondary
+                            cell.isLiveNow -> EpgObsidianPalette.AmberAccent
+                            else -> EpgObsidianPalette.TextMuted
+                        },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                }
+            }
+            if (liveProgressFraction > 0f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(EpgObsidianPalette.Hairline),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(liveProgressFraction.coerceIn(0f, 1f))
+                            .fillMaxHeight()
+                            .background(EpgObsidianPalette.AmberAccent),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun EpgAzJumpPickerDialog(
+    alphaIndex: ChannelAlphaIndex,
+    activeBucket: String?,
+    onSelectBucket: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val initialLabel = remember(alphaIndex, activeBucket) {
+        EpgAzPickerPolicy.initialFocusBucketLabel(alphaIndex, activeBucket)
+    }
+    val initialRequester = remember { FocusRequester() }
+    val rows = remember(alphaIndex) { alphaIndex.buckets.chunked(9) }
+    val dialogShape = RoundedCornerShape(16.dp)
+    val tileShape = RoundedCornerShape(9.dp)
+
+    LaunchedEffect(initialLabel) {
+        if (initialLabel != null) {
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                if (runCatching { initialRequester.requestFocus() }.getOrElse { false }) break
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        BackHandler(enabled = true) { onDismiss() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.62f))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                    ) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(520.dp)
+                    .clip(dialogShape)
+                    .background(Color(0xF5101216))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderStrongBrush,
+                        dialogShape,
+                    )
+                    .padding(horizontal = 24.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Jump to Channel",
+                        style = MaterialTheme.typography.titleLarge.copy(
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = EpgObsidianPalette.TextPrimary,
+                    )
+                    Text(
+                        text = "${alphaIndex.enabledBuckets.size} groups",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EpgObsidianPalette.TextMuted,
+                    )
+                }
+
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    rows.forEach { rowBuckets ->
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            rowBuckets.forEach { bucket ->
+                                val isEnabled = bucket.isEnabled
+                                val isActive = bucket.label == activeBucket
+                                val isInitial = bucket.label == initialLabel
+
+                                if (isEnabled) {
+                                    var isFocused by remember { mutableStateOf(false) }
+                                    Surface(
+                                        onClick = { onSelectBucket(bucket.label) },
+                                        modifier = Modifier
+                                            .size(width = 46.dp, height = 42.dp)
+                                            .then(
+                                                if (isInitial) Modifier.focusRequester(initialRequester) else Modifier,
+                                            )
+                                            .appleTvFocusBloom(
+                                                isFocused = isFocused,
+                                                cornerRadius = 9.dp,
+                                                focusedScale = 1.06f,
+                                                maxAlpha = 0.24f,
+                                                spread = 6.dp,
+                                            )
+                                            .onFocusChanged { isFocused = it.isFocused },
+                                        shape = ClickableSurfaceDefaults.shape(shape = tileShape),
+                                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                                        colors = ClickableSurfaceDefaults.colors(
+                                            containerColor = if (isActive) {
+                                                EpgObsidianPalette.AmberAccent.copy(alpha = 0.16f)
+                                            } else {
+                                                Color(0x14FFFFFF)
+                                            },
+                                            contentColor = if (isActive) {
+                                                EpgObsidianPalette.AmberAccent
+                                            } else {
+                                                EpgObsidianPalette.TextPrimary
+                                            },
+                                            focusedContainerColor = Color.White,
+                                            focusedContentColor = EpgObsidianPalette.Ground,
+                                        ),
+                                        border = ClickableSurfaceDefaults.border(
+                                            border = Border(
+                                                border = BorderStroke(
+                                                    0.75.dp,
+                                                    if (isActive) {
+                                                        EpgObsidianPalette.AmberAccent.copy(alpha = 0.60f)
+                                                    } else {
+                                                        EpgObsidianPalette.Hairline
+                                                    },
+                                                ),
+                                                shape = tileShape,
+                                            ),
+                                            focusedBorder = Border(
+                                                border = BorderStroke(
+                                                    CinematicGlass.FocusRimWidth,
+                                                    EpgObsidianPalette.FocusRim,
+                                                ),
+                                                shape = tileShape,
+                                            ),
+                                        ),
+                                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.fillMaxSize(),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Text(
+                                                text = bucket.label,
+                                                style = MaterialTheme.typography.titleSmall.copy(
+                                                    fontWeight = if (isFocused || isActive) FontWeight.Bold else FontWeight.Medium,
+                                                ),
+                                                textAlign = TextAlign.Center,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(width = 46.dp, height = 42.dp)
+                                            .focusProperties { canFocus = false }
+                                            .clip(tileShape)
+                                            .background(Color(0x0AFFFFFF))
+                                            .border(0.5.dp, Color(0x0FFFFFFF), tileShape),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = bucket.label,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = Color(0x38F2F4F7),
+                                            textAlign = TextAlign.Center,
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1387,7 +1790,7 @@ private fun EpgEmptyState(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(NexTVBackground)
+            .background(EpgObsidianPalette.Ground)
             .padding(24.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -1408,10 +1811,10 @@ private fun EpgEmptyState(
             shape = ClickableSurfaceDefaults.shape(shape = cardShape),
             scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
             colors = ClickableSurfaceDefaults.colors(
-                containerColor = NexTVSurface,
-                contentColor = NexTVTextPrimary,
-                focusedContainerColor = NexTVSurfaceElevated,
-                focusedContentColor = NexTVTextPrimary,
+                containerColor = EpgObsidianPalette.Panel,
+                contentColor = EpgObsidianPalette.TextPrimary,
+                focusedContainerColor = EpgObsidianPalette.PanelElevated,
+                focusedContentColor = Color.White,
             ),
             border = ClickableSurfaceDefaults.border(
                 border = Border(
@@ -1422,7 +1825,7 @@ private fun EpgEmptyState(
                     shape = cardShape,
                 ),
                 focusedBorder = Border(
-                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, EpgObsidianPalette.FocusRim),
                     shape = cardShape,
                 ),
             ),
@@ -1439,25 +1842,25 @@ private fun EpgEmptyState(
                     Icon(
                         imageVector = Icons.Rounded.CalendarViewWeek,
                         contentDescription = null,
-                        tint = NexTVAmber,
+                        tint = EpgObsidianPalette.AmberAccent,
                         modifier = Modifier.size(28.dp),
                     )
                     Text(
                         text = "TV Guide (EPG)",
                         style = MaterialTheme.typography.headlineSmall,
-                        color = NexTVTextPrimary,
+                        color = EpgObsidianPalette.TextPrimary,
                     )
                 }
                 Text(
                     text = "Sync your IPTV source and XMLTV feed in Settings to browse live channels and upcoming half-hour program listings.",
                     style = MaterialTheme.typography.bodyLarge,
-                    color = NexTVTextSecondary,
+                    color = EpgObsidianPalette.TextSecondary,
                 )
                 Text(
                     text = "Configure EPG",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = NexTVAmber,
+                    color = EpgObsidianPalette.AmberAccent,
                 )
             }
         }

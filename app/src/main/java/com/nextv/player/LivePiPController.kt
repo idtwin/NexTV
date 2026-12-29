@@ -110,11 +110,54 @@ class LivePiPController internal constructor(
             cleanUrl.isNotEmpty()
     }
 
+    /**
+     * Synchronously detaches the Mini PiP listener and video surface *before* fullscreen
+     * `PlayerScreen` mounts its `ContentFrame`, preventing concurrent dual-`SurfaceView`
+     * races on the shared `ExoPlayer` hardware decoder.
+     *
+     * When expanding the same channel, preserves `channelId`/`streamUrl` so
+     * [canReuseActiveStream] stays `true` for instant zero-rebuffer handoff.
+     * When launching a different channel, immediately hides Mini PiP while keeping
+     * [canReuseActiveStream] `false` so the new stream replaces the old one cleanly.
+     */
+    fun prepareFullscreenExpansion(request: PlaybackRequest.LiveChannel): PlaybackRequest.LiveChannel {
+        val cleanUrl = request.streamUrl.trim()
+        val normalized = request.copy(streamUrl = cleanUrl)
+        playerController?.attachListener(null)
+        playerController?.getActivePlayer()?.let { exo ->
+            runCatching { exo.clearVideoSurface() }
+        }
+        _activePlayer.value = null
+        val current = _state.value
+        if (current.isEpgPipActive) {
+            val isSameStream = current.channelId == normalized.channelId &&
+                current.streamUrl == cleanUrl &&
+                cleanUrl.isNotEmpty()
+            _state.value = if (isSameStream) {
+                current.copy(
+                    mode = LivePiPMode.FULLSCREEN,
+                    activeRequest = normalized,
+                    channelName = normalized.channelName,
+                    logoUrl = normalized.logoUrl,
+                    currentProgramTitle = normalized.currentProgramTitle,
+                    errorMessage = null,
+                )
+            } else {
+                current.copy(
+                    mode = LivePiPMode.FULLSCREEN,
+                    errorMessage = null,
+                )
+            }
+        }
+        return normalized
+    }
+
     fun enterFullscreen(request: PlaybackRequest.LiveChannel) {
         val cleanUrl = request.streamUrl.trim()
         val normalized = request.copy(streamUrl = cleanUrl)
         val exo = playerController?.getActivePlayer()
-        _activePlayer.value = exo
+        // Never expose the shared ExoPlayer to the Mini PiP ContentFrame while in fullscreen.
+        _activePlayer.value = null
         _state.value = LivePiPState(
             mode = LivePiPMode.FULLSCREEN,
             activeRequest = normalized,
@@ -140,7 +183,11 @@ class LivePiPController internal constructor(
         val currentMode = _state.value.mode.let {
             if (it == LivePiPMode.NONE) LivePiPMode.FULLSCREEN else it
         }
-        _activePlayer.value = playerController?.getActivePlayer()
+        _activePlayer.value = if (currentMode == LivePiPMode.EPG_PIP) {
+            playerController?.getActivePlayer()
+        } else {
+            null
+        }
         _state.value = LivePiPState(
             mode = currentMode,
             activeRequest = normalized,

@@ -40,6 +40,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -84,6 +85,7 @@ fun PlayerScreen(
     request: PlaybackRequest,
     onExit: () -> Unit,
     onOpenTvGuide: () -> Unit = {},
+    retainLiveAsMiniPipOnExit: Boolean = false,
     modifier: Modifier = Modifier,
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
@@ -306,45 +308,51 @@ fun PlayerScreen(
         }
     }
 
-    // Manage focus deterministically across states without stealing focus back from already-focused HUD rows.
-    LaunchedEffect(uiMode, hudFocusRequestSerial) {
-        withFrameNanos { }
-        withFrameNanos { }
-        when (uiMode) {
-            PlayerUiMode.MODAL_BLOCKING -> {
-                if (uiState.pendingResumePositionMs != null) {
-                    runCatching { resumeButtonRequester.requestFocus() }
-                } else if (uiState.errorMessage != null) {
-                    runCatching { errorPrimaryRequester.requestFocus() }
-                }
+    var playerHasFocus by remember { mutableStateOf(false) }
+
+    val requestFocusForCurrentMode: suspend () -> Unit = {
+        val target = when (uiMode) {
+            PlayerUiMode.MODAL_BLOCKING -> when {
+                uiState.pendingResumePositionMs != null -> resumeButtonRequester
+                uiState.errorMessage != null -> errorPrimaryRequester
+                else -> null
             }
-            PlayerUiMode.OVERLAY_OPEN -> {
-                when {
-                    uiState.nextEpisodePicker.isOpen -> runCatching { nextEpisodeOptionRequester.requestFocus() }
-                    uiState.showTrackPicker -> runCatching { trackTabRequester.requestFocus() }
-                    uiState.showChannelDrawer -> runCatching { drawerActiveRequester.requestFocus() }
-                }
+            PlayerUiMode.OVERLAY_OPEN -> when {
+                uiState.nextEpisodePicker.isOpen -> nextEpisodeOptionRequester
+                uiState.showTrackPicker -> trackTabRequester
+                uiState.showChannelDrawer -> drawerActiveRequester
+                else -> null
             }
             PlayerUiMode.HUD_VISIBLE -> {
-                val targetRequester = if (!uiState.isLive && pendingHudFocusTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+                if (!uiState.isLive && pendingHudFocusTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
                     focusedHudTarget = HudFocusTarget.TIMELINE_SCRUBBER
                     scrubberFocusRequester
                 } else {
                     focusedHudTarget = HudFocusTarget.PLAY_PAUSE
                     hudPlayPauseRequester
                 }
-                runCatching { targetRequester.requestFocus() }
             }
-            PlayerUiMode.HUD_HIDDEN -> {
-                when {
-                    !uiState.isLive && uiState.showUpNextCard ->
-                        runCatching { upNextPlayNowRequester.requestFocus() }
-                    !uiState.isLive && uiState.activeSkipSegment != null ->
-                        runCatching { skipIntroFocusRequester.requestFocus() }
-                    else ->
-                        runCatching { hiddenSurfaceFocusRequester.requestFocus() }
-                }
+            PlayerUiMode.HUD_HIDDEN -> when {
+                !uiState.isLive && uiState.showUpNextCard -> upNextPlayNowRequester
+                !uiState.isLive && uiState.activeSkipSegment != null -> skipIntroFocusRequester
+                else -> hiddenSurfaceFocusRequester
             }
+        }
+        if (target != null) {
+            for (attempt in 0 until 6) {
+                withFrameNanos { }
+                val landed = runCatching { target.requestFocus() }.getOrElse { false }
+                if (landed && (playerHasFocus || attempt >= 2)) break
+            }
+        }
+    }
+
+    // Manage focus deterministically across states and recover automatically if focus drops during
+    // Mini PiP -> Fullscreen surface attachment or curtain handoff.
+    LaunchedEffect(request, uiMode, hudFocusRequestSerial, activePlayer != null, showCinemaCurtain, playerHasFocus) {
+        withFrameNanos { }
+        if (!playerHasFocus || uiMode != PlayerUiMode.HUD_HIDDEN || hudFocusRequestSerial > 0) {
+            requestFocusForCurrentMode()
         }
     }
 
@@ -471,7 +479,14 @@ fun PlayerScreen(
             }
             PlayerKeyAction.ExitPlayer -> {
                 resetSeekPreview()
-                viewModel.exitPlayback()
+                val retainedAsPip = retainLiveAsMiniPipOnExit &&
+                    uiState.isLive &&
+                    !showCinemaCurtain &&
+                    uiState.errorMessage == null &&
+                    viewModel.minimizeToEpgPiP()
+                if (!retainedAsPip) {
+                    viewModel.exitPlayback()
+                }
                 onExit()
                 true
             }
@@ -484,33 +499,47 @@ fun PlayerScreen(
         !uiState.showUpNextCard &&
         uiMode == PlayerUiMode.HUD_HIDDEN
 
-    BackHandler(enabled = true) {
+    val handleBackPress: () -> Unit = {
         if (showCinemaCurtain) {
             resetSeekPreview()
             viewModel.exitPlayback()
             onExit()
-            return@BackHandler
+        } else {
+            val action = PlayerKeyRouter.route(
+                context = PlayerKeyContext(
+                    mode = uiMode,
+                    isLive = uiState.isLive,
+                    focusedHudTarget = focusedHudTarget,
+                    upNextCardVisible = uiState.showUpNextCard,
+                    skipIntroButtonVisible = showSkipIntroButton,
+                ),
+                key = PlayerKey.BACK,
+            )
+            performAction(action, null, false)
         }
-        val action = PlayerKeyRouter.route(
-            context = PlayerKeyContext(
-                mode = uiMode,
-                isLive = uiState.isLive,
-                focusedHudTarget = focusedHudTarget,
-                upNextCardVisible = uiState.showUpNextCard,
-                skipIntroButtonVisible = showSkipIntroButton,
-            ),
-            key = PlayerKey.BACK,
-        )
-        performAction(action, null, false)
+    }
+
+    BackHandler(enabled = true) {
+        handleBackPress()
     }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .onFocusChanged { playerHasFocus = it.hasFocus }
             .onPreviewKeyEvent { keyEvent ->
                 val playerKey = keyEvent.key.toPlayerKey()
                 if (playerKey == PlayerKey.BACK) {
+                    if (keyEvent.key == Key.Escape) {
+                        if (keyEvent.type == KeyEventType.KeyDown) {
+                            handleBackPress()
+                            return@onPreviewKeyEvent true
+                        }
+                        if (keyEvent.type == KeyEventType.KeyUp) {
+                            return@onPreviewKeyEvent true
+                        }
+                    }
                     return@onPreviewKeyEvent false
                 }
                 if (showCinemaCurtain) {
@@ -564,7 +593,7 @@ fun PlayerScreen(
 
         val isSidePip = uiState.isLive && uiState.showChannelDrawer
         val pipStartPadding by animateDpAsState(
-            targetValue = if (isSidePip) 404.dp else 0.dp,
+            targetValue = if (isSidePip) 424.dp else 0.dp,
             animationSpec = tween(durationMillis = 260),
             label = "pipStartPadding",
         )
@@ -587,7 +616,7 @@ fun PlayerScreen(
         ) {
             val pipVerticalPadding by animateDpAsState(
                 targetValue = if (isSidePip) {
-                    val availableWidth = (maxWidth - 432.dp).coerceAtLeast(240.dp)
+                    val availableWidth = (maxWidth - 452.dp).coerceAtLeast(240.dp)
                     val targetHeight = availableWidth * 9f / 16f
                     ((maxHeight - targetHeight) / 2f).coerceAtLeast(28.dp)
                 } else {
@@ -616,25 +645,33 @@ fun PlayerScreen(
                         },
                     ),
             ) {
-                ContentFrame(
-                    player = activePlayer,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .focusProperties { canFocus = false },
-                    contentScale = if (isSidePip) {
-                        ContentScale.Fit
-                    } else {
-                        uiState.aspectRatioMode.toContentScale()
-                    },
-                    keepContentOnReset = false,
-                    shutter = {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black),
-                        )
-                    },
-                )
+                if (activePlayer != null) {
+                    ContentFrame(
+                        player = activePlayer,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .focusProperties { canFocus = false },
+                        contentScale = if (isSidePip) {
+                            ContentScale.Fit
+                        } else {
+                            uiState.aspectRatioMode.toContentScale()
+                        },
+                        keepContentOnReset = false,
+                        shutter = {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black),
+                            )
+                        },
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                    )
+                }
 
                 // Unique NexTV Cinema Curtain scoped strictly inside the video/PiP viewport.
                 // Seed metadata from request so frame 0 renders exact artwork with zero flash.
@@ -837,7 +874,14 @@ fun PlayerScreen(
                 onOpenSubtitleSheet = { viewModel.openTrackPicker(TrackPickerTab.SUBTITLES) },
                 onPlayNextEpisode = { viewModel.playNextEpisode() },
                 onExit = {
-                    viewModel.exitPlayback()
+                    val retainedAsPip = retainLiveAsMiniPipOnExit &&
+                        uiState.isLive &&
+                        !showCinemaCurtain &&
+                        uiState.errorMessage == null &&
+                        viewModel.minimizeToEpgPiP()
+                    if (!retainedAsPip) {
+                        viewModel.exitPlayback()
+                    }
                     onExit()
                 },
             )
@@ -906,6 +950,7 @@ fun PlayerScreen(
                 channels = uiState.liveChannels,
                 activeChannelId = uiState.currentLiveChannel?.id,
                 favoritesOnly = uiState.liveDrawerFavoritesOnly,
+                nowPlayingByChannelId = uiState.liveDrawerNowPlaying,
                 drawerActiveRequester = drawerActiveRequester,
                 onToggleFavoritesOnly = viewModel::toggleLiveDrawerFavoritesOnly,
                 onSelectChannel = viewModel::selectChannel,
@@ -1004,7 +1049,14 @@ fun PlayerScreen(
                 onRetry = viewModel::retryPlayback,
                 onTryNextSource = viewModel::tryNextSource,
                 onExit = {
-                    viewModel.exitPlayback()
+                    val retainedAsPip = retainLiveAsMiniPipOnExit &&
+                        uiState.isLive &&
+                        !showCinemaCurtain &&
+                        uiState.errorMessage == null &&
+                        viewModel.minimizeToEpgPiP()
+                    if (!retainedAsPip) {
+                        viewModel.exitPlayback()
+                    }
                     onExit()
                 },
             )

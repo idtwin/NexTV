@@ -1,7 +1,9 @@
 package com.nextv.feature.vod
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.focus.FocusRequester
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import com.nextv.player.PlaybackRequest
 
 @Composable
@@ -14,7 +16,12 @@ fun MoviesScreen(
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
     onOpenStremioVodDetailWithPicker: (stremioId: String, mediaType: String, addonId: String?) -> Unit = onOpenStremioVodDetail,
     onLaunchPlayback: (PlaybackRequest) -> Unit = {},
+    viewModel: VodBrowseViewModel = hiltViewModel(),
 ) {
+    remember(viewModel) {
+        viewModel.initialize(VodCatalogKind.MOVIES)
+        true
+    }
     VodBrowseScreen(
         kind = VodCatalogKind.MOVIES,
         contentFocusRequester = contentFocusRequester,
@@ -25,5 +32,6 @@ fun MoviesScreen(
         onOpenStremioVodDetail = onOpenStremioVodDetail,
         onOpenStremioVodDetailWithPicker = onOpenStremioVodDetailWithPicker,
         onLaunchPlayback = onLaunchPlayback,
+        viewModel = viewModel,
     )
 }

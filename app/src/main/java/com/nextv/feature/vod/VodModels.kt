@@ -94,6 +94,9 @@ data class VodFilterState(
     val seasonalCollection: SeasonalCollection = SeasonalCollection.NONE,
     val selectedGenres: Set<String> = emptySet(),
     val catalogSource: VodCatalogSource = VodCatalogSource.TmdbDiscover,
+    val subcategory: VodSubcategory? = null,
+    val network: VodNetworkFacet = VodNetworkFacet.ALL,
+    val decade: VodDecadeFacet = VodDecadeFacet.ALL,
 ) {
     val effectiveGenres: Set<String>
         get() = when {
@@ -104,13 +107,19 @@ data class VodFilterState(
             else -> emptySet()
         }
 
+    private val hasNonDefaultSubcategory: Boolean
+        get() = subcategory != null && !subcategory.isDefaultForKind(subcategory.kind)
+
     val isDefault: Boolean
         get() = sort == VodSortOption.TRENDING &&
             mediaFilter == HomeMediaFilter.ALL &&
             effectiveGenres.isEmpty() &&
             minRating == null &&
             seasonalCollection == SeasonalCollection.NONE &&
-            catalogSource is VodCatalogSource.TmdbDiscover
+            catalogSource is VodCatalogSource.TmdbDiscover &&
+            !hasNonDefaultSubcategory &&
+            network == VodNetworkFacet.ALL &&
+            decade == VodDecadeFacet.ALL
 
     fun isDefaultForCatalog(includeMediaFilter: Boolean): Boolean =
         sort == VodSortOption.TRENDING &&
@@ -118,7 +127,10 @@ data class VodFilterState(
             effectiveGenres.isEmpty() &&
             minRating == null &&
             seasonalCollection == SeasonalCollection.NONE &&
-            catalogSource is VodCatalogSource.TmdbDiscover
+            catalogSource is VodCatalogSource.TmdbDiscover &&
+            !hasNonDefaultSubcategory &&
+            network == VodNetworkFacet.ALL &&
+            decade == VodDecadeFacet.ALL
 
     fun selectedGenreOption(): VodGenreOption {
         val firstGenre = effectiveGenres.firstOrNull() ?: genreLabel
@@ -141,6 +153,9 @@ data class VodFilterState(
         if (minRating != null) count++
         if (seasonalCollection != SeasonalCollection.NONE) count++
         if (catalogSource is VodCatalogSource.StremioCatalog) count++
+        if (hasNonDefaultSubcategory) count++
+        if (network != VodNetworkFacet.ALL) count++
+        if (decade != VodDecadeFacet.ALL) count++
         return count
     }
 
@@ -149,11 +164,20 @@ data class VodFilterState(
             if (includeMediaFilter && mediaFilter != HomeMediaFilter.ALL) {
                 add(mediaFilter.label)
             }
+            if (hasNonDefaultSubcategory) {
+                subcategory?.let { add(it.label) }
+            }
             if (catalogSource is VodCatalogSource.StremioCatalog) {
                 add(catalogSource.label)
             }
             if (seasonalCollection != SeasonalCollection.NONE) {
                 add(seasonalCollection.label)
+            }
+            if (network != VodNetworkFacet.ALL) {
+                add(network.label)
+            }
+            if (decade != VodDecadeFacet.ALL) {
+                add(decade.label)
             }
             add(sort.label)
             val genres = effectiveGenres

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -22,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -37,6 +39,38 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 private val ClockFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+
+/**
+ * Pure layout rules guaranteeing browse headers reserve enough trailing clearance
+ * for the top-right clock and any active error / amber `Update vX.Y.Z` indicator.
+ */
+object TopStatusBarLayout {
+    val DEFAULT_END_CLEARANCE_DP: Dp = 96.dp
+    val EXTRA_BADGE_END_CLEARANCE_DP: Dp = 208.dp
+
+    fun resolveErrorLabel(status: SystemStatus): String? = when {
+        status.networkTransport == NetworkTransport.OFFLINE -> "Offline"
+        status.iptvStatus == IptvStatus.SYNC_ERROR -> "IPTV Error"
+        status.debridStatus == DebridStatus.AUTH_ERROR -> "Debrid Error"
+        else -> null
+    }
+
+    fun endClearanceDp(
+        status: SystemStatus,
+        updateVersionLabel: String?,
+    ): Dp {
+        val hasBadge = resolveErrorLabel(status) != null || !updateVersionLabel.isNullOrBlank()
+        return if (hasBadge) EXTRA_BADGE_END_CLEARANCE_DP else DEFAULT_END_CLEARANCE_DP
+    }
+
+    fun headerEndPaddingDp(
+        clearanceDp: Dp,
+        parentEndPaddingDp: Dp = 20.dp,
+        minPaddingDp: Dp = 88.dp,
+    ): Dp = (clearanceDp - parentEndPaddingDp).coerceAtLeast(minPaddingDp)
+}
+
+val LocalTopStatusBarEndClearance = compositionLocalOf { TopStatusBarLayout.DEFAULT_END_CLEARANCE_DP }
 
 /**
  * Whisper-quiet top-right clock header matching Vigil's editorial Apple TV craft.
@@ -58,12 +92,7 @@ fun TopStatusBar(
         }
     }
 
-    val errorLabel = when {
-        status.networkTransport == NetworkTransport.OFFLINE -> "Offline"
-        status.iptvStatus == IptvStatus.SYNC_ERROR -> "IPTV Error"
-        status.debridStatus == DebridStatus.AUTH_ERROR -> "Debrid Error"
-        else -> null
-    }
+    val errorLabel = TopStatusBarLayout.resolveErrorLabel(status)
 
     Row(
         modifier = modifier

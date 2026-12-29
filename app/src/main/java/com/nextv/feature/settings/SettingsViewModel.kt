@@ -11,9 +11,12 @@ import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SmartQualityPref
+import com.nextv.core.crypto.SubtitleColorPreset
+import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.core.pairing.LocalPairingServer
 import com.nextv.core.pairing.PairingFocusSection
@@ -732,6 +735,56 @@ class SettingsViewModel @Inject constructor(
     fun setExcludeCamRips(enabled: Boolean) {
         viewModelScope.launch {
             vaultRepository.updatePlaybackPrefs { it.copy(excludeCamRips = enabled) }
+        }
+    }
+
+    fun setDefaultAspectRatio(mode: VideoAspectRatioMode) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(defaultAspectRatio = mode) }
+        }
+    }
+
+    fun setSubtitleColor(preset: SubtitleColorPreset) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(subtitleColor = preset) }
+        }
+    }
+
+    fun setSubtitleEdgeStyle(style: SubtitleEdgeStyle) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(subtitleEdgeStyle = style) }
+        }
+    }
+
+    fun setSubtitleBackgroundOpacity(opacity: Int) {
+        val clamped = opacity.coerceIn(0, 100)
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(subtitleBackgroundOpacity = clamped) }
+        }
+    }
+
+    fun setSubtitleBottomPaddingFraction(fraction: Float) {
+        val clamped = fraction.coerceIn(0.02f, 0.22f)
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(subtitleBottomPaddingFraction = clamped) }
+        }
+    }
+
+    fun unpinLiveCategory(categoryName: String) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { prefs ->
+                prefs.copy(
+                    pinnedLiveCategories = prefs.pinnedLiveCategories.filterNot {
+                        it.equals(categoryName, ignoreCase = true)
+                    },
+                )
+            }
+        }
+    }
+
+    fun clearPinnedLiveCategories() {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(pinnedLiveCategories = emptyList()) }
         }
     }
 

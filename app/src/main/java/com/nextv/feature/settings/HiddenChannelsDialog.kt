@@ -4,8 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,12 +25,14 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -41,6 +42,7 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,40 @@ import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.appleTvFocusBloom
 
+sealed interface HiddenRestoreFocusTarget {
+    data class ChannelRow(val channelId: Long) : HiddenRestoreFocusTarget
+    data object DoneButton : HiddenRestoreFocusTarget
+}
+
+/**
+ * Picks the deterministic next D-pad focus target after restoring [restoredChannelId] from
+ * [channelIdsBeforeRestore]: prefers the next surviving row, then the previous surviving row,
+ * then [HiddenRestoreFocusTarget.DoneButton] when the list becomes empty.
+ */
+fun resolveHiddenRestoreFocusTarget(
+    channelIdsBeforeRestore: List<Long>,
+    restoredChannelId: Long,
+): HiddenRestoreFocusTarget {
+    if (channelIdsBeforeRestore.isEmpty()) return HiddenRestoreFocusTarget.DoneButton
+    val index = channelIdsBeforeRestore.indexOf(restoredChannelId)
+    val survivingId = if (index >= 0) {
+        channelIdsBeforeRestore.getOrNull(index + 1)
+            ?: channelIdsBeforeRestore.getOrNull(index - 1)
+    } else {
+        channelIdsBeforeRestore.firstOrNull { it != restoredChannelId }
+    }
+    return if (survivingId != null) {
+        HiddenRestoreFocusTarget.ChannelRow(survivingId)
+    } else {
+        HiddenRestoreFocusTarget.DoneButton
+    }
+}
+
+private data class PendingHiddenRestore(
+    val removedId: Long,
+    val target: HiddenRestoreFocusTarget,
+)
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun HiddenChannelsDialog(
@@ -71,27 +107,77 @@ fun HiddenChannelsDialog(
     val closeRequester = remember { FocusRequester() }
     val restoreAllRequester = remember { FocusRequester() }
     val rowRequesters = remember { mutableMapOf<Long, FocusRequester>() }
-    var pendingFocusAfterRestore by remember { mutableStateOf<Pair<Long, Long?>?>(null) }
+    var pendingRestore by remember { mutableStateOf<PendingHiddenRestore?>(null) }
+    var focusedChannelId by remember { mutableStateOf<Long?>(null) }
+    var isDoneFocused by remember { mutableStateOf(false) }
+    var isRestoreAllFocused by remember { mutableStateOf(false) }
+    var wasEmpty by remember { mutableStateOf(hiddenChannels.isEmpty()) }
+
+    val latestHiddenChannels by rememberUpdatedState(hiddenChannels)
+    val latestFocusedChannelId by rememberUpdatedState(focusedChannelId)
+    val latestIsDoneFocused by rememberUpdatedState(isDoneFocused)
+    val latestIsRestoreAllFocused by rememberUpdatedState(isRestoreAllFocused)
 
     LaunchedEffect(Unit) {
         withFrameNanos { }
-        val initial = if (hiddenChannels.isNotEmpty()) restoreAllRequester else closeRequester
+        withFrameNanos { }
+        val initial = if (latestHiddenChannels.isNotEmpty()) restoreAllRequester else closeRequester
         runCatching { initial.requestFocus() }
     }
 
-    LaunchedEffect(hiddenChannels, pendingFocusAfterRestore) {
-        val (removedId, survivingId) = pendingFocusAfterRestore ?: return@LaunchedEffect
-        if (hiddenChannels.any { it.id == removedId }) return@LaunchedEffect
-        pendingFocusAfterRestore = null
-        val target = when {
-            survivingId != null -> rowRequesters[survivingId] ?: closeRequester
-            hiddenChannels.isEmpty() -> closeRequester
-            else -> restoreAllRequester
-        }
-        for (attempt in 0 until 4) {
+    LaunchedEffect(hiddenChannels) {
+        val liveIds = hiddenChannels.mapTo(HashSet(hiddenChannels.size)) { it.id }
+        rowRequesters.keys.retainAll(liveIds)
+        val isNowEmpty = hiddenChannels.isEmpty()
+        if (!wasEmpty && isNowEmpty && pendingRestore == null) {
             withFrameNanos { }
-            if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            runCatching { closeRequester.requestFocus() }
         }
+        wasEmpty = isNowEmpty
+    }
+
+    val pendingRemovedStillPresent = pendingRestore?.let { req ->
+        hiddenChannels.any { it.id == req.removedId }
+    } ?: false
+
+    LaunchedEffect(pendingRestore, pendingRemovedStillPresent) {
+        val request = pendingRestore ?: return@LaunchedEffect
+        if (pendingRemovedStillPresent) return@LaunchedEffect
+
+        for (attempt in 0 until 6) {
+            withFrameNanos { }
+            val currentList = latestHiddenChannels
+            val (targetRequester, expectsChannelId, expectsDone) = when (val t = request.target) {
+                is HiddenRestoreFocusTarget.ChannelRow -> {
+                    if (currentList.any { it.id == t.channelId }) {
+                        Triple(rowRequesters[t.channelId] ?: closeRequester, t.channelId, false)
+                    } else {
+                        val fallbackId = currentList.firstOrNull()?.id
+                        if (fallbackId != null) {
+                            Triple(rowRequesters[fallbackId] ?: restoreAllRequester, fallbackId, false)
+                        } else {
+                            Triple(closeRequester, null, true)
+                        }
+                    }
+                }
+                HiddenRestoreFocusTarget.DoneButton -> {
+                    if (currentList.isEmpty()) {
+                        Triple(closeRequester, null, true)
+                    } else {
+                        Triple(restoreAllRequester, null, false)
+                    }
+                }
+            }
+            val requested = runCatching { targetRequester.requestFocus() }.getOrElse { false }
+            withFrameNanos { }
+            val landed = when {
+                expectsChannelId != null -> latestFocusedChannelId == expectsChannelId
+                expectsDone -> latestIsDoneFocused
+                else -> latestIsRestoreAllFocused || latestIsDoneFocused || latestFocusedChannelId != null
+            }
+            if (requested && landed) break
+        }
+        pendingRestore = null
     }
 
     Dialog(
@@ -117,11 +203,10 @@ fun HiddenChannelsDialog(
                         false
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -135,11 +220,10 @@ fun HiddenChannelsDialog(
                         CinematicGlass.TopLitGlassBorderBrush,
                         CinematicGlass.DialogShape,
                     )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .focusProperties { canFocus = false }
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    }
                     .padding(vertical = 14.dp),
             ) {
                 Row(
@@ -173,7 +257,9 @@ fun HiddenChannelsDialog(
                             ObsidianDialogButton(
                                 label = "Restore All",
                                 isPrimary = true,
-                                modifier = Modifier.focusRequester(restoreAllRequester),
+                                modifier = Modifier
+                                    .focusRequester(restoreAllRequester)
+                                    .onFocusChanged { isRestoreAllFocused = it.isFocused },
                                 onClick = {
                                     onRestoreAll()
                                     runCatching { closeRequester.requestFocus() }
@@ -183,7 +269,9 @@ fun HiddenChannelsDialog(
                         ObsidianDialogButton(
                             label = "Done",
                             isPrimary = hiddenChannels.isEmpty(),
-                            modifier = Modifier.focusRequester(closeRequester),
+                            modifier = Modifier
+                                .focusRequester(closeRequester)
+                                .onFocusChanged { isDoneFocused = it.isFocused },
                             onClick = onDismiss,
                         )
                     }
@@ -256,9 +344,14 @@ fun HiddenChannelsDialog(
 
                                     Surface(
                                         onClick = {
-                                            val survivingId = hiddenChannels.getOrNull(index + 1)?.id
-                                                ?: hiddenChannels.getOrNull(index - 1)?.id
-                                            pendingFocusAfterRestore = channel.id to survivingId
+                                            val target = resolveHiddenRestoreFocusTarget(
+                                                channelIdsBeforeRestore = hiddenChannels.map { it.id },
+                                                restoredChannelId = channel.id,
+                                            )
+                                            pendingRestore = PendingHiddenRestore(
+                                                removedId = channel.id,
+                                                target = target,
+                                            )
                                             onRestoreChannel(channel.id)
                                         },
                                         modifier = Modifier
@@ -271,7 +364,14 @@ fun HiddenChannelsDialog(
                                                 spread = 6.dp,
                                             )
                                             .focusRequester(rowRequester)
-                                            .onFocusChanged { isFocused = it.isFocused },
+                                            .onFocusChanged { state ->
+                                                isFocused = state.isFocused
+                                                if (state.isFocused) {
+                                                    focusedChannelId = channel.id
+                                                } else if (focusedChannelId == channel.id) {
+                                                    focusedChannelId = null
+                                                }
+                                            },
                                         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
                                         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                                         colors = ClickableSurfaceDefaults.colors(
@@ -362,11 +462,10 @@ fun BackupEpgUrlsDialog(
                         false
                     }
                 }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                ),
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -379,11 +478,10 @@ fun BackupEpgUrlsDialog(
                         CinematicGlass.TopLitGlassBorderBrush,
                         CinematicGlass.DialogShape,
                     )
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {},
-                    )
+                    .focusProperties { canFocus = false }
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    }
                     .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

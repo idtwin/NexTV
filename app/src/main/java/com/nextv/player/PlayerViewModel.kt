@@ -140,6 +140,7 @@ data class PlayerUiState(
     val showChannelDrawer: Boolean = false,
     val liveDrawerFavoritesOnly: Boolean = false,
     val liveChannels: List<ChannelEntity> = emptyList(),
+    val liveDrawerNowPlaying: Map<Long, FastGuideNowPlaying> = emptyMap(),
     val currentLiveChannel: ChannelEntity? = null,
     val previousLiveChannel: ChannelEntity? = null,
     val currentLiveChannelIndex: Int = 0,
@@ -216,6 +217,7 @@ class PlayerViewModel @Inject constructor(
     private var liveBannerJob: Job? = null
     private var failoverJob: Job? = null
     private var epgLoadJob: Job? = null
+    private var drawerEpgLoadJob: Job? = null
     private var nextEpisodeJob: Job? = null
     private var nextEpisodePreloadJob: Job? = null
     private var upNextCountdownJob: Job? = null
@@ -555,10 +557,15 @@ class PlayerViewModel @Inject constructor(
         }
 
         updateLiveEpgInfo(channel = activeChannel, displayIndex = currentIdx)
+        refreshDrawerNowPlaying()
         triggerLiveBannerTimeout()
 
         if (canReuseLivePlayer && reusedExo != null) {
             livePiPController.enterFullscreen(normalizedRequest)
+            // Let any departing Mini PiP ContentFrame DisposableEffect finish releasing its SurfaceView
+            // before fullscreen ContentFrame binds to the shared ExoPlayer hardware decoder.
+            delay(48L)
+            reusedExo.playWhenReady = true
             playerController.attachListener(playerListener)
             _player.value = reusedExo
             refreshTracksAndMetadata(reusedExo.currentTracks)
@@ -810,6 +817,16 @@ class PlayerViewModel @Inject constructor(
         activeRequest = null
         activeVodRequest = null
         wasReleasedByLifecycle = false
+        _uiState.update {
+            it.copy(
+                showTrackPicker = false,
+                showChannelDrawer = false,
+                errorMessage = null,
+                pendingResumePositionMs = null,
+                shouldExit = false,
+                nextEpisodePicker = NextEpisodeStreamPickerState(),
+            )
+        }
         _player.value = null
         livePiPController.enterEpgPiP(request)
         return true
@@ -907,6 +924,36 @@ class PlayerViewModel @Inject constructor(
     fun toggleChannelDrawer(show: Boolean) {
         if (!_uiState.value.isLive) return
         _uiState.update { it.copy(showChannelDrawer = show) }
+        if (show) {
+            refreshDrawerNowPlaying()
+        }
+    }
+
+    private fun refreshDrawerNowPlaying() {
+        val channels = _uiState.value.liveChannels
+        if (channels.isEmpty()) return
+        val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
+        if (epgIds.isEmpty()) {
+            _uiState.update { it.copy(liveDrawerNowPlaying = emptyMap()) }
+            return
+        }
+        drawerEpgLoadJob?.cancel()
+        drawerEpgLoadJob = viewModelScope.launch {
+            val nowMs = System.currentTimeMillis()
+            val programsByEpgId = runCatching {
+                epgQueryHelper.loadProgramsInWindow(
+                    epgChannelIds = epgIds,
+                    windowStartEpoch = nowMs - EPG_WINDOW_BEFORE_MS,
+                    windowEndEpoch = nowMs + EPG_WINDOW_AFTER_MS,
+                )
+            }.getOrDefault(emptyMap())
+            val resolved = FastGuideNowPlayingResolver.resolve(
+                channels = channels,
+                programsByEpgId = programsByEpgId,
+                nowMs = nowMs,
+            )
+            _uiState.update { it.copy(liveDrawerNowPlaying = resolved) }
+        }
     }
 
     fun toggleLiveDrawerFavoritesOnly() {
@@ -2365,6 +2412,7 @@ class PlayerViewModel @Inject constructor(
         displayIndex: Int,
     ) {
         epgLoadJob?.cancel()
+        drawerEpgLoadJob?.cancel()
         val displayNumber = channel.effectiveChannelNumber ?: (displayIndex + 1)
         val epgId = channel.effectiveEpgChannelId
         if (epgId == null) {
@@ -2457,6 +2505,7 @@ class PlayerViewModel @Inject constructor(
         liveBannerJob?.cancel()
         failoverJob?.cancel()
         epgLoadJob?.cancel()
+        drawerEpgLoadJob?.cancel()
         nextEpisodeJob?.cancel()
         nextEpisodePreloadJob?.cancel()
         upNextCountdownJob?.cancel()

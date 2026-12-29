@@ -139,6 +139,30 @@ class TmdbApiClient internal constructor(
         return decodeJson(body)
     }
 
+    suspend fun getNowPlayingMovies(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/movie/now_playing",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getAiringTodayTv(
+        apiKeyOrToken: String,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/airing_today",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
     suspend fun discoverMovies(
         apiKeyOrToken: String,
         sortBy: String = "popularity.desc",
@@ -203,7 +227,8 @@ class TmdbApiClient internal constructor(
     ): TmdbPagedResponse<TmdbMediaSummaryDto> {
         val params = buildDiscoverParams(
             query = query,
-            releaseDateParam = "primary_release_date.gte",
+            releaseDateGteParam = "primary_release_date.gte",
+            releaseDateLteParam = "primary_release_date.lte",
         )
         val body = executeGet(
             credential = apiKeyOrToken,
@@ -219,7 +244,8 @@ class TmdbApiClient internal constructor(
     ): TmdbPagedResponse<TmdbMediaSummaryDto> {
         val params = buildDiscoverParams(
             query = query,
-            releaseDateParam = "first_air_date.gte",
+            releaseDateGteParam = "first_air_date.gte",
+            releaseDateLteParam = "first_air_date.lte",
         )
         val body = executeGet(
             credential = apiKeyOrToken,
@@ -281,9 +307,10 @@ class TmdbApiClient internal constructor(
         return decodeJson(body)
     }
 
-    private fun buildDiscoverParams(
+    internal fun buildDiscoverParams(
         query: TmdbDiscoverQuery,
-        releaseDateParam: String,
+        releaseDateGteParam: String,
+        releaseDateLteParam: String,
     ): Map<String, String> = buildMap {
         put("page", query.page.coerceAtLeast(1).toString())
         put("include_adult", "false")
@@ -312,7 +339,26 @@ class TmdbApiClient internal constructor(
             put("vote_count.gte", voteCountGte.toString())
         }
         if (!query.releaseDateGte.isNullOrBlank()) {
-            put(releaseDateParam, query.releaseDateGte.trim())
+            put(releaseDateGteParam, query.releaseDateGte.trim())
+        }
+        if (!query.releaseDateLte.isNullOrBlank()) {
+            put(releaseDateLteParam, query.releaseDateLte.trim())
+        }
+        if (!query.airDateGte.isNullOrBlank()) {
+            put("air_date.gte", query.airDateGte.trim())
+        }
+        if (!query.airDateLte.isNullOrBlank()) {
+            put("air_date.lte", query.airDateLte.trim())
+        }
+        if (query.networkIds.isNotEmpty()) {
+            put("with_networks", query.networkIds.distinct().joinToString("|"))
+        }
+        if (query.watchProviderIds.isNotEmpty()) {
+            put("with_watch_providers", query.watchProviderIds.distinct().joinToString("|"))
+            put("watch_region", "US")
+        }
+        if (query.tvType != null) {
+            put("with_type", query.tvType.toString())
         }
     }
 

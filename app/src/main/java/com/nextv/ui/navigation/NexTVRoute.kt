@@ -3,7 +3,6 @@ package com.nextv.ui.navigation
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.Movie
@@ -14,7 +13,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.serialization.Serializable
 
 /**
- * Typed navigation destinations for the 8 top-level NexTV rail routes.
+ * Typed navigation destinations for the 7 top-level NexTV rail routes and secondary views
+ * (`Epg` optional future-times Grid opened from `LiveTv`, and `VodDetail`).
  */
 @Serializable
 sealed interface NexTVRoute {
@@ -74,12 +74,6 @@ val NexTVNavItems: List<NexTVNavItem> = listOf(
         shortLabel = "Live TV",
         icon = Icons.Rounded.LiveTv,
         accentIsLiveRed = true,
-    ),
-    NexTVNavItem(
-        route = NexTVRoute.Epg,
-        label = "TV Guide (EPG)",
-        shortLabel = "TV Guide",
-        icon = Icons.Rounded.CalendarViewWeek,
     ),
     NexTVNavItem(
         route = NexTVRoute.VodMovies,

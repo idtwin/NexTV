@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
@@ -36,6 +37,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -101,6 +103,7 @@ class EpgViewModel internal constructor(
     private val livePiPController: LivePiPController? = null,
     private val epgChannelIndex: EpgXmltvChannelIndex = EpgXmltvChannelIndex(),
     private val iptvSyncManager: IptvSyncManager? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -114,6 +117,7 @@ class EpgViewModel internal constructor(
         livePiPController: LivePiPController,
         epgChannelIndex: EpgXmltvChannelIndex,
         iptvSyncManager: IptvSyncManager,
+        warmTabStateStore: WarmTabStateStore,
     ) : this(
         channelDao = channelDao,
         epgProgramDao = epgProgramDao,
@@ -125,13 +129,25 @@ class EpgViewModel internal constructor(
         livePiPController = livePiPController,
         epgChannelIndex = epgChannelIndex,
         iptvSyncManager = iptvSyncManager,
+        warmTabStateStore = warmTabStateStore,
     )
+
+    init {
+        iptvSyncManager?.let { syncMgr ->
+            viewModelScope.launch(Dispatchers.IO) {
+                syncMgr.syncIfStale()
+            }
+        }
+    }
 
     private val emptyPiPState = MutableStateFlow(LivePiPState()).asStateFlow()
     private val emptyPiPPlayer = MutableStateFlow<ExoPlayer?>(null).asStateFlow()
 
     val livePiPState: StateFlow<LivePiPState> = livePiPController?.state ?: emptyPiPState
     val livePiPPlayer: StateFlow<ExoPlayer?> = livePiPController?.activePlayer ?: emptyPiPPlayer
+
+    fun prepareFullscreenExpansion(request: PlaybackRequest.LiveChannel): PlaybackRequest.LiveChannel =
+        livePiPController?.prepareFullscreenExpansion(request) ?: request
 
     fun swapPipChannel(request: PlaybackRequest.LiveChannel) {
         livePiPController?.swapChannelInPiP(request)
@@ -287,10 +303,12 @@ class EpgViewModel internal constructor(
             filterState = filterState.copy(categoryId = filterResult.resolvedCategoryId),
             profileOptions = profileOptions,
         )
+    }.onEach { state ->
+        warmTabStateStore?.saveEpgUiState(state)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = EpgUiState(),
+        initialValue = warmTabStateStore?.getEpgUiState() ?: EpgUiState(),
     )
 
     fun updateSearchQuery(query: String) {

@@ -648,7 +648,7 @@ fun HomeScreen(
                             preview = uiState.epgPreview,
                             railFocusRequester = railFocusRequester,
                             firstNowCellFocusRequester = epgNowCellFocusRequester,
-                            onOpenGuide = { onNavigateToRoute(NexTVRoute.Epg) },
+                            onOpenGuide = { onNavigateToRoute(NexTVRoute.LiveTv) },
                             onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
                         )
                     }
@@ -1196,14 +1196,6 @@ private fun HomeHeroSpotlightBlock(
                         label = "Live TV",
                         leadingIcon = Icons.Rounded.LiveTv,
                         onClick = { onNavigateToRoute(NexTVRoute.LiveTv) },
-                        modifier = Modifier.focusProperties {
-                            if (hasShelfTarget) down = resolveDownShelfRequester()
-                        },
-                    )
-                    CinematicGlassPillButton(
-                        label = "TV Guide",
-                        leadingIcon = Icons.Rounded.CalendarViewWeek,
-                        onClick = { onNavigateToRoute(NexTVRoute.Epg) },
                         modifier = Modifier.focusProperties {
                             if (hasShelfTarget) down = resolveDownShelfRequester()
                         },

@@ -20,6 +20,7 @@ fun NexTVApp(
         livePiPState = livePiPState,
         onStopLivePiP = viewModel::stopLivePiP,
         onVodPlaybackStarting = viewModel::onVodPlaybackStarting,
+        onLiveFullscreenStarting = viewModel::onLiveFullscreenStarting,
         updateState = updateState,
         showUpdatePrompt = showUpdatePrompt,
         currentVersionName = viewModel.currentVersionName,

@@ -2,6 +2,7 @@ package com.nextv.feature.favorites
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.VodFavoriteDao
@@ -32,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -82,6 +84,7 @@ class FavoritesViewModel internal constructor(
     private val nowProvider: () -> Long,
     private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val smartVodPlaybackResolver: SmartVodPlaybackResolver? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -93,6 +96,7 @@ class FavoritesViewModel internal constructor(
         epgQueryHelper: EpgQueryHelper,
         watchTrackingRepository: WatchTrackingRepository,
         smartVodPlaybackResolver: SmartVodPlaybackResolver,
+        warmTabStateStore: WarmTabStateStore,
     ) : this(
         watchProgressDao = watchProgressDao,
         channelDao = channelDao,
@@ -102,6 +106,7 @@ class FavoritesViewModel internal constructor(
         nowProvider = System::currentTimeMillis,
         watchTrackingRepository = watchTrackingRepository,
         smartVodPlaybackResolver = smartVodPlaybackResolver,
+        warmTabStateStore = warmTabStateStore,
     )
 
     private val smartPlayCurtainFlow = MutableStateFlow<SmartPlayCurtainUi?>(null)
@@ -224,10 +229,12 @@ class FavoritesViewModel internal constructor(
             pendingPlaybackRequest = overlay.pendingPlaybackRequest,
             pendingDetailFallback = overlay.pendingDetailFallback,
         )
+    }.onEach { state ->
+        warmTabStateStore?.saveFavoritesUiState(state)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = FavoritesUiState(),
+        initialValue = warmTabStateStore?.getFavoritesUiState() ?: FavoritesUiState(),
     )
 
     fun removeWatchProgress(mediaKey: String) {

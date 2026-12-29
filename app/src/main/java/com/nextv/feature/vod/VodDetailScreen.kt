@@ -145,6 +145,36 @@ private data class ReadingDialogPayload(
     val body: String,
 )
 
+internal enum class DetailFocusedAction {
+    START_OVER,
+    SOURCES,
+    WATCHLIST,
+    FAVORITE,
+    TRAILER,
+    WATCHED,
+}
+
+internal fun resolveDetailActionHint(
+    focusedAction: DetailFocusedAction?,
+    isSeries: Boolean,
+    isInWatchlist: Boolean,
+    isFavorited: Boolean,
+    isWatched: Boolean = false,
+): String? = when (focusedAction) {
+    null -> null
+    DetailFocusedAction.START_OVER -> "Start Over"
+    DetailFocusedAction.SOURCES -> "Choose Source"
+    DetailFocusedAction.WATCHLIST -> when {
+        isSeries && isInWatchlist -> "Remove Series from Watchlist"
+        isSeries -> "Add Series to Watchlist"
+        isInWatchlist -> "Remove from Watchlist"
+        else -> "Add to Watchlist"
+    }
+    DetailFocusedAction.FAVORITE -> if (isFavorited) "Favorited" else "Favorite"
+    DetailFocusedAction.TRAILER -> "Watch Trailer"
+    DetailFocusedAction.WATCHED -> if (isWatched) "Watched" else "Mark Watched"
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 fun VodDetailScreen(
@@ -571,7 +601,7 @@ fun VodDetailScreen(
                         item(key = "detail_hero_stage") {
                             var overviewOverflows by remember(detail.overview) { mutableStateOf(false) }
                             val showMoreBtn = overviewOverflows || detail.overview.length > 180
-                            var focusedMovieHint by remember { mutableStateOf<String?>(null) }
+                            var focusedMovieAction by remember { mutableStateOf<DetailFocusedAction?>(null) }
 
                             Column(
                                 modifier = Modifier
@@ -704,7 +734,7 @@ fun VodDetailScreen(
                                             }
                                             .onFocusChanged { focusState ->
                                                 if (focusState.isFocused) {
-                                                    focusedMovieHint = null
+                                                    focusedMovieAction = null
                                                     lastFocusedEpisodeId = null
                                                     lastRestorableRequester = playButtonRequester
                                                 }
@@ -725,7 +755,7 @@ fun VodDetailScreen(
                                                 .focusProperties {
                                                     up = if (showMoreBtn) moreDescriptionRequester else FocusRequester.Cancel
                                                 }
-                                                .onFocusChanged { if (it.isFocused) focusedMovieHint = "Start Over" },
+                                                .onFocusChanged { if (it.isFocused) focusedMovieAction = DetailFocusedAction.START_OVER },
                                             onClick = {
                                                 lastFocusedEpisodeId = null
                                                 lastPickerTriggerRequester = playButtonRequester
@@ -744,7 +774,7 @@ fun VodDetailScreen(
                                             }
                                             .onFocusChanged { focusState ->
                                                 if (focusState.isFocused) {
-                                                    focusedMovieHint = "Choose Source"
+                                                    focusedMovieAction = DetailFocusedAction.SOURCES
                                                     lastFocusedEpisodeId = null
                                                     lastRestorableRequester = sourcesButtonRequester
                                                 }
@@ -767,7 +797,7 @@ fun VodDetailScreen(
                                             }
                                             .onFocusChanged {
                                                 if (it.isFocused) {
-                                                    focusedMovieHint = if (uiState.isInWatchlist) "In Watchlist" else "Add to Watchlist"
+                                                    focusedMovieAction = DetailFocusedAction.WATCHLIST
                                                 }
                                             },
                                         onClick = viewModel::toggleWatchlist,
@@ -784,7 +814,7 @@ fun VodDetailScreen(
                                             }
                                             .onFocusChanged {
                                                 if (it.isFocused) {
-                                                    focusedMovieHint = if (uiState.isFavorited) "Favorited" else "Favorite"
+                                                    focusedMovieAction = DetailFocusedAction.FAVORITE
                                                 }
                                             },
                                         onClick = viewModel::toggleFavorite,
@@ -799,7 +829,7 @@ fun VodDetailScreen(
                                                 .focusProperties {
                                                     up = if (showMoreBtn) moreDescriptionRequester else FocusRequester.Cancel
                                                 }
-                                                .onFocusChanged { if (it.isFocused) focusedMovieHint = "Watch Trailer" },
+                                                .onFocusChanged { if (it.isFocused) focusedMovieAction = DetailFocusedAction.TRAILER },
                                             onClick = {
                                                 launchYouTubeTrailer(
                                                     context = context,
@@ -821,16 +851,23 @@ fun VodDetailScreen(
                                                 }
                                                 .onFocusChanged {
                                                     if (it.isFocused) {
-                                                        focusedMovieHint = if (uiState.isWatched) "Watched" else "Mark Watched"
+                                                        focusedMovieAction = DetailFocusedAction.WATCHED
                                                     }
                                                 },
                                             onClick = viewModel::toggleMovieWatched,
                                         )
                                     }
 
-                                    if (focusedMovieHint != null) {
+                                    val movieHintText = resolveDetailActionHint(
+                                        focusedAction = focusedMovieAction,
+                                        isSeries = false,
+                                        isInWatchlist = uiState.isInWatchlist,
+                                        isFavorited = uiState.isFavorited,
+                                        isWatched = uiState.isWatched,
+                                    )
+                                    if (!movieHintText.isNullOrBlank()) {
                                         Text(
-                                            text = focusedMovieHint.orEmpty(),
+                                            text = movieHintText,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                             color = TextMetaGrey,
                                             maxLines = 1,
@@ -1147,7 +1184,7 @@ private fun SeriesDetailPinnedStage(
     val episodesRowState = rememberLazyListState()
     val similarRowState = rememberLazyListState()
     val extrasRowState = rememberLazyListState()
-    var focusedActionHint by remember { mutableStateOf<String?>(null) }
+    var focusedAction by remember { mutableStateOf<DetailFocusedAction?>(null) }
 
     val heroBackdropUrl = activeEpisode?.stillUrl?.takeIf { it.isNotBlank() }
         ?: detail.backdropUrl
@@ -1428,7 +1465,7 @@ private fun SeriesDetailPinnedStage(
                                 }
                                 .onFocusChanged { focusState ->
                                     if (focusState.isFocused) {
-                                        focusedActionHint = null
+                                        focusedAction = null
                                         onFocusTracked(playButtonRequester, null)
                                     }
                                 },
@@ -1444,7 +1481,7 @@ private fun SeriesDetailPinnedStage(
                                         up = if (showMoreButton) moreDescriptionRequester else FocusRequester.Cancel
                                         down = activeTabRequester
                                     }
-                                    .onFocusChanged { if (it.isFocused) focusedActionHint = "Start Over" },
+                                    .onFocusChanged { if (it.isFocused) focusedAction = DetailFocusedAction.START_OVER },
                                 onClick = onStartOverPrimary,
                             )
                         }
@@ -1460,7 +1497,7 @@ private fun SeriesDetailPinnedStage(
                                 }
                                 .onFocusChanged { focusState ->
                                     if (focusState.isFocused) {
-                                        focusedActionHint = "Choose Source"
+                                        focusedAction = DetailFocusedAction.SOURCES
                                         onFocusTracked(sourcesButtonRequester, null)
                                     }
                                 },
@@ -1478,11 +1515,7 @@ private fun SeriesDetailPinnedStage(
                                 }
                                 .onFocusChanged {
                                     if (it.isFocused) {
-                                        focusedActionHint = if (uiState.isInWatchlist) {
-                                            "Series in Watchlist"
-                                        } else {
-                                            "Add Series to Watchlist"
-                                        }
+                                        focusedAction = DetailFocusedAction.WATCHLIST
                                     }
                                 },
                             onClick = onToggleWatchlist,
@@ -1500,7 +1533,7 @@ private fun SeriesDetailPinnedStage(
                                 }
                                 .onFocusChanged {
                                     if (it.isFocused) {
-                                        focusedActionHint = if (uiState.isFavorited) "Favorited" else "Favorite"
+                                        focusedAction = DetailFocusedAction.FAVORITE
                                     }
                                 },
                             onClick = onToggleFavorite,
@@ -1516,14 +1549,20 @@ private fun SeriesDetailPinnedStage(
                                         up = if (showMoreButton) moreDescriptionRequester else FocusRequester.Cancel
                                         down = activeTabRequester
                                     }
-                                    .onFocusChanged { if (it.isFocused) focusedActionHint = "Watch Trailer" },
+                                    .onFocusChanged { if (it.isFocused) focusedAction = DetailFocusedAction.TRAILER },
                                 onClick = { onWatchTrailer(trailerKey) },
                             )
                         }
 
-                        if (!focusedActionHint.isNullOrBlank()) {
+                        val seriesHintText = resolveDetailActionHint(
+                            focusedAction = focusedAction,
+                            isSeries = true,
+                            isInWatchlist = uiState.isInWatchlist,
+                            isFavorited = uiState.isFavorited,
+                        )
+                        if (!seriesHintText.isNullOrBlank()) {
                             Text(
-                                text = focusedActionHint.orEmpty(),
+                                text = seriesHintText,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
                                 color = TextMetaGrey,
                                 maxLines = 1,

@@ -2,13 +2,11 @@ package com.nextv.feature.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -18,26 +16,23 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -49,7 +44,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,23 +58,20 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
-import com.nextv.ui.theme.CinematicGlass
-import com.nextv.ui.theme.appleTvFocusBloom
 import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
-import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
 import com.nextv.core.crypto.SmartQualityPref
+import com.nextv.core.crypto.SubtitleColorPreset
+import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.core.crypto.VideoAspectRatioMode
 import com.nextv.core.pairing.PairingFocusSection
-import com.nextv.core.pairing.PairingServerState
-import com.nextv.core.pairing.PairingSession
 import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.AddonEntity
-import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.ui.components.MinimalFilterMenuOption
@@ -88,55 +79,28 @@ import com.nextv.ui.components.ObsidianActionSheetDialog
 import com.nextv.ui.components.ObsidianActionSheetOption
 import com.nextv.ui.components.ObsidianConfirmDialog
 import com.nextv.ui.components.ObsidianSettingsTokens
-import com.nextv.ui.components.QrCodeCanvas
 import com.nextv.ui.components.SettingsHairlineActionRow
 import com.nextv.ui.components.SettingsHairlineSelectRow
 import com.nextv.ui.components.SettingsHairlineToggleRow
 import com.nextv.ui.components.SettingsSectionHeader
-import com.nextv.ui.theme.NexTVConnectedGreen
+import com.nextv.ui.theme.CinematicGlass
+import com.nextv.ui.theme.appleTvFocusBloom
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private enum class SettingsCategory(
-    val label: String,
-    val icon: ImageVector,
-    val defaultHelper: String,
-) {
-    PLAYBACK(
-        label = "Playback",
-        icon = Icons.Outlined.PlayCircle,
-        defaultHelper = "Configure Smart 1-Click Play, intro skipping, and stream preferences.",
-    ),
-    LIVE_TV_EPG(
-        label = "Live TV & EPG",
-        icon = Icons.Outlined.Tv,
-        defaultHelper = "Manage Xtream and M3U playlists, guide sync, and channel overrides.",
-    ),
-    ACCOUNTS_ADDONS(
-        label = "Accounts & Add-ons",
-        icon = Icons.Outlined.AccountCircle,
-        defaultHelper = "Connect Real-Debrid, TMDB metadata, and BYO Stremio add-ons.",
-    ),
-    WEB_QR(
-        label = "Web & QR Setup",
-        icon = Icons.Outlined.Language,
-        defaultHelper = "Pair a laptop or phone on the same Wi-Fi to configure Vigil and manage backups.",
-    ),
-    BACKUP_ABOUT(
-        label = "Backup & About",
-        icon = Icons.Outlined.History,
-        defaultHelper = "Back up your configuration, clear caches, and view version information.",
-    ),
-}
-
 private enum class SettingsModal {
     MANUAL_IPTV,
     EPG_EDITOR,
     HIDDEN_CHANNELS,
+    PINNED_CATEGORIES,
     BACKUP_EPG_URLS,
+    MANAGE_ADDONS,
+    WEB_QR_COMPANION,
+    ADVANCED_PLAYBACK,
+    ADVANCED_DIAGNOSTICS,
     EDIT_DEBRID,
     EDIT_TMDB,
     ADD_ADDON,
@@ -146,6 +110,7 @@ private sealed interface ActiveActionSheet {
     data class Profile(val item: IptvProfileUiItem) : ActiveActionSheet
     data object RealDebrid : ActiveActionSheet
     data object Tmdb : ActiveActionSheet
+    data object AdvancedGuide : ActiveActionSheet
     data class Addon(val addon: AddonEntity, val index: Int, val total: Int) : ActiveActionSheet
 }
 
@@ -162,6 +127,14 @@ private sealed interface ActiveConfirmDialog {
 private val SyncTimeFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, HH:mm")
 private val ExpiryDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy")
 
+private fun SettingsCategory.icon(): ImageVector = when (this) {
+    SettingsCategory.SETUP_ACCOUNTS -> Icons.Outlined.AccountCircle
+    SettingsCategory.LIVE_TV_GUIDE -> Icons.Outlined.Tv
+    SettingsCategory.PLAYBACK -> Icons.Outlined.PlayCircle
+    SettingsCategory.APPEARANCE -> Icons.Outlined.Palette
+    SettingsCategory.BACKUP_UPDATES -> Icons.Outlined.History
+}
+
 @Composable
 fun SettingsScreen(
     contentFocusRequester: FocusRequester,
@@ -170,40 +143,55 @@ fun SettingsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
-    var selectedCategory by remember { mutableStateOf(SettingsCategory.PLAYBACK) }
-    var helperText by remember { mutableStateOf(SettingsCategory.PLAYBACK.defaultHelper) }
+    var selectedCategory by remember { mutableStateOf(SettingsCategory.SETUP_ACCOUNTS) }
+    var helperText by remember { mutableStateOf(SettingsCategory.SETUP_ACCOUNTS.defaultHelper) }
     var pendingPairingFocus by remember { mutableStateOf(PairingFocusSection.ALL) }
     var activeModal by remember { mutableStateOf<SettingsModal?>(null) }
     var activeSheet by remember { mutableStateOf<ActiveActionSheet?>(null) }
     var activeConfirm by remember { mutableStateOf<ActiveConfirmDialog?>(null) }
-    var webQrFocusTrigger by remember { mutableIntStateOf(0) }
+    var lastOverlayTriggerRequester by remember { mutableStateOf<FocusRequester?>(null) }
+    var wasAnyOverlayOpen by remember { mutableStateOf(false) }
 
     val categoryFocusRequesters = remember {
         SettingsCategory.entries.associateWith { FocusRequester() }
     }
     val paneEntryFocusRequester = remember(selectedCategory) { FocusRequester() }
+    val isAnyOverlayOpen = activeModal != null || activeSheet != null || activeConfirm != null
+    val latestPaneEntryRequester by rememberUpdatedState(paneEntryFocusRequester)
+    val latestCategoryRequester by rememberUpdatedState(categoryFocusRequesters.getValue(selectedCategory))
 
     LaunchedEffect(selectedCategory) {
         helperText = selectedCategory.defaultHelper
     }
 
-    LaunchedEffect(webQrFocusTrigger) {
-        if (webQrFocusTrigger > 0) {
+    LaunchedEffect(isAnyOverlayOpen) {
+        if (wasAnyOverlayOpen && !isAnyOverlayOpen) {
             withFrameNanos { }
-            runCatching { categoryFocusRequesters.getValue(SettingsCategory.WEB_QR).requestFocus() }
+            withFrameNanos { }
+            val candidates = listOfNotNull(
+                lastOverlayTriggerRequester,
+                latestPaneEntryRequester,
+                latestCategoryRequester,
+            )
+            for (target in candidates) {
+                if (runCatching { target.requestFocus() }.getOrElse { false }) break
+            }
         }
+        wasAnyOverlayOpen = isAnyOverlayOpen
     }
 
-    val openWebCompanion: (PairingFocusSection) -> Unit = { focus ->
+    val openWebCompanion: (PairingFocusSection, FocusRequester?) -> Unit = { focus, trigger ->
+        if (trigger != null) lastOverlayTriggerRequester = trigger
         pendingPairingFocus = focus
-        selectedCategory = SettingsCategory.WEB_QR
-        webQrFocusTrigger++
+        activeSheet = null
+        activeModal = SettingsModal.WEB_QR_COMPANION
     }
 
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .background(ObsidianSettingsTokens.Ground),
+            .background(ObsidianSettingsTokens.Ground)
+            .focusProperties { canFocus = !isAnyOverlayOpen },
     ) {
         // Left Category Column (236.dp)
         Column(
@@ -237,12 +225,10 @@ fun SettingsScreen(
                         railFocusRequester = railFocusRequester,
                         rightFocusRequester = if (isSelected) paneEntryFocusRequester else null,
                         focusRequester = categoryFocusRequesters.getValue(category),
-                        blockDownEscape = category == SettingsCategory.BACKUP_ABOUT,
+                        blockDownEscape = category == SettingsCategory.BACKUP_UPDATES,
                         onSelect = {
                             if (category != selectedCategory) {
-                                if (category != SettingsCategory.WEB_QR) {
-                                    pendingPairingFocus = PairingFocusSection.ALL
-                                }
+                                lastOverlayTriggerRequester = null
                                 selectedCategory = category
                             }
                         },
@@ -275,6 +261,69 @@ fun SettingsScreen(
                     .fillMaxWidth(),
             ) {
                 when (selectedCategory) {
+                    SettingsCategory.SETUP_ACCOUNTS -> SetupAndAccountsPane(
+                        secrets = uiState.secrets,
+                        profiles = uiState.iptvProfiles,
+                        addons = uiState.addons,
+                        syncState = uiState.iptvSyncState,
+                        realDebridState = uiState.realDebridState,
+                        tmdbVerifyState = uiState.tmdbVerifyState,
+                        categoryFocusRequester = activeCategoryRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
+                        onHelperChange = { helperText = it },
+                        onOpenWebQr = { trigger ->
+                            openWebCompanion(PairingFocusSection.ALL, trigger)
+                        },
+                        onAddPlaylist = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.MANUAL_IPTV
+                        },
+                        onOpenProfileSheet = { item, trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeSheet = ActiveActionSheet.Profile(item)
+                        },
+                        onOpenTmdbSheet = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeSheet = ActiveActionSheet.Tmdb
+                        },
+                        onOpenRealDebridSheet = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeSheet = ActiveActionSheet.RealDebrid
+                        },
+                        onOpenManageAddons = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.MANAGE_ADDONS
+                        },
+                    )
+
+                    SettingsCategory.LIVE_TV_GUIDE -> LiveTvGuidePane(
+                        profiles = uiState.iptvProfiles,
+                        syncState = uiState.iptvSyncState,
+                        syncedChannelCount = uiState.syncedChannelCount,
+                        lastSyncedEpoch = uiState.lastSyncedEpoch,
+                        autoEpgFallbackEnabled = uiState.playbackPrefs.autoEpgFallbackEnabled,
+                        hiddenChannelCount = uiState.hiddenChannels.size,
+                        pinnedCategoryCount = uiState.playbackPrefs.pinnedLiveCategories.size,
+                        customBackupEpgUrlsCount = uiState.playbackPrefs.customBackupEpgUrls.size,
+                        categoryFocusRequester = activeCategoryRequester,
+                        entryFocusRequester = paneEntryFocusRequester,
+                        onHelperChange = { helperText = it },
+                        onSyncNow = viewModel::syncIptvNow,
+                        onAutoEpgFallbackChanged = viewModel::setAutoEpgFallbackEnabled,
+                        onOpenHiddenChannels = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.HIDDEN_CHANNELS
+                        },
+                        onOpenPinnedCategories = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.PINNED_CATEGORIES
+                        },
+                        onOpenAdvancedGuide = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeSheet = ActiveActionSheet.AdvancedGuide
+                        },
+                    )
+
                     SettingsCategory.PLAYBACK -> PlaybackPane(
                         prefs = uiState.playbackPrefs,
                         categoryFocusRequester = activeCategoryRequester,
@@ -282,82 +331,35 @@ fun SettingsScreen(
                         onHelperChange = { helperText = it },
                         onSmartPlayEnabledChanged = viewModel::setSmartPlayEnabled,
                         onPreferredQualitySelected = viewModel::setPreferredQuality,
-                        onMaxFileSizeGbSelected = viewModel::setMaxFileSizeGb,
-                        onExcludeCamRipsChanged = viewModel::setExcludeCamRips,
                         onSkipIntroModeSelected = viewModel::setSkipIntroMode,
                         onAutoPlayNextModeSelected = viewModel::setAutoPlayNextMode,
-                        onAutoReconnectChanged = viewModel::setAutoReconnect,
-                        onFormatSelected = viewModel::setLiveStreamFormat,
                         onSubtitleScaleSelected = viewModel::setSubtitleScale,
-                    )
-
-                    SettingsCategory.LIVE_TV_EPG -> LiveTvSettingsPane(
-                        profiles = uiState.iptvProfiles,
-                        syncState = uiState.iptvSyncState,
-                        syncedChannelCount = uiState.syncedChannelCount,
-                        lastSyncedEpoch = uiState.lastSyncedEpoch,
-                        autoEpgFallbackEnabled = uiState.playbackPrefs.autoEpgFallbackEnabled,
-                        customBackupEpgUrlsCount = uiState.playbackPrefs.customBackupEpgUrls.size,
-                        hiddenChannelCount = uiState.hiddenChannels.size,
-                        categoryFocusRequester = activeCategoryRequester,
-                        entryFocusRequester = paneEntryFocusRequester,
-                        onHelperChange = { helperText = it },
-                        onAddPlaylist = { activeModal = SettingsModal.MANUAL_IPTV },
-                        onSyncAll = viewModel::syncIptvNow,
-                        onAutoEpgFallbackChanged = viewModel::setAutoEpgFallbackEnabled,
-                        onOpenBackupEpgUrls = { activeModal = SettingsModal.BACKUP_EPG_URLS },
-                        onOpenHiddenChannels = { activeModal = SettingsModal.HIDDEN_CHANNELS },
-                        onOpenProfileSheet = { item ->
-                            activeSheet = ActiveActionSheet.Profile(item)
-                        },
-                        onClearAllProfiles = {
-                            activeConfirm = ActiveConfirmDialog.ClearAllProfiles
+                        onAutoReconnectChanged = viewModel::setAutoReconnect,
+                        onOpenAdvancedPlayback = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.ADVANCED_PLAYBACK
                         },
                     )
 
-                    SettingsCategory.ACCOUNTS_ADDONS -> AccountsAndAddonsPane(
-                        secrets = uiState.secrets,
-                        addons = uiState.addons,
-                        addonErrors = uiState.addonErrors,
-                        busyAddonIds = uiState.busyAddonIds,
-                        realDebridState = uiState.realDebridState,
-                        tmdbVerifyState = uiState.tmdbVerifyState,
-                        addonRefreshState = uiState.addonRefreshState,
+                    SettingsCategory.APPEARANCE -> AppearancePane(
+                        prefs = uiState.playbackPrefs,
                         categoryFocusRequester = activeCategoryRequester,
                         entryFocusRequester = paneEntryFocusRequester,
                         onHelperChange = { helperText = it },
-                        onOpenRealDebridSheet = { activeSheet = ActiveActionSheet.RealDebrid },
-                        onOpenTmdbSheet = { activeSheet = ActiveActionSheet.Tmdb },
-                        onImportFromStremio = { openWebCompanion(PairingFocusSection.ADDONS) },
-                        onAddAddonUrl = { activeModal = SettingsModal.ADD_ADDON },
-                        onRefreshAllAddons = viewModel::refreshAddonManifests,
-                        onOpenAddonSheet = { addon, index, total ->
-                            activeSheet = ActiveActionSheet.Addon(addon, index, total)
-                        },
+                        onAspectRatioSelected = viewModel::setDefaultAspectRatio,
+                        onSubtitleColorSelected = viewModel::setSubtitleColor,
+                        onSubtitleEdgeStyleSelected = viewModel::setSubtitleEdgeStyle,
+                        onSubtitleBackgroundOpacitySelected = viewModel::setSubtitleBackgroundOpacity,
+                        onSubtitleBottomPaddingSelected = viewModel::setSubtitleBottomPaddingFraction,
                     )
 
-                    SettingsCategory.WEB_QR -> WebQrSetupPane(
-                        pairingState = uiState.pairingState,
-                        focusSection = pendingPairingFocus,
-                        categoryFocusRequester = activeCategoryRequester,
-                        entryFocusRequester = paneEntryFocusRequester,
-                        onHelperChange = { helperText = it },
-                        onStartServer = viewModel::startPairingSession,
-                        onStopServer = viewModel::stopPairingSession,
-                    )
-
-                    SettingsCategory.BACKUP_ABOUT -> BackupAndAboutPane(
+                    SettingsCategory.BACKUP_UPDATES -> BackupAndUpdatesPane(
                         appVersionLabel = uiState.appVersionLabel,
                         updateState = updateState,
                         storageSummary = uiState.storageSummary,
-                        syncedProgramCount = uiState.syncedProgramCount,
-                        maintenanceStatus = uiState.maintenanceStatus,
                         categoryFocusRequester = activeCategoryRequester,
                         entryFocusRequester = paneEntryFocusRequester,
                         onHelperChange = { helperText = it },
-                        onOpenBackupCompanion = { openWebCompanion(PairingFocusSection.BACKUP) },
-                        onRequestResetProgress = { activeConfirm = ActiveConfirmDialog.ResetWatchProgress },
-                        onRequestClearEpg = { activeConfirm = ActiveConfirmDialog.ClearEpgCache },
                         onCheckForUpdates = {
                             when (updateState) {
                                 is AppUpdateState.Available,
@@ -366,6 +368,13 @@ fun SettingsScreen(
                                 is AppUpdateState.ReadyToInstall -> viewModel.openUpdateDialog()
                                 else -> viewModel.checkForUpdates()
                             }
+                        },
+                        onOpenBackupCompanion = { trigger ->
+                            openWebCompanion(PairingFocusSection.BACKUP, trigger)
+                        },
+                        onOpenDiagnostics = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.ADVANCED_DIAGNOSTICS
                         },
                     )
                 }
@@ -528,6 +537,49 @@ fun SettingsScreen(
             )
         }
 
+        ActiveActionSheet.AdvancedGuide -> {
+            val backupCount = uiState.playbackPrefs.customBackupEpgUrls.size
+            val isSyncing = uiState.iptvSyncState is IptvSyncState.SyncingChannels ||
+                uiState.iptvSyncState is IptvSyncState.SyncingEpg
+            val options = buildList {
+                add(
+                    ObsidianActionSheetOption(
+                        label = "Custom Backup EPG URLs",
+                        subtitle = if (backupCount == 0) {
+                            "Optional XMLTV fallback feeds"
+                        } else {
+                            "$backupCount custom URL(s) configured"
+                        },
+                        onClick = { activeModal = SettingsModal.BACKUP_EPG_URLS },
+                    ),
+                )
+                if (uiState.iptvProfiles.isNotEmpty()) {
+                    add(
+                        ObsidianActionSheetOption(
+                            label = "Channel & EPG Editor",
+                            subtitle = "Hide categories, rename channels, or shift EPG offset",
+                            onClick = { activeModal = SettingsModal.EPG_EDITOR },
+                        ),
+                    )
+                    add(
+                        ObsidianActionSheetOption(
+                            label = "Clear All Playlists",
+                            subtitle = "Remove all saved IPTV playlists, channels, and EPG data",
+                            isDestructive = true,
+                            enabled = !isSyncing,
+                            onClick = { activeConfirm = ActiveConfirmDialog.ClearAllProfiles },
+                        ),
+                    )
+                }
+            }
+            ObsidianActionSheetDialog(
+                title = "Advanced Guide Options",
+                subtitle = "Extra XMLTV feeds, manual channel overrides, and playlist cleanup.",
+                options = options,
+                onDismiss = { activeSheet = null },
+            )
+        }
+
         is ActiveActionSheet.Addon -> {
             val addon = sheet.addon
             val isBusy = addon.id in uiState.busyAddonIds
@@ -578,7 +630,7 @@ fun SettingsScreen(
     // Confirmation Dialogs
     when (val confirm = activeConfirm) {
         ActiveConfirmDialog.ClearAllProfiles -> ObsidianConfirmDialog(
-            title = "Clear All Profiles?",
+            title = "Clear All Playlists?",
             message = "This removes every saved Xtream and M3U playlist along with cached channels and EPG data.",
             confirmLabel = "Clear All",
             onConfirm = viewModel::clearIptvConfig,
@@ -642,7 +694,7 @@ fun SettingsScreen(
         null -> Unit
     }
 
-    // Existing Functional Modals
+    // Secondary & Input Modals
     when (activeModal) {
         SettingsModal.MANUAL_IPTV -> ManualIptvDialog(
             initialMode = IptvMode.XTREAM,
@@ -684,9 +736,56 @@ fun SettingsScreen(
             onDismiss = { activeModal = null },
         )
 
+        SettingsModal.PINNED_CATEGORIES -> PinnedCategoriesDialog(
+            pinnedCategories = uiState.playbackPrefs.pinnedLiveCategories,
+            onUnpinCategory = viewModel::unpinLiveCategory,
+            onUnpinAll = viewModel::clearPinnedLiveCategories,
+            onDismiss = { activeModal = null },
+        )
+
         SettingsModal.BACKUP_EPG_URLS -> BackupEpgUrlsDialog(
             initialUrls = uiState.playbackPrefs.customBackupEpgUrls,
             onSave = viewModel::setCustomBackupEpgUrls,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.MANAGE_ADDONS -> ManageAddonsDialog(
+            addons = uiState.addons,
+            addonErrors = uiState.addonErrors,
+            busyAddonIds = uiState.busyAddonIds,
+            addonRefreshState = uiState.addonRefreshState,
+            onImportFromStremio = { openWebCompanion(PairingFocusSection.ADDONS, lastOverlayTriggerRequester) },
+            onAddAddonUrl = { activeModal = SettingsModal.ADD_ADDON },
+            onRefreshAllAddons = viewModel::refreshAddonManifests,
+            onOpenAddonSheet = { addon, index, total ->
+                activeSheet = ActiveActionSheet.Addon(addon, index, total)
+            },
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.WEB_QR_COMPANION -> WebQrCompanionDialog(
+            pairingState = uiState.pairingState,
+            focusSection = pendingPairingFocus,
+            onStartServer = viewModel::startPairingSession,
+            onStopServer = viewModel::stopPairingSession,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.ADVANCED_PLAYBACK -> AdvancedPlaybackDialog(
+            prefs = uiState.playbackPrefs,
+            onMaxFileSizeGbSelected = viewModel::setMaxFileSizeGb,
+            onExcludeCamRipsChanged = viewModel::setExcludeCamRips,
+            onFormatSelected = viewModel::setLiveStreamFormat,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.ADVANCED_DIAGNOSTICS -> AdvancedDiagnosticsDialog(
+            storageSummary = uiState.storageSummary,
+            syncedChannelCount = uiState.syncedChannelCount,
+            syncedProgramCount = uiState.syncedProgramCount,
+            maintenanceStatus = uiState.maintenanceStatus,
+            onRequestResetProgress = { activeConfirm = ActiveConfirmDialog.ResetWatchProgress },
+            onRequestClearEpg = { activeConfirm = ActiveConfirmDialog.ClearEpgCache },
             onDismiss = { activeModal = null },
         )
 
@@ -798,7 +897,7 @@ private fun CategoryNavRow(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Icon(
-                imageVector = category.icon,
+                imageVector = category.icon(),
                 contentDescription = null,
                 tint = if (isSelected || isFocused) Color.White else ObsidianSettingsTokens.SectionLabel,
                 modifier = Modifier.size(17.dp),
@@ -817,6 +916,265 @@ private fun CategoryNavRow(
 }
 
 @Composable
+private fun SetupAndAccountsPane(
+    secrets: VaultSecrets,
+    profiles: List<IptvProfileUiItem>,
+    addons: List<AddonEntity>,
+    syncState: IptvSyncState,
+    realDebridState: RealDebridAccountState,
+    tmdbVerifyState: TmdbVerifyState,
+    categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
+    onHelperChange: (String) -> Unit,
+    onOpenWebQr: (FocusRequester) -> Unit,
+    onAddPlaylist: (FocusRequester) -> Unit,
+    onOpenProfileSheet: (IptvProfileUiItem, FocusRequester) -> Unit,
+    onOpenTmdbSheet: (FocusRequester) -> Unit,
+    onOpenRealDebridSheet: (FocusRequester) -> Unit,
+    onOpenManageAddons: (FocusRequester) -> Unit,
+) {
+    val isSyncing = syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val addPlaylistRequester = remember { FocusRequester() }
+    val tmdbRequester = remember { FocusRequester() }
+    val rdRequester = remember { FocusRequester() }
+    val addonsRequester = remember { FocusRequester() }
+    val profileRequesters = remember { mutableMapOf<String, FocusRequester>() }
+
+    val rdStatus = when (realDebridState) {
+        is RealDebridAccountState.Checking -> "Checking…"
+        is RealDebridAccountState.Premium -> "Connected"
+        is RealDebridAccountState.Free -> "Free Tier"
+        is RealDebridAccountState.Error -> "Error"
+        is RealDebridAccountState.NotConfigured -> if (secrets.hasRealDebridToken) "Connected" else "Not set"
+    }
+    val tmdbStatus = when (tmdbVerifyState) {
+        is TmdbVerifyState.Checking -> "Checking…"
+        is TmdbVerifyState.Valid -> "Connected"
+        is TmdbVerifyState.Error -> "Error"
+        is TmdbVerifyState.Idle -> if (secrets.hasTmdbApiKey) "Connected" else "Not set"
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        item {
+            SettingsSectionHeader(title = "QUICK SETUP", topPadding = 0.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Web Companion (QR Pairing)",
+                statusText = "Phone / Laptop",
+                focusRequester = entryFocusRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenWebQr(entryFocusRequester) },
+                onFocused = { onHelperChange("Pair a phone or computer on the same Wi-Fi to paste URLs, keys, or upload M3U files.") },
+            )
+        }
+
+        item {
+            SettingsSectionHeader(title = "PLAYLISTS", topPadding = 22.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "+ Add Playlist",
+                statusText = "Xtream / M3U",
+                enabled = !isSyncing,
+                focusRequester = addPlaylistRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onAddPlaylist(addPlaylistRequester) },
+                onFocused = { onHelperChange("Add an Xtream Codes login or M3U playlist URL.") },
+            )
+        }
+        itemsIndexed(profiles, key = { _, item -> item.profile.id }) { _, item ->
+            val profile = item.profile
+            val rowRequester = profileRequesters.getOrPut(profile.id) { FocusRequester() }
+            val rightStatus = when {
+                item.isSyncing -> "Syncing…"
+                !profile.enabled -> "Disabled"
+                item.status == "ERROR" -> "Sync Error"
+                item.isActive -> "${numFmt.format(item.channelCount)} ch • Active"
+                else -> "${numFmt.format(item.channelCount)} ch"
+            }
+            SettingsHairlineActionRow(
+                title = profile.name,
+                statusText = rightStatus,
+                focusRequester = rowRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenProfileSheet(item, rowRequester) },
+                onFocused = {
+                    val host = when (profile.mode) {
+                        IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
+                        IptvMode.M3U -> if (profile.hasLocalM3u) {
+                            "Uploaded: ${profile.localM3uFilename.ifBlank { "playlist.m3u" }}"
+                        } else {
+                            SecretMasker.maskUrlForDisplay(profile.m3uUrl)
+                        }
+                        IptvMode.NONE -> "Not configured"
+                    }
+                    onHelperChange("${profile.mode.name} • $host — press OK to sync, edit, or remove.")
+                },
+            )
+        }
+
+        item {
+            SettingsSectionHeader(title = "ACCOUNTS & ADD-ONS", topPadding = 22.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "TMDB Metadata",
+                statusText = tmdbStatus,
+                focusRequester = tmdbRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenTmdbSheet(tmdbRequester) },
+                onFocused = { onHelperChange(buildTmdbSubtitle(secrets, tmdbVerifyState)) },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Real-Debrid",
+                statusText = rdStatus,
+                focusRequester = rdRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenRealDebridSheet(rdRequester) },
+                onFocused = { onHelperChange(buildRealDebridSubtitle(secrets, realDebridState)) },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Stremio Add-ons",
+                statusText = if (addons.isEmpty()) "None" else "${addons.size} installed",
+                focusRequester = addonsRequester,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onClick = { onOpenManageAddons(addonsRequester) },
+                onFocused = { onHelperChange("Import, add, reorder, or check health for your BYO Stremio add-ons.") },
+            )
+        }
+    }
+}
+
+@Composable
+private fun LiveTvGuidePane(
+    profiles: List<IptvProfileUiItem>,
+    syncState: IptvSyncState,
+    syncedChannelCount: Int,
+    lastSyncedEpoch: Long?,
+    autoEpgFallbackEnabled: Boolean,
+    hiddenChannelCount: Int,
+    pinnedCategoryCount: Int,
+    customBackupEpgUrlsCount: Int,
+    categoryFocusRequester: FocusRequester,
+    entryFocusRequester: FocusRequester,
+    onHelperChange: (String) -> Unit,
+    onSyncNow: () -> Unit,
+    onAutoEpgFallbackChanged: (Boolean) -> Unit,
+    onOpenHiddenChannels: (FocusRequester) -> Unit,
+    onOpenPinnedCategories: (FocusRequester) -> Unit,
+    onOpenAdvancedGuide: (FocusRequester) -> Unit,
+) {
+    val isSyncing = syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg
+    val hasEnabledProfile = profiles.any { it.profile.enabled && it.profile.isConfigured }
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val hiddenRequester = remember { FocusRequester() }
+    val pinnedRequester = remember { FocusRequester() }
+    val advancedRequester = remember { FocusRequester() }
+
+    val syncStatusText = when (syncState) {
+        is IptvSyncState.SyncingChannels -> "Syncing channels…"
+        is IptvSyncState.SyncingEpg -> "Syncing guide…"
+        is IptvSyncState.Error -> "Sync error"
+        is IptvSyncState.Success -> {
+            val timeStr = formatEpochMillis(syncState.syncedAtEpochMillis)
+            if (syncState.warning != null) "Warning • $timeStr" else "Synced $timeStr"
+        }
+        is IptvSyncState.Idle -> when {
+            lastSyncedEpoch != null && lastSyncedEpoch > 0L -> "Synced ${formatEpochMillis(lastSyncedEpoch)}"
+            syncedChannelCount > 0 -> "${numFmt.format(syncedChannelCount)} ch"
+            hasEnabledProfile -> "Ready"
+            else -> "No playlists"
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        item {
+            SettingsSectionHeader(title = "TV GUIDE & CHANNELS", topPadding = 0.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = if (isSyncing) "Syncing Guide…" else "Sync Guide Now",
+                statusText = syncStatusText,
+                showChevron = false,
+                enabled = hasEnabledProfile && !isSyncing,
+                focusRequester = entryFocusRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = onSyncNow,
+                onFocused = {
+                    val detail = when (syncState) {
+                        is IptvSyncState.Error -> syncState.message
+                        is IptvSyncState.Success -> {
+                            val matchPart = syncState.epgMatchSummary?.let { " • $it" }.orEmpty()
+                            syncState.warning?.let { "$it$matchPart" }
+                                ?: "Loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs$matchPart."
+                        }
+                        else -> "Refreshes live channels and TV guide data while keeping your favorites and edits."
+                    }
+                    onHelperChange(detail)
+                },
+            )
+        }
+        item {
+            SettingsHairlineToggleRow(
+                title = "Smart Auto-EPG",
+                checked = autoEpgFallbackEnabled,
+                onCheckedChange = onAutoEpgFallbackChanged,
+                leftFocusRequester = categoryFocusRequester,
+                onFocused = { onHelperChange("Fills missing TV guide listings automatically using regional feeds.") },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Hidden Channels",
+                statusText = if (hiddenChannelCount == 0) "None" else "$hiddenChannelCount hidden",
+                focusRequester = hiddenRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenHiddenChannels(hiddenRequester) },
+                onFocused = { onHelperChange("Bring back channels you removed from Live TV or the TV Guide.") },
+            )
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Pinned Categories",
+                statusText = if (pinnedCategoryCount == 0) "None" else "$pinnedCategoryCount pinned",
+                focusRequester = pinnedRequester,
+                leftFocusRequester = categoryFocusRequester,
+                onClick = { onOpenPinnedCategories(pinnedRequester) },
+                onFocused = { onHelperChange("Manage Live TV categories pinned near the top of your list.") },
+            )
+        }
+
+        item {
+            SettingsSectionHeader(title = "MORE", topPadding = 22.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Advanced Guide Options",
+                statusText = if (customBackupEpgUrlsCount > 0) "$customBackupEpgUrlsCount backup URL(s)" else "Backup EPG & Editor",
+                focusRequester = advancedRequester,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onClick = { onOpenAdvancedGuide(advancedRequester) },
+                onFocused = { onHelperChange("Custom backup XMLTV URLs, manual channel/EPG editor, and playlist cleanup.") },
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlaybackPane(
     prefs: PlaybackPrefs,
     categoryFocusRequester: FocusRequester,
@@ -824,26 +1182,17 @@ private fun PlaybackPane(
     onHelperChange: (String) -> Unit,
     onSmartPlayEnabledChanged: (Boolean) -> Unit,
     onPreferredQualitySelected: (SmartQualityPref) -> Unit,
-    onMaxFileSizeGbSelected: (Int) -> Unit,
-    onExcludeCamRipsChanged: (Boolean) -> Unit,
     onSkipIntroModeSelected: (SkipIntroMode) -> Unit,
     onAutoPlayNextModeSelected: (AutoPlayNextMode) -> Unit,
-    onAutoReconnectChanged: (Boolean) -> Unit,
-    onFormatSelected: (LiveStreamFormat) -> Unit,
     onSubtitleScaleSelected: (SubtitleScale) -> Unit,
+    onAutoReconnectChanged: (Boolean) -> Unit,
+    onOpenAdvancedPlayback: (FocusRequester) -> Unit,
 ) {
+    val advancedRequester = remember { FocusRequester() }
     val qualityOptions = remember {
         listOf(
             MinimalFilterMenuOption(SmartQualityPref.UHD_4K_HDR, "4K / HDR", "Prefer UHD & HDR streams first"),
             MinimalFilterMenuOption(SmartQualityPref.FHD_1080P, "1080p", "Prefer fast Full HD streams"),
-        )
-    }
-    val sizeCapOptions = remember {
-        listOf(
-            MinimalFilterMenuOption(15, "15 GB", "Balanced for fast start and Wi-Fi"),
-            MinimalFilterMenuOption(25, "25 GB", "High bitrate movies & episodes"),
-            MinimalFilterMenuOption(50, "50 GB", "Large remuxes allowed"),
-            MinimalFilterMenuOption(0, "Unlimited", "No file size ceiling"),
         )
     }
     val skipIntroOptions = remember {
@@ -860,12 +1209,6 @@ private fun PlaybackPane(
             MinimalFilterMenuOption(AutoPlayNextMode.OFF, "Off", "Stop after episode ends"),
         )
     }
-    val liveFormatOptions = remember {
-        listOf(
-            MinimalFilterMenuOption(LiveStreamFormat.TS, "MPEG-TS", "Fastest channel zapping"),
-            MinimalFilterMenuOption(LiveStreamFormat.HLS, "HLS", "Adaptive bitrate buffering"),
-        )
-    }
     val subtitleOptions = remember {
         listOf(
             MinimalFilterMenuOption(SubtitleScale.SMALL, "Small"),
@@ -880,7 +1223,7 @@ private fun PlaybackPane(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         item {
-            SettingsSectionHeader(title = "SMART PLAY", topPadding = 0.dp)
+            SettingsSectionHeader(title = "PLAYBACK", topPadding = 0.dp)
         }
         item {
             SettingsHairlineToggleRow(
@@ -889,52 +1232,29 @@ private fun PlaybackPane(
                 onCheckedChange = onSmartPlayEnabledChanged,
                 focusRequester = entryFocusRequester,
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Automatically picks the best cached stream with fallback candidates.") },
+                onFocused = { onHelperChange("Picks the best stream automatically with seamless fallback.") },
             )
+        }
+        if (prefs.smartPlayEnabled) {
+            item {
+                SettingsHairlineSelectRow(
+                    title = "Preferred Quality",
+                    valueLabel = when (prefs.preferredQuality) {
+                        SmartQualityPref.UHD_4K_HDR -> "4K / HDR"
+                        SmartQualityPref.FHD_1080P -> "1080p"
+                    },
+                    options = qualityOptions,
+                    selectedValue = prefs.preferredQuality,
+                    onSelect = onPreferredQualitySelected,
+                    dialogSubtitle = "Target resolution for Smart Play",
+                    leftFocusRequester = categoryFocusRequester,
+                    onFocused = { onHelperChange("Prioritizes 4K HDR or fast 1080p streams.") },
+                )
+            }
         }
         item {
             SettingsHairlineSelectRow(
-                title = "Preferred Quality",
-                valueLabel = when (prefs.preferredQuality) {
-                    SmartQualityPref.UHD_4K_HDR -> "4K / HDR"
-                    SmartQualityPref.FHD_1080P -> "1080p"
-                },
-                options = qualityOptions,
-                selectedValue = prefs.preferredQuality,
-                onSelect = onPreferredQualitySelected,
-                dialogSubtitle = "Target stream resolution for Smart Play",
-                leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Prioritizes cached 4K HDR streams first, falling back cleanly to 1080p.") },
-            )
-        }
-        item {
-            SettingsHairlineSelectRow(
-                title = "Max File Size Cap",
-                valueLabel = if (prefs.maxFileSizeGb <= 0) "Unlimited" else "${prefs.maxFileSizeGb} GB",
-                options = sizeCapOptions,
-                selectedValue = prefs.maxFileSizeGb,
-                onSelect = onMaxFileSizeGbSelected,
-                dialogSubtitle = "Skip oversized streams when selecting automatically",
-                leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Caps automatic stream selection to match your network bandwidth.") },
-            )
-        }
-        item {
-            SettingsHairlineToggleRow(
-                title = "Exclude CAM / TS Rips",
-                checked = prefs.excludeCamRips,
-                onCheckedChange = onExcludeCamRipsChanged,
-                leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Filters out low-quality camera and telesync recordings during Smart Play.") },
-            )
-        }
-
-        item {
-            SettingsSectionHeader(title = "VIEWING", topPadding = 24.dp)
-        }
-        item {
-            SettingsHairlineSelectRow(
-                title = "Skip Intro / Recap",
+                title = "Skip Intro",
                 valueLabel = when (prefs.skipIntroMode) {
                     SkipIntroMode.BUTTON -> "Skip Button"
                     SkipIntroMode.AUTO_SKIP -> "Auto-Skip"
@@ -943,14 +1263,13 @@ private fun PlaybackPane(
                 options = skipIntroOptions,
                 selectedValue = prefs.skipIntroMode,
                 onSelect = onSkipIntroModeSelected,
-                dialogSubtitle = "Uses IntroDB with automatic TheIntroDB fallback",
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Displays a skip prompt or jumps past TV intros and recaps automatically.") },
+                onFocused = { onHelperChange("Shows a Skip prompt or skips intros automatically.") },
             )
         }
         item {
             SettingsHairlineSelectRow(
-                title = "Auto-Play Next Episode",
+                title = "Auto-Play Next",
                 valueLabel = when (prefs.autoPlayNextMode) {
                     AutoPlayNextMode.AUTO_COUNTDOWN -> "Auto Countdown"
                     AutoPlayNextMode.POPUP_ONLY -> "Popup Only"
@@ -959,37 +1278,8 @@ private fun PlaybackPane(
                 options = autoPlayNextOptions,
                 selectedValue = prefs.autoPlayNextMode,
                 onSelect = onAutoPlayNextModeSelected,
-                dialogSubtitle = "Pre-resolves the next episode stream in the background",
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Queues the next episode automatically before credits finish.") },
-            )
-        }
-        item {
-            SettingsHairlineToggleRow(
-                title = "Auto-Reconnect Live TV",
-                checked = prefs.autoReconnectLive,
-                onCheckedChange = onAutoReconnectChanged,
-                leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Automatically retries live IPTV streams after brief network drops.") },
-            )
-        }
-
-        item {
-            SettingsSectionHeader(title = "STREAMS & SUBTITLES", topPadding = 24.dp)
-        }
-        item {
-            SettingsHairlineSelectRow(
-                title = "Live Stream Format",
-                valueLabel = when (prefs.liveStreamFormat) {
-                    LiveStreamFormat.TS -> "MPEG-TS"
-                    LiveStreamFormat.HLS -> "HLS"
-                },
-                options = liveFormatOptions,
-                selectedValue = prefs.liveStreamFormat,
-                onSelect = onFormatSelected,
-                dialogSubtitle = "Container format requested from Xtream portals",
-                leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Choose MPEG-TS for fast channel switching or HLS for adaptive buffering.") },
+                onFocused = { onHelperChange("Queues the next episode as credits begin.") },
             )
         }
         item {
@@ -1005,221 +1295,92 @@ private fun PlaybackPane(
                 selectedValue = prefs.subtitleScale,
                 onSelect = onSubtitleScaleSelected,
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Adjusts default subtitle text size during playback.") },
+                onFocused = { onHelperChange("Default text size for subtitles during playback.") },
             )
-        }
-    }
-}
-
-@Composable
-private fun LiveTvSettingsPane(
-    profiles: List<IptvProfileUiItem>,
-    syncState: IptvSyncState,
-    syncedChannelCount: Int,
-    lastSyncedEpoch: Long?,
-    autoEpgFallbackEnabled: Boolean,
-    customBackupEpgUrlsCount: Int,
-    hiddenChannelCount: Int,
-    categoryFocusRequester: FocusRequester,
-    entryFocusRequester: FocusRequester,
-    onHelperChange: (String) -> Unit,
-    onAddPlaylist: () -> Unit,
-    onSyncAll: () -> Unit,
-    onAutoEpgFallbackChanged: (Boolean) -> Unit,
-    onOpenBackupEpgUrls: () -> Unit,
-    onOpenHiddenChannels: () -> Unit,
-    onOpenProfileSheet: (IptvProfileUiItem) -> Unit,
-    onClearAllProfiles: () -> Unit,
-) {
-    val isSyncing = syncState is IptvSyncState.SyncingChannels || syncState is IptvSyncState.SyncingEpg
-    val hasEnabledProfile = profiles.any { it.profile.enabled && it.profile.isConfigured }
-    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
-
-    val syncStatusText = when (syncState) {
-        is IptvSyncState.SyncingChannels -> "Syncing channels…"
-        is IptvSyncState.SyncingEpg -> "Syncing EPG…"
-        is IptvSyncState.Error -> "Sync error"
-        is IptvSyncState.Success -> {
-            val timeStr = formatEpochMillis(syncState.syncedAtEpochMillis)
-            if (syncState.warning != null) "Warning • $timeStr" else "Synced $timeStr"
-        }
-        is IptvSyncState.Idle -> when {
-            lastSyncedEpoch != null && lastSyncedEpoch > 0L -> "Synced ${formatEpochMillis(lastSyncedEpoch)}"
-            syncedChannelCount > 0 -> "${numFmt.format(syncedChannelCount)} ch"
-            hasEnabledProfile -> "Ready"
-            else -> "No profiles"
-        }
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        item {
-            SettingsSectionHeader(title = "PLAYLISTS", topPadding = 0.dp)
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "+ Add Playlist",
-                statusText = "Xtream / M3U",
-                enabled = !isSyncing,
-                focusRequester = entryFocusRequester,
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onAddPlaylist,
-                onFocused = { onHelperChange("Add a named Xtream Codes portal or M3U playlist with optional XMLTV guide.") },
-            )
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = if (isSyncing) "Syncing All Profiles…" else "Sync All Profiles",
-                statusText = syncStatusText,
-                showChevron = false,
-                enabled = hasEnabledProfile && !isSyncing,
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onSyncAll,
-                onFocused = {
-                    val detail = when (syncState) {
-                        is IptvSyncState.Error -> syncState.message
-                        is IptvSyncState.Success -> {
-                            val matchPart = syncState.epgMatchSummary?.let { " • $it" }.orEmpty()
-                            syncState.warning?.let { "$it$matchPart" }
-                                ?: "Last sync loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs$matchPart."
-                        }
-                        else -> "Streams channels, categories, and XMLTV EPG updates while preserving edits."
-                    }
-                    onHelperChange(detail)
-                },
-            )
-        }
-
-        if (profiles.isNotEmpty()) {
-            itemsIndexed(profiles, key = { _, item -> item.profile.id }) { _, item ->
-                val profile = item.profile
-                val rightStatus = when {
-                    item.isSyncing -> "Syncing…"
-                    !profile.enabled -> "Disabled"
-                    item.status == "ERROR" -> "Sync Error"
-                    item.isActive -> "${numFmt.format(item.channelCount)} ch • Active"
-                    else -> "${numFmt.format(item.channelCount)} ch"
-                }
-                SettingsHairlineActionRow(
-                    title = profile.name,
-                    statusText = rightStatus,
-                    leftFocusRequester = categoryFocusRequester,
-                    onClick = { onOpenProfileSheet(item) },
-                    onFocused = {
-                        val host = when (profile.mode) {
-                            IptvMode.XTREAM -> SecretMasker.maskUrlForDisplay(profile.serverUrl)
-                            IptvMode.M3U -> if (profile.hasLocalM3u) {
-                                "Uploaded: ${profile.localM3uFilename.ifBlank { "playlist.m3u" }}"
-                            } else {
-                                SecretMasker.maskUrlForDisplay(profile.m3uUrl)
-                            }
-                            IptvMode.NONE -> "Not configured"
-                        }
-                        onHelperChange("${profile.mode.name} • $host • EPG offset ${formatEpgOffset(profile.epgTimeOffsetMinutes)} — press OK for actions.")
-                    },
-                )
-            }
-        }
-
-        item {
-            SettingsSectionHeader(title = "PROGRAM GUIDE (EPG)", topPadding = 24.dp)
         }
         item {
             SettingsHairlineToggleRow(
-                title = "Auto-EPG Fallback",
-                checked = autoEpgFallbackEnabled,
-                onCheckedChange = onAutoEpgFallbackChanged,
+                title = "Auto-Reconnect Live TV",
+                checked = prefs.autoReconnectLive,
+                onCheckedChange = onAutoReconnectChanged,
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = {
-                    onHelperChange("Automatically fetches compact regional XMLTV feeds for unmatched channels.")
-                },
-            )
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "Custom Backup EPG URLs",
-                statusText = if (customBackupEpgUrlsCount == 0) "None" else "$customBackupEpgUrlsCount URL(s)",
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onOpenBackupEpgUrls,
-                onFocused = {
-                    onHelperChange("Optional XMLTV fallback feeds checked after provider EPG and before auto-detected regions.")
-                },
-            )
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "Hidden Channels",
-                statusText = if (hiddenChannelCount == 0) "None" else "$hiddenChannelCount removed",
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onOpenHiddenChannels,
-                onFocused = {
-                    onHelperChange("Restore channels removed from Live TV or TV Guide.")
-                },
+                onFocused = { onHelperChange("Retries live channels automatically after short network drops.") },
             )
         }
 
-        if (profiles.isNotEmpty()) {
-            item {
-                SettingsSectionHeader(title = "DANGER ZONE", topPadding = 24.dp)
-            }
-            item {
-                SettingsHairlineActionRow(
-                    title = "Clear All Profiles",
-                    statusText = "${profiles.size} saved",
-                    isDestructive = true,
-                    enabled = !isSyncing,
-                    leftFocusRequester = categoryFocusRequester,
-                    onClick = onClearAllProfiles,
-                    onFocused = { onHelperChange("Removes all saved IPTV playlists, channels, and cached EPG data.") },
-                )
-            }
+        item {
+            SettingsSectionHeader(title = "ADVANCED", topPadding = 22.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Advanced Audio & Subtitle Timing",
+                statusText = "Stream rules & offsets",
+                focusRequester = advancedRequester,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onClick = { onOpenAdvancedPlayback(advancedRequester) },
+                onFocused = { onHelperChange("File size cap, CAM rip filtering, live format, and timing offset info.") },
+            )
         }
     }
 }
 
 @Composable
-private fun AccountsAndAddonsPane(
-    secrets: VaultSecrets,
-    addons: List<AddonEntity>,
-    addonErrors: Map<String, String>,
-    busyAddonIds: Set<String>,
-    realDebridState: RealDebridAccountState,
-    tmdbVerifyState: TmdbVerifyState,
-    addonRefreshState: AddonRefreshState,
+private fun AppearancePane(
+    prefs: PlaybackPrefs,
     categoryFocusRequester: FocusRequester,
     entryFocusRequester: FocusRequester,
     onHelperChange: (String) -> Unit,
-    onOpenRealDebridSheet: () -> Unit,
-    onOpenTmdbSheet: () -> Unit,
-    onImportFromStremio: () -> Unit,
-    onAddAddonUrl: () -> Unit,
-    onRefreshAllAddons: () -> Unit,
-    onOpenAddonSheet: (AddonEntity, Int, Int) -> Unit,
+    onAspectRatioSelected: (VideoAspectRatioMode) -> Unit,
+    onSubtitleColorSelected: (SubtitleColorPreset) -> Unit,
+    onSubtitleEdgeStyleSelected: (SubtitleEdgeStyle) -> Unit,
+    onSubtitleBackgroundOpacitySelected: (Int) -> Unit,
+    onSubtitleBottomPaddingSelected: (Float) -> Unit,
 ) {
-    val isRefreshing = addonRefreshState is AddonRefreshState.Refreshing
-    val rdStatus = when (realDebridState) {
-        is RealDebridAccountState.Checking -> "Checking…"
-        is RealDebridAccountState.Premium -> "Connected"
-        is RealDebridAccountState.Free -> "Free Tier"
-        is RealDebridAccountState.Error -> "Error"
-        is RealDebridAccountState.NotConfigured -> if (secrets.hasRealDebridToken) "Connected" else "Not Configured"
+    val aspectOptions = remember {
+        listOf(
+            MinimalFilterMenuOption(VideoAspectRatioMode.FIT, "Fit", "Original aspect ratio with no cropping"),
+            MinimalFilterMenuOption(VideoAspectRatioMode.ZOOM, "Zoom", "Fill screen while preserving proportions"),
+            MinimalFilterMenuOption(VideoAspectRatioMode.FILL, "Fill", "Stretch to fill the full 16:9 frame"),
+        )
     }
-    val tmdbStatus = when (tmdbVerifyState) {
-        is TmdbVerifyState.Checking -> "Checking…"
-        is TmdbVerifyState.Valid -> "Connected"
-        is TmdbVerifyState.Error -> "Error"
-        is TmdbVerifyState.Idle -> if (secrets.hasTmdbApiKey) "Connected" else "Not Configured"
+    val colorOptions = remember {
+        listOf(
+            MinimalFilterMenuOption(SubtitleColorPreset.WHITE, "White"),
+            MinimalFilterMenuOption(SubtitleColorPreset.SOFT_YELLOW, "Soft Yellow"),
+        )
     }
-    val refreshRightText = when (addonRefreshState) {
-        is AddonRefreshState.Refreshing -> "Refreshing…"
-        is AddonRefreshState.Done -> if (addonRefreshState.failedCount == 0) {
-            "${addonRefreshState.updatedCount} synced"
-        } else {
-            "${addonRefreshState.updatedCount} ok • ${addonRefreshState.failedCount} err"
-        }
-        AddonRefreshState.Idle -> "${addons.size} installed"
+    val edgeOptions = remember {
+        listOf(
+            MinimalFilterMenuOption(SubtitleEdgeStyle.DROP_SHADOW, "Drop Shadow"),
+            MinimalFilterMenuOption(SubtitleEdgeStyle.OUTLINE, "Outline"),
+            MinimalFilterMenuOption(SubtitleEdgeStyle.NONE, "None"),
+        )
+    }
+    val bgOptions = remember {
+        listOf(
+            MinimalFilterMenuOption(0, "None (0%)"),
+            MinimalFilterMenuOption(40, "Light (40%)"),
+            MinimalFilterMenuOption(70, "Medium (70%)"),
+            MinimalFilterMenuOption(100, "Solid (100%)"),
+        )
+    }
+    val positionOptions = remember {
+        listOf(
+            MinimalFilterMenuOption(0.04f, "Low"),
+            MinimalFilterMenuOption(0.08f, "Standard"),
+            MinimalFilterMenuOption(0.14f, "Raised"),
+        )
+    }
+    val currentPositionLabel = when {
+        prefs.subtitleBottomPaddingFraction <= 0.055f -> "Low"
+        prefs.subtitleBottomPaddingFraction >= 0.115f -> "Raised"
+        else -> "Standard"
+    }
+    val currentPositionValue = when (currentPositionLabel) {
+        "Low" -> 0.04f
+        "Raised" -> 0.14f
+        else -> 0.08f
     }
 
     LazyColumn(
@@ -1227,374 +1388,128 @@ private fun AccountsAndAddonsPane(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         item {
-            SettingsSectionHeader(title = "ACCOUNTS", topPadding = 0.dp)
+            SettingsSectionHeader(title = "VIDEO & SUBTITLES", topPadding = 0.dp)
         }
         item {
-            SettingsHairlineActionRow(
-                title = "Real-Debrid",
-                statusText = rdStatus,
+            SettingsHairlineSelectRow(
+                title = "Default Aspect Ratio",
+                valueLabel = when (prefs.defaultAspectRatio) {
+                    VideoAspectRatioMode.FIT -> "Fit"
+                    VideoAspectRatioMode.ZOOM -> "Zoom"
+                    VideoAspectRatioMode.FILL -> "Fill"
+                },
+                options = aspectOptions,
+                selectedValue = prefs.defaultAspectRatio,
+                onSelect = onAspectRatioSelected,
                 focusRequester = entryFocusRequester,
                 leftFocusRequester = categoryFocusRequester,
-                onClick = onOpenRealDebridSheet,
-                onFocused = { onHelperChange(buildRealDebridSubtitle(secrets, realDebridState)) },
+                onFocused = { onHelperChange("Starting screen fit when launching playback.") },
             )
         }
         item {
-            SettingsHairlineActionRow(
-                title = "TMDB Metadata",
-                statusText = tmdbStatus,
+            SettingsHairlineSelectRow(
+                title = "Subtitle Color",
+                valueLabel = when (prefs.subtitleColor) {
+                    SubtitleColorPreset.WHITE -> "White"
+                    SubtitleColorPreset.SOFT_YELLOW -> "Soft Yellow"
+                },
+                options = colorOptions,
+                selectedValue = prefs.subtitleColor,
+                onSelect = onSubtitleColorSelected,
                 leftFocusRequester = categoryFocusRequester,
-                onClick = onOpenTmdbSheet,
-                onFocused = { onHelperChange(buildTmdbSubtitle(secrets, tmdbVerifyState)) },
+                onFocused = { onHelperChange("Choose crisp white or gentle cinema yellow subtitle text.") },
             )
         }
-
         item {
-            SettingsSectionHeader(title = "STREMIO ADD-ONS", topPadding = 24.dp)
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "Import from Stremio Account",
-                statusText = "Web Companion",
+            SettingsHairlineSelectRow(
+                title = "Subtitle Edge Style",
+                valueLabel = when (prefs.subtitleEdgeStyle) {
+                    SubtitleEdgeStyle.DROP_SHADOW -> "Drop Shadow"
+                    SubtitleEdgeStyle.OUTLINE -> "Outline"
+                    SubtitleEdgeStyle.NONE -> "None"
+                },
+                options = edgeOptions,
+                selectedValue = prefs.subtitleEdgeStyle,
+                onSelect = onSubtitleEdgeStyleSelected,
                 leftFocusRequester = categoryFocusRequester,
-                onClick = onImportFromStremio,
-                onFocused = { onHelperChange("Opens Web & QR Setup on the add-ons tab (credentials stay strictly ephemeral).") },
+                onFocused = { onHelperChange("Improves subtitle readability on bright scenes.") },
             )
         }
         item {
-            SettingsHairlineActionRow(
-                title = "+ Add Manifest URL",
-                statusText = "Manual",
-                enabled = !isRefreshing,
+            SettingsHairlineSelectRow(
+                title = "Subtitle Background",
+                valueLabel = "${prefs.subtitleBackgroundOpacity}%",
+                options = bgOptions,
+                selectedValue = prefs.subtitleBackgroundOpacity,
+                onSelect = onSubtitleBackgroundOpacitySelected,
                 leftFocusRequester = categoryFocusRequester,
-                onClick = onAddAddonUrl,
-                onFocused = { onHelperChange("Paste an https://, stremio://, or share manifest URL directly on TV.") },
+                onFocused = { onHelperChange("Controls how dark the box behind subtitles appears.") },
             )
         }
-        if (addons.isNotEmpty()) {
-            item {
-                SettingsHairlineActionRow(
-                    title = if (isRefreshing) "Refreshing Manifests…" else "Refresh All Manifests",
-                    statusText = refreshRightText,
-                    showChevron = false,
-                    enabled = !isRefreshing,
-                    leftFocusRequester = categoryFocusRequester,
-                    onClick = onRefreshAllAddons,
-                    onFocused = { onHelperChange("Re-fetches manifest metadata and catalog definitions for every installed add-on.") },
-                )
-            }
-            itemsIndexed(addons, key = { _, addon -> addon.id }) { index, addon ->
-                val isBusy = addon.id in busyAddonIds
-                val hasError = addonErrors[addon.id] != null
-                val isPending = addon.version.isBlank() || addon.version.equals("pending", ignoreCase = true)
-                val status = when {
-                    isBusy -> "Checking…"
-                    !addon.isEnabled -> "Disabled"
-                    hasError -> "Error"
-                    isPending -> "Pending"
-                    else -> "v${addon.version}"
-                }
-                SettingsHairlineActionRow(
-                    title = "#${index + 1}  ${addon.name}",
-                    statusText = status,
-                    leftFocusRequester = categoryFocusRequester,
-                    onClick = { onOpenAddonSheet(addon, index, addons.size) },
-                    onFocused = {
-                        val err = addonErrors[addon.id]
-                        onHelperChange(
-                            err ?: "${SecretMasker.maskUrlForDisplay(addon.manifestUrl)} — press OK to reorder, disable, or remove.",
-                        )
-                    },
-                )
-            }
+        item {
+            SettingsHairlineSelectRow(
+                title = "Subtitle Position",
+                valueLabel = currentPositionLabel,
+                options = positionOptions,
+                selectedValue = currentPositionValue,
+                onSelect = onSubtitleBottomPaddingSelected,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onFocused = { onHelperChange("Raises or lowers subtitles from the bottom edge of the TV.") },
+            )
         }
     }
 }
 
 @Composable
-private fun WebQrSetupPane(
-    pairingState: PairingServerState,
-    focusSection: PairingFocusSection,
-    categoryFocusRequester: FocusRequester,
-    entryFocusRequester: FocusRequester,
-    onHelperChange: (String) -> Unit,
-    onStartServer: (PairingFocusSection) -> Unit,
-    onStopServer: () -> Unit,
-) {
-    LaunchedEffect(focusSection) {
-        onStartServer(focusSection)
-    }
-    DisposableEffect(Unit) {
-        onDispose { onStopServer() }
-    }
-
-    val session: PairingSession? = when (pairingState) {
-        is PairingServerState.WaitingForPhone -> pairingState.session
-        is PairingServerState.Received -> pairingState.session
-        PairingServerState.Idle -> null
-    }
-    val waiting = pairingState as? PairingServerState.WaitingForPhone
-    val received = pairingState as? PairingServerState.Received
-    val hasChanges = waiting != null && waiting.changeCount > 0
-    val isLive = session != null
-
-    val statusColor = when {
-        received != null || hasChanges -> NexTVConnectedGreen
-        isLive -> ObsidianSettingsTokens.SwitchAmber
-        else -> ObsidianSettingsTokens.SectionLabel
-    }
-    val statusText = when {
-        received != null -> received.summary ?: "Settings received"
-        hasChanges -> "${waiting.lastEvent?.ifBlank { "Update synced" } ?: "Update synced"} (${waiting.changeCount})"
-        isLive -> "Waiting for browser connection…"
-        else -> "Server stopped"
-    }
-
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-    ) {
-        item {
-            SettingsSectionHeader(title = "WEB & QR COMPANION", topPadding = 0.dp)
-        }
-        item {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 18.dp, bottom = 20.dp)
-                    .clip(CinematicGlass.DialogShape)
-                    .background(ObsidianSettingsTokens.Surface)
-                    .border(
-                        CinematicGlass.TopLitGlassStrokeWidth,
-                        CinematicGlass.TopLitGlassBorderBrush,
-                        CinematicGlass.DialogShape,
-                    )
-                    .padding(20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(24.dp),
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    if (session != null) {
-                        QrCodeCanvas(
-                            content = session.url,
-                            modifier = Modifier.size(168.dp),
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(168.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(ObsidianSettingsTokens.Ground)
-                                .border(1.dp, ObsidianSettingsTokens.Hairline, RoundedCornerShape(12.dp)),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = "Offline",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = ObsidianSettingsTokens.SectionLabel,
-                            )
-                        }
-                    }
-                    Text(
-                        text = "Scan with Phone",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = ObsidianSettingsTokens.HelperText,
-                    )
-                }
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "COMPUTER / LAPTOP ADDRESS",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                letterSpacing = 1.2.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = ObsidianSettingsTokens.SectionLabel,
-                        )
-                        Text(
-                            text = session?.baseUrl ?: "Not running",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Medium,
-                            ),
-                            color = ObsidianSettingsTokens.TitlePrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(ObsidianSettingsTokens.Hairline),
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "PAIRING PIN",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.5.sp,
-                                letterSpacing = 1.2.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = ObsidianSettingsTokens.SectionLabel,
-                        )
-                        Text(
-                            text = session?.pin ?: "------",
-                            style = MaterialTheme.typography.headlineSmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 5.sp,
-                            ),
-                            color = ObsidianSettingsTokens.TitlePrimary,
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(statusColor),
-                        )
-                        Text(
-                            text = statusText,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = statusColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = if (isLive) "Restart Pairing Session" else "Start Pairing Server",
-                statusText = if (isLive) "New PIN" else "Offline",
-                showChevron = false,
-                focusRequester = entryFocusRequester,
-                leftFocusRequester = categoryFocusRequester,
-                onClick = { onStartServer(focusSection) },
-                onFocused = { onHelperChange("Generates a fresh LAN pairing PIN and QR code for this TV.") },
-            )
-        }
-        if (isLive) {
-            item {
-                SettingsHairlineActionRow(
-                    title = "Stop Pairing Server",
-                    statusText = "Active",
-                    showChevron = false,
-                    leftFocusRequester = categoryFocusRequester,
-                    onClick = onStopServer,
-                    onFocused = { onHelperChange("Immediately closes the temporary local Wi-Fi companion server.") },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun BackupAndAboutPane(
+private fun BackupAndUpdatesPane(
     appVersionLabel: String,
     updateState: AppUpdateState,
     storageSummary: String,
-    syncedProgramCount: Int,
-    maintenanceStatus: String?,
     categoryFocusRequester: FocusRequester,
     entryFocusRequester: FocusRequester,
     onHelperChange: (String) -> Unit,
-    onOpenBackupCompanion: () -> Unit,
-    onRequestResetProgress: () -> Unit,
-    onRequestClearEpg: () -> Unit,
     onCheckForUpdates: () -> Unit,
+    onOpenBackupCompanion: (FocusRequester) -> Unit,
+    onOpenDiagnostics: (FocusRequester) -> Unit,
 ) {
-    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
+    val backupRequester = remember { FocusRequester() }
+    val diagnosticsRequester = remember { FocusRequester() }
+
+    val updateStatusText = when (updateState) {
+        is AppUpdateState.NotConfigured -> "Not configured"
+        is AppUpdateState.Idle -> "Check now"
+        is AppUpdateState.Checking -> "Checking…"
+        is AppUpdateState.UpToDate -> "Up to date"
+        is AppUpdateState.Available -> "v${updateState.release.versionName} available"
+        is AppUpdateState.Downloading -> {
+            val pct = (updateState.progressFraction * 100f).toInt().coerceIn(0, 100)
+            if (updateState.totalBytes > 0L) "Downloading $pct%…" else "Downloading…"
+        }
+        is AppUpdateState.Verifying -> "Verifying…"
+        is AppUpdateState.ReadyToInstall -> "Install v${updateState.release.versionName}"
+        is AppUpdateState.Error -> "Retry"
+    }
+    val updateHelperText = when (updateState) {
+        is AppUpdateState.NotConfigured -> "Updates aren't configured for this local build."
+        is AppUpdateState.Available -> "Press OK to read release notes and install Vigil v${updateState.release.versionName}."
+        is AppUpdateState.ReadyToInstall -> "Verified and ready. Press OK to launch the installer."
+        is AppUpdateState.Error -> updateState.message
+        else -> "Checks GitHub Releases for newer Vigil versions."
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         item {
-            SettingsSectionHeader(title = "BACKUP & MIGRATION", topPadding = 0.dp)
+            SettingsSectionHeader(title = "UPDATES & BACKUP", topPadding = 0.dp)
         }
         item {
-            SettingsHairlineActionRow(
-                title = "Backup via Web Companion",
-                statusText = "Export / Restore JSON",
-                focusRequester = entryFocusRequester,
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onOpenBackupCompanion,
-                onFocused = { onHelperChange("Opens Web & QR Setup directly on the 1-click JSON Backup & Restore tab.") },
-            )
-        }
-
-        item {
-            SettingsSectionHeader(title = "MAINTENANCE", topPadding = 24.dp)
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "Reset Watch Progress",
-                statusText = maintenanceStatus?.takeIf { it.contains("progress", ignoreCase = true) } ?: "Clear resume list",
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onRequestResetProgress,
-                onFocused = { onHelperChange("Clears Continue Watching resume points while keeping watched badges intact.") },
-            )
-        }
-        item {
-            SettingsHairlineActionRow(
-                title = "Clear EPG Cache",
-                statusText = if (syncedProgramCount > 0) "${numFmt.format(syncedProgramCount)} programs" else "Empty",
-                leftFocusRequester = categoryFocusRequester,
-                onClick = onRequestClearEpg,
-                onFocused = { onHelperChange("Deletes cached TV guide programs without touching saved playlists or edits.") },
-            )
-        }
-
-        item {
-            SettingsSectionHeader(title = "ABOUT", topPadding = 24.dp)
-        }
-        item {
-            val updateStatusText = when (updateState) {
-                is AppUpdateState.NotConfigured -> "Repo not configured"
-                is AppUpdateState.Idle -> "Check for updates"
-                is AppUpdateState.Checking -> "Checking…"
-                is AppUpdateState.UpToDate -> "Up to date"
-                is AppUpdateState.Available -> "Update v${updateState.release.versionName} available"
-                is AppUpdateState.Downloading -> {
-                    val pct = (updateState.progressFraction * 100f).toInt().coerceIn(0, 100)
-                    if (updateState.totalBytes > 0L) "Downloading $pct%…" else "Downloading…"
-                }
-                is AppUpdateState.Verifying -> "Verifying…"
-                is AppUpdateState.ReadyToInstall -> "Ready to install v${updateState.release.versionName}"
-                is AppUpdateState.Error -> "Check failed — Retry"
-            }
-            val updateHelperText = when (updateState) {
-                is AppUpdateState.NotConfigured -> "Set NEXTV_UPDATE_GITHUB_REPO=owner/repo in gradle.properties or publish via GitHub Actions."
-                is AppUpdateState.Available -> "Press OK to view release notes and install Vigil v${updateState.release.versionName}."
-                is AppUpdateState.ReadyToInstall -> "Download verified. Press OK to launch the Android installer."
-                is AppUpdateState.Error -> updateState.message
-                else -> "Checks your public GitHub Releases feed for newer Vigil APKs and installs in place."
-            }
             SettingsHairlineActionRow(
                 title = "Software Update",
                 statusText = updateStatusText,
+                focusRequester = entryFocusRequester,
                 leftFocusRequester = categoryFocusRequester,
                 onClick = onCheckForUpdates,
                 onFocused = { onHelperChange(updateHelperText) },
@@ -1607,17 +1522,32 @@ private fun BackupAndAboutPane(
                 showChevron = false,
                 leftFocusRequester = categoryFocusRequester,
                 onClick = {},
-                onFocused = { onHelperChange("Vigil for Android TV & Google TV — strictly bring-your-own sources.") },
+                onFocused = { onHelperChange("Vigil for Android TV & Google TV — bring your own sources.") },
             )
         }
         item {
             SettingsHairlineActionRow(
-                title = "Storage & Cache",
-                statusText = storageSummary,
-                showChevron = false,
+                title = "Backup & Restore",
+                statusText = "Web Companion",
+                focusRequester = backupRequester,
                 leftFocusRequester = categoryFocusRequester,
-                onClick = {},
-                onFocused = { onHelperChange("Approximate cache and Room database footprint stored on this TV.") },
+                onClick = { onOpenBackupCompanion(backupRequester) },
+                onFocused = { onHelperChange("Export or restore a JSON backup from a browser on the same Wi-Fi.") },
+            )
+        }
+
+        item {
+            SettingsSectionHeader(title = "DIAGNOSTICS", topPadding = 22.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Advanced / Diagnostics",
+                statusText = storageSummary.ifBlank { "Storage & cache" },
+                focusRequester = diagnosticsRequester,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onClick = { onOpenDiagnostics(diagnosticsRequester) },
+                onFocused = { onHelperChange("View storage usage, channel counts, clear EPG cache, or reset watch progress.") },
             )
         }
     }

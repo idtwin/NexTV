@@ -11,6 +11,7 @@ import com.nextv.core.network.ConnectivityMonitor
 import com.nextv.core.update.AppUpdateManager
 import com.nextv.core.update.AppUpdateRelease
 import com.nextv.core.update.AppUpdateState
+import com.nextv.data.cache.StartupWarmupCoordinator
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
@@ -51,6 +52,7 @@ class ShellViewModel @Inject constructor(
     connectivityMonitor: ConnectivityMonitor,
     private val livePiPController: LivePiPController,
     private val appUpdateManager: AppUpdateManager,
+    startupWarmupCoordinator: StartupWarmupCoordinator,
 ) : ViewModel() {
 
     val livePiPState: StateFlow<LivePiPState> = livePiPController.state
@@ -65,6 +67,9 @@ class ShellViewModel @Inject constructor(
     fun onVodPlaybackStarting() {
         livePiPController.onVodPlaybackStarting()
     }
+
+    fun onLiveFullscreenStarting(request: com.nextv.player.PlaybackRequest.LiveChannel): com.nextv.player.PlaybackRequest.LiveChannel =
+        livePiPController.prepareFullscreenExpansion(request)
 
     fun onStartUpdateDownload(release: AppUpdateRelease) {
         appUpdateManager.startDownload(release)
@@ -83,6 +88,7 @@ class ShellViewModel @Inject constructor(
     }
 
     init {
+        startupWarmupCoordinator.warmPostFirstFrameAsync()
         viewModelScope.launch {
             delay(4_000L)
             appUpdateManager.checkForUpdates(force = false)

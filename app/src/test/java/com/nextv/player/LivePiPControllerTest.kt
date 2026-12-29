@@ -86,4 +86,73 @@ class LivePiPControllerTest {
         assertEquals(LivePiPMode.NONE, controller.state.value.mode)
         assertFalse(controller.canReuseActiveStream(ch1))
     }
+
+    @Test
+    fun enterFullscreenWithDifferentChannel_replacesActiveChannelAndRejectsOldReuse() {
+        val backend = FakeLivePlayerBackend().apply { active = true }
+        val controller = LivePiPController(backend)
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+        val ch2 = channelRequest(2L, "Movies 4K", "https://live.example.invalid/2.m3u8")
+
+        controller.enterEpgPiP(ch1)
+        assertTrue(controller.canReuseActiveStream(ch1))
+
+        controller.enterFullscreen(ch2)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertEquals(2L, controller.state.value.channelId)
+        assertEquals("Movies 4K", controller.state.value.channelName)
+        assertFalse(controller.canReuseActiveStream(ch1))
+        assertTrue(controller.canReuseActiveStream(ch2))
+        assertEquals(0, backend.releaseCount)
+    }
+
+    @Test
+    fun prepareFullscreenExpansion_detachesPipPlayerCleanlyAndSupportsReuseOrReplacement() {
+        val backend = FakeLivePlayerBackend().apply { active = true }
+        val controller = LivePiPController(backend)
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+        val ch2 = channelRequest(2L, "Movies 4K", "https://live.example.invalid/2.m3u8")
+
+        // Same-channel expansion from Mini PiP keeps reuse active, clears Mini PiP activePlayer,
+        // and supports clean BACK return to Mini PiP without releasing ExoPlayer.
+        controller.enterEpgPiP(ch1)
+        val preparedSame = controller.prepareFullscreenExpansion(ch1)
+        assertEquals(ch1.channelId, preparedSame.channelId)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertFalse(controller.state.value.isEpgPipActive)
+        assertEquals(null, controller.activePlayer.value)
+        assertTrue(controller.canReuseActiveStream(preparedSame))
+
+        controller.enterFullscreen(preparedSame)
+        assertEquals(null, controller.activePlayer.value)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+
+        // Pressing BACK returns cleanly to Mini PiP.
+        controller.enterEpgPiP(preparedSame)
+        assertTrue(controller.state.value.isEpgPipActive)
+        assertEquals(0, backend.releaseCount)
+
+        // Different-channel expansion hides Mini PiP immediately and refuses stale reuse.
+        val preparedOther = controller.prepareFullscreenExpansion(ch2)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertFalse(controller.state.value.isEpgPipActive)
+        assertEquals(null, controller.activePlayer.value)
+        assertFalse(controller.canReuseActiveStream(preparedOther))
+    }
+
+    @Test
+    fun shouldRetainLivePiPForRoute_keepsOnlyTopLevelLiveTvAndEpg() {
+        assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv))
+        assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv, isEpgGridRoute = true))
+        assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Epg))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv, isEpgGridRoute = true))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.Epg))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Home))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.VodMovies))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.VodSeries))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.SearchTorrents))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Favorites))
+        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Settings))
+    }
 }

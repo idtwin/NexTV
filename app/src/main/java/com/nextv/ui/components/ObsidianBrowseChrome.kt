@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -77,7 +79,322 @@ import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.appleTvFocusBloom
 
 /**
- * Uncluttered single-row top browse header shared across Movies, Series, Live TV, and TV Guide.
+ * Reusable translucent obsidian glass `Filter` + `Search` button pair used both inside
+ * [ObsidianBrowseHeaderBar] (Live TV, EPG) and inline on the Movies/Series Shelf Hub action row.
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun ObsidianFilterSearchCluster(
+    hasActiveFilter: Boolean = false,
+    hasActiveSearch: Boolean = false,
+    filterFocusRequester: FocusRequester,
+    searchFocusRequester: FocusRequester,
+    leftFocusRequester: FocusRequester,
+    extraFilterFocusRequester: FocusRequester? = null,
+    gridFocusRequester: FocusRequester? = null,
+    azFocusRequester: FocusRequester? = null,
+    upFocusRequester: FocusRequester? = FocusRequester.Cancel,
+    downFocusRequester: FocusRequester? = null,
+    rightFocusRequester: FocusRequester? = null,
+    buttonHeight: Dp = 36.dp,
+    onOpenGrid: (() -> Unit)? = null,
+    onOpenAzJump: (() -> Unit)? = null,
+    onOpenFilter: () -> Unit,
+    onOpenSearch: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var isGridFocused by remember { mutableStateOf(false) }
+    var isAzFocused by remember { mutableStateOf(false) }
+    var isFilterFocused by remember { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    val buttonShape = RoundedCornerShape(10.dp)
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (gridFocusRequester != null && onOpenGrid != null) {
+            Surface(
+                onClick = onOpenGrid,
+                modifier = Modifier
+                    .appleTvFocusBloom(
+                        isFocused = isGridFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.03f,
+                        maxAlpha = 0.22f,
+                        spread = 8.dp,
+                    )
+                    .height(buttonHeight)
+                    .focusRequester(gridFocusRequester)
+                    .focusProperties {
+                        left = leftFocusRequester
+                        right = azFocusRequester?.takeIf { onOpenAzJump != null } ?: filterFocusRequester
+                        if (upFocusRequester != null) up = upFocusRequester
+                        if (downFocusRequester != null) down = downFocusRequester
+                    }
+                    .onFocusChanged { isGridFocused = it.isFocused },
+                shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = CinematicGlass.GlassButtonFill,
+                    contentColor = Color(0xFFF2F4F7),
+                    focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                    focusedContentColor = Color.White,
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.TopLitGlassBorderBrush,
+                        ),
+                        shape = buttonShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = buttonShape,
+                    ),
+                ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CalendarViewWeek,
+                        contentDescription = "EPG Grid",
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = "Grid",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            letterSpacing = 0.1.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        if (azFocusRequester != null && onOpenAzJump != null) {
+            Surface(
+                onClick = onOpenAzJump,
+                modifier = Modifier
+                    .appleTvFocusBloom(
+                        isFocused = isAzFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.03f,
+                        maxAlpha = 0.22f,
+                        spread = 8.dp,
+                    )
+                    .height(buttonHeight)
+                    .focusRequester(azFocusRequester)
+                    .focusProperties {
+                        left = gridFocusRequester?.takeIf { onOpenGrid != null } ?: leftFocusRequester
+                        right = filterFocusRequester
+                        if (upFocusRequester != null) up = upFocusRequester
+                        if (downFocusRequester != null) down = downFocusRequester
+                    }
+                    .onFocusChanged { isAzFocused = it.isFocused },
+                shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = CinematicGlass.GlassButtonFill,
+                    contentColor = Color(0xFFF2F4F7),
+                    focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                    focusedContentColor = Color.White,
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.TopLitGlassBorderBrush,
+                        ),
+                        shape = buttonShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = buttonShape,
+                    ),
+                ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "A–Z",
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            letterSpacing = 0.2.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+
+        Surface(
+            onClick = onOpenFilter,
+            modifier = Modifier
+                .appleTvFocusBloom(
+                    isFocused = isFilterFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.03f,
+                    maxAlpha = 0.22f,
+                    spread = 8.dp,
+                )
+                .height(buttonHeight)
+                .focusRequester(filterFocusRequester)
+                .then(
+                    if (extraFilterFocusRequester != null) {
+                        Modifier.focusRequester(extraFilterFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                )
+                .focusProperties {
+                    left = azFocusRequester?.takeIf { onOpenAzJump != null }
+                        ?: gridFocusRequester?.takeIf { onOpenGrid != null }
+                        ?: leftFocusRequester
+                    right = searchFocusRequester
+                    if (upFocusRequester != null) up = upFocusRequester
+                    if (downFocusRequester != null) down = downFocusRequester
+                }
+                .onFocusChanged { isFilterFocused = it.isFocused },
+            shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = CinematicGlass.GlassButtonFill,
+                contentColor = Color(0xFFF2F4F7),
+                focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                focusedContentColor = Color.White,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = buttonShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = buttonShape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .padding(horizontal = 13.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = "Filter",
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Filter",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontSize = 13.sp,
+                        letterSpacing = 0.1.sp,
+                    ),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                )
+                if (hasActiveFilter) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(ObsidianSettingsTokens.SwitchAmber),
+                    )
+                }
+            }
+        }
+
+        Surface(
+            onClick = onOpenSearch,
+            modifier = Modifier
+                .appleTvFocusBloom(
+                    isFocused = isSearchFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.03f,
+                    maxAlpha = 0.22f,
+                    spread = 8.dp,
+                )
+                .width(38.dp)
+                .height(buttonHeight)
+                .focusRequester(searchFocusRequester)
+                .focusProperties {
+                    left = filterFocusRequester
+                    right = rightFocusRequester ?: FocusRequester.Cancel
+                    if (upFocusRequester != null) up = upFocusRequester
+                    if (downFocusRequester != null) down = downFocusRequester
+                }
+                .onFocusChanged { isSearchFocused = it.isFocused },
+            shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = CinematicGlass.GlassButtonFill,
+                contentColor = Color(0xFFF2F4F7),
+                focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                focusedContentColor = Color.White,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(
+                    border = BorderStroke(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                    ),
+                    shape = buttonShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = buttonShape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                Icon(
+                    imageVector = Icons.Rounded.Search,
+                    contentDescription = "Search",
+                    modifier = Modifier
+                        .size(17.dp)
+                        .align(Alignment.Center),
+                )
+                if (hasActiveSearch) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(ObsidianSettingsTokens.SwitchAmber),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Uncluttered single-row top browse header shared across Live TV and TV Guide.
  * Displays only the clean section title (+ optional subtle active filter/search chips) on the left
  * and sleek `Filter` + `Search` frosted glass buttons on the right beside the quiet clock.
  */
@@ -92,15 +409,16 @@ fun ObsidianBrowseHeaderBar(
     searchFocusRequester: FocusRequester,
     leftFocusRequester: FocusRequester,
     extraFilterFocusRequester: FocusRequester? = null,
+    gridFocusRequester: FocusRequester? = null,
+    azFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
+    rightFocusRequester: FocusRequester? = null,
+    onOpenGrid: (() -> Unit)? = null,
+    onOpenAzJump: (() -> Unit)? = null,
     onOpenFilter: () -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var isFilterFocused by remember { mutableStateOf(false) }
-    var isSearchFocused by remember { mutableStateOf(false) }
-    val buttonShape = RoundedCornerShape(10.dp)
-
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -138,155 +456,24 @@ fun ObsidianBrowseHeaderBar(
             }
         }
 
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Surface(
-                onClick = onOpenFilter,
-                modifier = Modifier
-                    .appleTvFocusBloom(
-                        isFocused = isFilterFocused,
-                        cornerRadius = 10.dp,
-                        focusedScale = 1.03f,
-                        maxAlpha = 0.22f,
-                        spread = 8.dp,
-                    )
-                    .height(36.dp)
-                    .focusRequester(filterFocusRequester)
-                    .then(
-                        if (extraFilterFocusRequester != null) {
-                            Modifier.focusRequester(extraFilterFocusRequester)
-                        } else {
-                            Modifier
-                        },
-                    )
-                    .focusProperties {
-                        left = leftFocusRequester
-                        right = searchFocusRequester
-                        up = FocusRequester.Cancel
-                        if (downFocusRequester != null) down = downFocusRequester
-                    }
-                    .onFocusChanged { isFilterFocused = it.isFocused },
-                shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = CinematicGlass.GlassButtonFill,
-                    contentColor = Color(0xFFF2F4F7),
-                    focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
-                    focusedContentColor = Color.White,
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(
-                        border = BorderStroke(
-                            CinematicGlass.TopLitGlassStrokeWidth,
-                            CinematicGlass.TopLitGlassBorderBrush,
-                        ),
-                        shape = buttonShape,
-                    ),
-                    focusedBorder = Border(
-                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
-                        shape = buttonShape,
-                    ),
-                ),
-                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .padding(horizontal = 13.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Tune,
-                        contentDescription = "Filter",
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Text(
-                        text = "Filter",
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontSize = 13.sp,
-                            letterSpacing = 0.1.sp,
-                        ),
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                    )
-                    if (hasActiveFilter) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(ObsidianSettingsTokens.SwitchAmber),
-                        )
-                    }
-                }
-            }
-
-            Surface(
-                onClick = onOpenSearch,
-                modifier = Modifier
-                    .appleTvFocusBloom(
-                        isFocused = isSearchFocused,
-                        cornerRadius = 10.dp,
-                        focusedScale = 1.03f,
-                        maxAlpha = 0.22f,
-                        spread = 8.dp,
-                    )
-                    .width(38.dp)
-                    .height(36.dp)
-                    .focusRequester(searchFocusRequester)
-                    .focusProperties {
-                        left = filterFocusRequester
-                        right = FocusRequester.Cancel
-                        up = FocusRequester.Cancel
-                        if (downFocusRequester != null) down = downFocusRequester
-                    }
-                    .onFocusChanged { isSearchFocused = it.isFocused },
-                shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = CinematicGlass.GlassButtonFill,
-                    contentColor = Color(0xFFF2F4F7),
-                    focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
-                    focusedContentColor = Color.White,
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(
-                        border = BorderStroke(
-                            CinematicGlass.TopLitGlassStrokeWidth,
-                            CinematicGlass.TopLitGlassBorderBrush,
-                        ),
-                        shape = buttonShape,
-                    ),
-                    focusedBorder = Border(
-                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
-                        shape = buttonShape,
-                    ),
-                ),
-                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-            ) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Search",
-                        modifier = Modifier
-                            .size(17.dp)
-                            .align(Alignment.Center),
-                    )
-                    if (hasActiveSearch) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(5.dp)
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(ObsidianSettingsTokens.SwitchAmber),
-                        )
-                    }
-                }
-            }
-        }
+        ObsidianFilterSearchCluster(
+            hasActiveFilter = hasActiveFilter,
+            hasActiveSearch = hasActiveSearch,
+            filterFocusRequester = filterFocusRequester,
+            searchFocusRequester = searchFocusRequester,
+            leftFocusRequester = leftFocusRequester,
+            extraFilterFocusRequester = extraFilterFocusRequester,
+            gridFocusRequester = gridFocusRequester,
+            azFocusRequester = azFocusRequester,
+            upFocusRequester = FocusRequester.Cancel,
+            downFocusRequester = downFocusRequester,
+            rightFocusRequester = rightFocusRequester,
+            buttonHeight = 36.dp,
+            onOpenGrid = onOpenGrid,
+            onOpenAzJump = onOpenAzJump,
+            onOpenFilter = onOpenFilter,
+            onOpenSearch = onOpenSearch,
+        )
     }
 }
 

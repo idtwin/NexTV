@@ -2,7 +2,10 @@ package com.nextv.feature.livetv
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
@@ -17,16 +20,20 @@ import com.nextv.data.iptv.EpgXmltvChannelIndex
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.feature.epg.EpgGridBuilder
+import com.nextv.player.LivePiPController
+import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +56,42 @@ data class LiveTvChannelRowUi(
     val playbackRequest: PlaybackRequest.LiveChannel,
 )
 
+data class LiveTvCategoryPosition(
+    val lastFocusedChannelId: Long? = null,
+    val firstVisibleItemIndex: Int = 0,
+    val firstVisibleItemScrollOffset: Int = 0,
+)
+
+data class LiveTvPersistedBrowseState(
+    val selectedCategoryId: Long = LiveTvUiState.ALL_CATEGORY_ID,
+    val lastFocusedChannelId: Long? = null,
+    val categoryPositions: Map<Long, LiveTvCategoryPosition> = emptyMap(),
+)
+
+/**
+ * Deterministic focus restoration target for `LiveTvScreen`:
+ * prioritizes the active Mini PiP channel (if visible in the active category), then the
+ * category's last focused channel, then the global last focused channel, and finally the
+ * first visible channel row — never falling back to the categories column while channels exist.
+ */
+object LiveTvReturnFocusPolicy {
+    fun resolveChannelId(
+        visibleChannels: List<LiveTvChannelRowUi>,
+        activePipChannelId: Long?,
+        categoryLastChannelId: Long?,
+        globalLastChannelId: Long?,
+    ): Long? {
+        if (visibleChannels.isEmpty()) return null
+        val visibleIds = visibleChannels.mapTo(HashSet(visibleChannels.size)) { it.channel.id }
+        return when {
+            activePipChannelId != null && activePipChannelId in visibleIds -> activePipChannelId
+            categoryLastChannelId != null && categoryLastChannelId in visibleIds -> categoryLastChannelId
+            globalLastChannelId != null && globalLastChannelId in visibleIds -> globalLastChannelId
+            else -> visibleChannels.first().channel.id
+        }
+    }
+}
+
 data class LiveTvUiState(
     val totalChannelCount: Int = 0,
     val totalUnfilteredChannelCount: Int = 0,
@@ -58,6 +101,8 @@ data class LiveTvUiState(
     val searchQuery: String = "",
     val filterState: LiveTvFilterState = LiveTvFilterState(),
     val profileOptions: List<LiveTvProfileOption> = listOf(LiveTvProfileOption.ALL_ENABLED),
+    val lastFocusedChannelId: Long? = null,
+    val categoryPositions: Map<Long, LiveTvCategoryPosition> = emptyMap(),
 ) {
     companion object {
         const val ALL_CATEGORY_ID = -1L
@@ -81,6 +126,7 @@ private data class LiveTvInteractiveFilter(
     val sortOption: LiveTvSortOption = LiveTvSortOption.CHANNEL_NUMBER,
 )
 
+@UnstableApi
 @HiltViewModel
 class LiveTvViewModel internal constructor(
     private val channelDao: ChannelDao,
@@ -92,6 +138,8 @@ class LiveTvViewModel internal constructor(
     private val vaultRepository: VaultRepository? = null,
     private val epgChannelIndex: EpgXmltvChannelIndex = EpgXmltvChannelIndex(),
     private val iptvSyncManager: IptvSyncManager? = null,
+    private val livePiPController: LivePiPController? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -104,6 +152,8 @@ class LiveTvViewModel internal constructor(
         epgQueryHelper: EpgQueryHelper,
         epgChannelIndex: EpgXmltvChannelIndex,
         iptvSyncManager: IptvSyncManager,
+        livePiPController: LivePiPController,
+        warmTabStateStore: WarmTabStateStore,
     ) : this(
         channelDao = channelDao,
         categoryDao = categoryDao,
@@ -114,9 +164,40 @@ class LiveTvViewModel internal constructor(
         vaultRepository = vaultRepository,
         epgChannelIndex = epgChannelIndex,
         iptvSyncManager = iptvSyncManager,
+        livePiPController = livePiPController,
+        warmTabStateStore = warmTabStateStore,
     )
 
-    private val interactiveFilter = MutableStateFlow(LiveTvInteractiveFilter())
+    init {
+        iptvSyncManager?.let { syncMgr ->
+            viewModelScope.launch(Dispatchers.IO) {
+                syncMgr.syncIfStale()
+            }
+        }
+    }
+
+    private val emptyPiPState = MutableStateFlow(LivePiPState()).asStateFlow()
+    private val emptyPiPPlayer = MutableStateFlow<ExoPlayer?>(null).asStateFlow()
+
+    val livePiPState: StateFlow<LivePiPState> = livePiPController?.state ?: emptyPiPState
+    val livePiPPlayer: StateFlow<ExoPlayer?> = livePiPController?.activePlayer ?: emptyPiPPlayer
+
+    fun prepareFullscreenExpansion(request: PlaybackRequest.LiveChannel): PlaybackRequest.LiveChannel =
+        livePiPController?.prepareFullscreenExpansion(request) ?: request
+
+    fun swapPipChannel(request: PlaybackRequest.LiveChannel) {
+        livePiPController?.swapChannelInPiP(request)
+    }
+
+    fun stopPip() {
+        livePiPController?.stopAndRelease()
+    }
+
+    private val initialBrowseState = warmTabStateStore?.getLiveTvBrowseState() ?: LiveTvPersistedBrowseState()
+    private val browseMemory = MutableStateFlow(initialBrowseState)
+    private val interactiveFilter = MutableStateFlow(
+        LiveTvInteractiveFilter(categoryId = initialBrowseState.selectedCategoryId),
+    )
     private val profileOverride = MutableStateFlow<String?>(null)
     private var hasLocalProfileOverride = false
 
@@ -136,7 +217,7 @@ class LiveTvViewModel internal constructor(
         )
     }
 
-    val uiState: StateFlow<LiveTvUiState> = combine(
+    private val baseUiStateFlow = combine(
         channelDao.getAll(),
         categoryDao.getAll(),
         epgProgramDao.observeCount(),
@@ -240,14 +321,94 @@ class LiveTvViewModel internal constructor(
             filterState = filterState.copy(categoryId = result.resolvedCategoryId),
             profileOptions = LiveTvFilterEngine.buildProfileOptions(sources),
         )
+    }
+
+    val uiState: StateFlow<LiveTvUiState> = combine(
+        baseUiStateFlow,
+        browseMemory,
+    ) { base, memory ->
+        base.copy(
+            lastFocusedChannelId = memory.lastFocusedChannelId,
+            categoryPositions = memory.categoryPositions,
+        )
+    }.onEach { state ->
+        warmTabStateStore?.saveLiveTvUiState(state)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = LiveTvUiState(),
+        initialValue = (warmTabStateStore?.getLiveTvUiState() ?: LiveTvUiState()).copy(
+            selectedCategoryId = initialBrowseState.selectedCategoryId,
+            lastFocusedChannelId = initialBrowseState.lastFocusedChannelId,
+            categoryPositions = initialBrowseState.categoryPositions,
+        ),
     )
 
     fun selectCategory(categoryId: Long) {
+        val currentMemory = browseMemory.value
+        val nextLastChannelId = currentMemory.categoryPositions[categoryId]?.lastFocusedChannelId
+            ?: currentMemory.lastFocusedChannelId
+        val updatedMemory = currentMemory.copy(
+            selectedCategoryId = categoryId,
+            lastFocusedChannelId = nextLastChannelId,
+        )
+        browseMemory.value = updatedMemory
+        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
         interactiveFilter.value = interactiveFilter.value.copy(categoryId = categoryId)
+    }
+
+    fun rememberFocusedChannel(
+        categoryId: Long,
+        channelId: Long,
+        firstVisibleItemIndex: Int = 0,
+        firstVisibleItemScrollOffset: Int = 0,
+    ) {
+        val currentMemory = browseMemory.value
+        val existingPos = currentMemory.categoryPositions[categoryId]
+        val nextPos = LiveTvCategoryPosition(
+            lastFocusedChannelId = channelId,
+            firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0),
+        )
+        if (currentMemory.lastFocusedChannelId == channelId && existingPos == nextPos) return
+        val updatedMemory = currentMemory.copy(
+            lastFocusedChannelId = channelId,
+            categoryPositions = currentMemory.categoryPositions + (categoryId to nextPos),
+        )
+        browseMemory.value = updatedMemory
+        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+    }
+
+    fun rememberCategoryScroll(
+        categoryId: Long,
+        firstVisibleItemIndex: Int,
+        firstVisibleItemScrollOffset: Int,
+    ) {
+        val currentMemory = browseMemory.value
+        val existingPos = currentMemory.categoryPositions[categoryId]
+        val nextPos = LiveTvCategoryPosition(
+            lastFocusedChannelId = existingPos?.lastFocusedChannelId,
+            firstVisibleItemIndex = firstVisibleItemIndex.coerceAtLeast(0),
+            firstVisibleItemScrollOffset = firstVisibleItemScrollOffset.coerceAtLeast(0),
+        )
+        if (existingPos == nextPos) return
+        val updatedMemory = currentMemory.copy(
+            categoryPositions = currentMemory.categoryPositions + (categoryId to nextPos),
+        )
+        browseMemory.value = updatedMemory
+        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+    }
+
+    fun resolveReturnChannelId(
+        visibleChannels: List<LiveTvChannelRowUi>,
+        activePipChannelId: Long?,
+    ): Long? {
+        val memory = browseMemory.value
+        return LiveTvReturnFocusPolicy.resolveChannelId(
+            visibleChannels = visibleChannels,
+            activePipChannelId = activePipChannelId,
+            categoryLastChannelId = memory.categoryPositions[interactiveFilter.value.categoryId]?.lastFocusedChannelId,
+            globalLastChannelId = memory.lastFocusedChannelId,
+        )
     }
 
     fun updateSearchQuery(query: String) {
@@ -261,6 +422,9 @@ class LiveTvViewModel internal constructor(
     fun applyFilter(filter: LiveTvFilterState) {
         hasLocalProfileOverride = true
         profileOverride.value = filter.profileId
+        val updatedMemory = browseMemory.value.copy(selectedCategoryId = filter.categoryId)
+        browseMemory.value = updatedMemory
+        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
         interactiveFilter.value = interactiveFilter.value.copy(
             categoryId = filter.categoryId,
             favoritesOnly = filter.favoritesOnly,
@@ -331,7 +495,20 @@ class LiveTvViewModel internal constructor(
     }
 
     fun hideChannel(channelId: Long) {
+        val currentMemory = browseMemory.value
+        val cleanedPositions = currentMemory.categoryPositions.mapValues { (_, pos) ->
+            if (pos.lastFocusedChannelId == channelId) pos.copy(lastFocusedChannelId = null) else pos
+        }
+        val cleanedMemory = currentMemory.copy(
+            lastFocusedChannelId = currentMemory.lastFocusedChannelId?.takeUnless { it == channelId },
+            categoryPositions = cleanedPositions,
+        )
+        browseMemory.value = cleanedMemory
+        warmTabStateStore?.saveLiveTvBrowseState(cleanedMemory)
         viewModelScope.launch {
+            if (livePiPController?.state?.value?.channelId == channelId) {
+                livePiPController.stopAndRelease()
+            }
             channelDao.setHidden(channelId = channelId, isHidden = true)
         }
     }

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.unit.dp
@@ -24,6 +25,9 @@ import com.nextv.feature.vod.MoviesScreen
 import com.nextv.feature.vod.SeriesScreen
 import com.nextv.feature.vod.VodDetailScreen
 import com.nextv.player.PlaybackRequest
+import com.nextv.ui.components.NAVIGATION_RAIL_COLLAPSED_WIDTH
+
+val ROUTE_RAIL_CONTENT_INSET_START = NAVIGATION_RAIL_COLLAPSED_WIDTH + 8.dp
 
 /**
  * Pure per-route content inset applied strictly *inside* each [NavHost] destination
@@ -37,11 +41,11 @@ fun contentInsetForRoute(route: NexTVRoute): PaddingValues = when (route) {
     -> PaddingValues(0.dp)
     NexTVRoute.LiveTv,
     NexTVRoute.Epg,
-    -> PaddingValues(start = 80.dp, top = 12.dp)
+    -> PaddingValues(start = ROUTE_RAIL_CONTENT_INSET_START, top = 12.dp)
     NexTVRoute.SearchTorrents,
     NexTVRoute.Favorites,
     NexTVRoute.Settings,
-    -> PaddingValues(start = 80.dp, top = 46.dp)
+    -> PaddingValues(start = ROUTE_RAIL_CONTENT_INSET_START, top = 46.dp)
 }
 
 @Composable
@@ -63,8 +67,11 @@ fun NexTVNavHost(
     navController: NavHostController,
     contentFocusRequesters: Map<NexTVRoute, FocusRequester>,
     detailContentFocusRequester: FocusRequester,
+    epgContentFocusRequester: FocusRequester = remember { FocusRequester() },
     activeRailFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
+    onOpenEpgGrid: () -> Unit = {},
+    onNavigateBackFromEpgGrid: () -> Unit = {},
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
     onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit = onOpenVodDetail,
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
@@ -100,6 +107,7 @@ fun NexTVNavHost(
                     contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.LiveTv),
                     railFocusRequester = activeRailFocusRequester,
                     onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                    onOpenEpgGrid = onOpenEpgGrid,
                     onLaunchPlayback = onLaunchPlayback,
                 )
             }
@@ -107,9 +115,10 @@ fun NexTVNavHost(
         composable<NexTVRoute.Epg> {
             RouteInsetContainer(route = NexTVRoute.Epg) {
                 EpgScreen(
-                    contentFocusRequester = contentFocusRequesters.getValue(NexTVRoute.Epg),
+                    contentFocusRequester = epgContentFocusRequester,
                     railFocusRequester = activeRailFocusRequester,
                     onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
+                    onNavigateBack = onNavigateBackFromEpgGrid,
                     onLaunchPlayback = onLaunchPlayback,
                 )
             }

@@ -13,6 +13,12 @@ data class TmdbDiscoverQuery(
     val minRating: Double? = null,
     val minVoteCount: Int? = null,
     val releaseDateGte: String? = null,
+    val releaseDateLte: String? = null,
+    val airDateGte: String? = null,
+    val airDateLte: String? = null,
+    val networkIds: List<Int> = emptyList(),
+    val watchProviderIds: List<Int> = emptyList(),
+    val tvType: Int? = null,
     val page: Int = 1,
 )
 

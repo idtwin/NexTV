@@ -51,6 +51,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.media3.common.text.Cue
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
@@ -67,6 +68,7 @@ import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.player.AudioDelayProcessor
 import com.nextv.player.AudioTrackUi
+import com.nextv.player.FastGuideNowPlaying
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.NextEpisodePreloadState
 import com.nextv.player.NextEpisodeStreamPickerState
@@ -84,6 +86,7 @@ internal fun CinematicChannelDrawer(
     channels: List<ChannelEntity>,
     activeChannelId: Long?,
     favoritesOnly: Boolean,
+    nowPlayingByChannelId: Map<Long, FastGuideNowPlaying> = emptyMap(),
     drawerActiveRequester: FocusRequester,
     onToggleFavoritesOnly: () -> Unit,
     onSelectChannel: (ChannelEntity) -> Unit,
@@ -110,7 +113,7 @@ internal fun CinematicChannelDrawer(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .padding(start = 24.dp, top = 24.dp, bottom = 24.dp)
-                .width(360.dp)
+                .width(384.dp)
                 .fillMaxHeight(),
             shape = CinematicGlassTokens.CardShape,
         ) {
@@ -196,6 +199,7 @@ internal fun CinematicChannelDrawer(
                             ChannelGlassRow(
                                 channel = ch,
                                 displayNumber = resolvedNum,
+                                nowPlaying = nowPlayingByChannelId[ch.id],
                                 isActive = ch.id == activeChannelId,
                                 modifier = if (index == activeIdx) {
                                     Modifier.focusRequester(drawerActiveRequester)
@@ -217,15 +221,17 @@ internal fun CinematicChannelDrawer(
 private fun ChannelGlassRow(
     channel: ChannelEntity,
     displayNumber: Int,
+    nowPlaying: FastGuideNowPlaying? = null,
     isActive: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
+    val hasNowPlaying = nowPlaying != null && nowPlaying.programTitle.isNotBlank()
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(58.dp),
+            .height(if (hasNowPlaying) 68.dp else 54.dp),
         shape = ClickableSurfaceDefaults.shape(shape = CinematicGlassTokens.RowShape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
         colors = ClickableSurfaceDefaults.colors(
@@ -265,7 +271,7 @@ private fun ChannelGlassRow(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -284,14 +290,61 @@ private fun ChannelGlassRow(
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = CinematicGlassTokens.GlassTextSecondary,
             )
-            Text(
-                text = channel.effectiveName,
-                style = MaterialTheme.typography.titleSmall,
-                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            Column(
                 modifier = Modifier.weight(1f),
-            )
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = channel.effectiveName,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (nowPlaying != null && nowPlaying.programTitle.isNotBlank()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = nowPlaying.programTitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            color = CinematicGlassTokens.GlassTextSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (!nowPlaying.timeRange.isNullOrBlank()) {
+                            Text(
+                                text = nowPlaying.timeRange,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = CinematicGlassTokens.GlassTextSecondary.copy(alpha = 0.72f),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (nowPlaying.progressFraction > 0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(2.5.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(Color(0x1FFFFFFF)),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(nowPlaying.progressFraction.coerceIn(0f, 1f))
+                                    .fillMaxHeight()
+                                    .background(NexTVAmber),
+                            )
+                        }
+                    }
+                }
+            }
             if (channel.isFavorite) {
                 Icon(
                     imageVector = Icons.Rounded.Star,
