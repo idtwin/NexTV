@@ -21,11 +21,13 @@ import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.InputStream
 import java.security.MessageDigest
@@ -158,14 +160,14 @@ class IptvSyncManager internal constructor(
     suspend fun syncIfStale(
         playlistTtlMs: Long = DEFAULT_PLAYLIST_SYNC_TTL_MS,
         epgTtlMs: Long = DEFAULT_EPG_SYNC_TTL_MS,
-    ): AutoSyncDecision {
+    ): AutoSyncDecision = withContext(Dispatchers.IO) {
         val secrets = vaultRepository.currentSecrets()
         val enabledProfiles = secrets.effectiveIptvProfiles().filter { it.enabled && it.isConfigured }
         if (enabledProfiles.isEmpty()) {
-            return AutoSyncDecision.SKIPPED_NOT_CONFIGURED
+            return@withContext AutoSyncDecision.SKIPPED_NOT_CONFIGURED
         }
         if (syncMutex.isLocked) {
-            return AutoSyncDecision.SKIPPED_ALREADY_SYNCING
+            return@withContext AutoSyncDecision.SKIPPED_ALREADY_SYNCING
         }
 
         val now = nowProvider()
@@ -191,7 +193,7 @@ class IptvSyncManager internal constructor(
             }
         }
 
-        return when {
+        when {
             !anyPlaylistStale && !anyEpgStale -> AutoSyncDecision.SKIPPED_FRESH
             anyPlaylistStale -> {
                 syncAllEnabledProfilesInternal(quietOnErrorIfPopulated = true)

@@ -26,6 +26,7 @@ import com.nextv.player.formatDurationMs
 import com.nextv.player.ui.CurtainLoadStage
 import com.nextv.ui.components.VodQuickActionTarget
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,6 +34,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -229,13 +231,16 @@ class FavoritesViewModel internal constructor(
             pendingPlaybackRequest = overlay.pendingPlaybackRequest,
             pendingDetailFallback = overlay.pendingDetailFallback,
         )
-    }.onEach { state ->
-        warmTabStateStore?.saveFavoritesUiState(state)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = warmTabStateStore?.getFavoritesUiState() ?: FavoritesUiState(),
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .onEach { state ->
+            warmTabStateStore?.saveFavoritesUiState(state)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = warmTabStateStore?.getFavoritesUiState() ?: FavoritesUiState(),
+        )
 
     fun removeWatchProgress(mediaKey: String) {
         viewModelScope.launch {

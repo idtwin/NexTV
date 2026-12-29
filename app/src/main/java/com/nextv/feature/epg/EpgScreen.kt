@@ -93,6 +93,7 @@ import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.AssignEpgGuideDialog
 import com.nextv.ui.components.ChannelQuickActionTarget
 import com.nextv.ui.components.ChannelQuickActionsSheet
+import com.nextv.ui.components.LocalIsPlayerOverlayActive
 import com.nextv.ui.components.LocalTopStatusBarEndClearance
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.NexTVAsyncImage
@@ -177,9 +178,10 @@ fun EpgScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val livePiPState by viewModel.livePiPState.collectAsStateWithLifecycle()
     val livePiPPlayer by viewModel.livePiPPlayer.collectAsStateWithLifecycle()
+    val isPlayerOverlayActive = LocalIsPlayerOverlayActive.current
 
     if (uiState.totalUnfilteredChannelCount == 0) {
-        BackHandler(enabled = true) { onNavigateBack() }
+        BackHandler(enabled = !isPlayerOverlayActive) { onNavigateBack() }
         EpgEmptyState(
             contentFocusRequester = contentFocusRequester,
             railFocusRequester = railFocusRequester,
@@ -358,7 +360,7 @@ fun EpgScreen(
         channelQuickActionTarget != null ||
         assignEpgTarget != null
 
-    BackHandler(enabled = !isAnyOverlayOpen && uiState.futureNotice == null) {
+    BackHandler(enabled = !isPlayerOverlayActive && !isAnyOverlayOpen && uiState.futureNotice == null) {
         onNavigateBack()
     }
 

@@ -13,7 +13,12 @@ import dagger.hilt.android.AndroidEntryPoint
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
+        val effectiveSavedState = if ((application as? NexTVApplication)?.consumeColdProcessLaunch() == true) {
+            null
+        } else {
+            savedInstanceState
+        }
+        super.onCreate(effectiveSavedState)
         setContent {
             NexTVTheme {
                 NexTVApp()

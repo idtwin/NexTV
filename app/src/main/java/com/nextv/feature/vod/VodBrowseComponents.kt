@@ -114,6 +114,7 @@ import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.LocalIsPlayerOverlayActive
 import com.nextv.ui.components.LocalIsRailFocused
 import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.MinimalFilterMenuOption
@@ -202,7 +203,8 @@ fun VodBrowseScreen(
         viewModel.consumePendingPlaybackRequest()
     }
 
-    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+    val isPlayerOverlayActive = LocalIsPlayerOverlayActive.current
+    BackHandler(enabled = !isPlayerOverlayActive && uiState.smartPlayCurtain != null) {
         viewModel.cancelSmartPlay()
     }
 
@@ -346,7 +348,7 @@ fun VodBrowseScreen(
         isRailFocused = isRailFocused,
     )
 
-    BackHandler(enabled = backAction == VodBrowseBackAction.EXIT_SEE_ALL) {
+    BackHandler(enabled = !isPlayerOverlayActive && backAction == VodBrowseBackAction.EXIT_SEE_ALL) {
         exitSeeAllSafely()
     }
 
@@ -357,7 +359,7 @@ fun VodBrowseScreen(
         runCatching { railFocusRequester.requestFocus() }
     }
 
-    BackHandler(enabled = backAction == VodBrowseBackAction.FOCUS_RAIL) {
+    BackHandler(enabled = !isPlayerOverlayActive && backAction == VodBrowseBackAction.FOCUS_RAIL) {
         jumpToRailFromHub()
     }
 
@@ -2658,7 +2660,7 @@ private fun VodSeeAllTile(
     val baseBorder = remember {
         Border(
             border = BorderStroke(
-                CinematicGlass.TopLitGlassStrokeWidth,
+                CinematicGlass.PillBorderWidth,
                 CinematicGlass.TopLitGlassBorderBrush,
             ),
             shape = shape,
@@ -2672,8 +2674,8 @@ private fun VodSeeAllTile(
             .appleTvFocusBloom(
                 isFocused = isFocused,
                 cornerRadius = 10.dp,
-                focusedScale = 1.04f,
-                maxAlpha = 0.22f,
+                focusedScale = 1.0f,
+                maxAlpha = 0.24f,
                 spread = 7.dp,
                 durationMillis = 120,
             )
@@ -2681,9 +2683,9 @@ private fun VodSeeAllTile(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color(0x14FFFFFF),
+            containerColor = CinematicGlass.GlassButtonFill,
             contentColor = Color(0xFFF2F4F7),
-            focusedContainerColor = Color(0x28FFFFFF),
+            focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(

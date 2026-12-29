@@ -6,11 +6,13 @@ import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.LocalM3uPlaylistStore
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import javax.inject.Inject
 import javax.inject.Named
 import javax.inject.Singleton
@@ -110,24 +112,26 @@ class VaultRepositoryImpl internal constructor(
 
     private suspend fun ensureLegacyMigrated() {
         if (legacyMigrationChecked) return
-        writeMutex.withLock {
-            if (legacyMigrationChecked) return@withLock
-            val current = vaultDataStore.data.first()
-            val effective = current.effectiveIptvProfiles()
-            if (current.iptvProfiles.isEmpty() && effective.isNotEmpty()) {
-                val migrated = vaultDataStore.updateData { latest ->
-                    val latestEffective = latest.effectiveIptvProfiles()
-                    if (latest.iptvProfiles.isEmpty() && latestEffective.isNotEmpty()) {
-                        latest.copy(iptvProfiles = latestEffective)
-                    } else {
-                        latest
+        withContext(Dispatchers.IO) {
+            writeMutex.withLock {
+                if (legacyMigrationChecked) return@withLock
+                val current = vaultDataStore.data.first()
+                val effective = current.effectiveIptvProfiles()
+                if (current.iptvProfiles.isEmpty() && effective.isNotEmpty()) {
+                    val migrated = vaultDataStore.updateData { latest ->
+                        val latestEffective = latest.effectiveIptvProfiles()
+                        if (latest.iptvProfiles.isEmpty() && latestEffective.isNotEmpty()) {
+                            latest.copy(iptvProfiles = latestEffective)
+                        } else {
+                            latest
+                        }
                     }
+                    syncIptvStubs(migrated)
+                } else if (current.iptvProfiles.isNotEmpty()) {
+                    syncIptvStubs(current)
                 }
-                syncIptvStubs(migrated)
-            } else if (current.iptvProfiles.isNotEmpty()) {
-                syncIptvStubs(current)
+                legacyMigrationChecked = true
             }
-            legacyMigrationChecked = true
         }
     }
 
@@ -707,24 +711,35 @@ class VaultRepositoryImpl internal constructor(
                 IptvMode.M3U -> "vault://m3u"
                 IptvMode.NONE -> ""
             }
-            iptvSourceDao.upsert(
-                IptvSourceEntity(
-                    id = existing?.id ?: 0L,
-                    profileId = profile.id,
-                    name = profile.name.ifBlank {
-                        if (profile.mode == IptvMode.XTREAM) "Xtream IPTV" else "M3U Playlist"
-                    },
-                    type = profile.mode.name,
-                    serverUrl = displayServer,
-                    epgUrl = if (hasEpg) "vault://xmltv" else null,
-                    credentialKey = "vault:profile:${profile.id}",
-                    isEnabled = profile.enabled,
-                    epgOffsetMinutes = profile.epgTimeOffsetMinutes,
-                    lastSyncedEpoch = matchingType?.lastSyncedEpoch,
-                    status = preservedStatus,
-                    createdAtEpoch = existing?.createdAtEpoch ?: now,
-                ),
+            val desired = IptvSourceEntity(
+                id = existing?.id ?: 0L,
+                profileId = profile.id,
+                name = profile.name.ifBlank {
+                    if (profile.mode == IptvMode.XTREAM) "Xtream IPTV" else "M3U Playlist"
+                },
+                type = profile.mode.name,
+                serverUrl = displayServer,
+                epgUrl = if (hasEpg) "vault://xmltv" else null,
+                credentialKey = "vault:profile:${profile.id}",
+                isEnabled = profile.enabled,
+                epgOffsetMinutes = profile.epgTimeOffsetMinutes,
+                lastSyncedEpoch = matchingType?.lastSyncedEpoch,
+                status = preservedStatus,
+                createdAtEpoch = existing?.createdAtEpoch ?: now,
             )
+            val isUnchanged = existing != null &&
+                existing.profileId == desired.profileId &&
+                existing.name == desired.name &&
+                existing.type == desired.type &&
+                existing.serverUrl == desired.serverUrl &&
+                existing.epgUrl == desired.epgUrl &&
+                existing.credentialKey == desired.credentialKey &&
+                existing.isEnabled == desired.isEnabled &&
+                existing.epgOffsetMinutes == desired.epgOffsetMinutes &&
+                existing.status == desired.status
+            if (!isUnchanged) {
+                iptvSourceDao.upsert(desired)
+            }
         }
 
         existingRows.forEach { row ->

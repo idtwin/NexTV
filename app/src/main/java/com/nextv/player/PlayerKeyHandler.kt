@@ -385,3 +385,57 @@ object ProgressiveSeekPolicy {
         else -> targetFormatted
     }
 }
+
+/**
+ * Pure-Kotlin helper coordinating direct `Key.Back`/`Key.Escape` preview events and Android's
+ * `BackHandler` dispatcher so Back ALWAYS fires cleanly (even when a Media3 `SurfaceView`
+ * interferes with `OnBackPressedDispatcher`) without double-handling a single press.
+ */
+class PlayerBackDispatchGuard(
+    private val dedupWindowMs: Long = DEFAULT_DEDUP_WINDOW_MS,
+) {
+    @Volatile
+    private var lastPreviewBackHandledAtMs: Long = NO_TIMESTAMP
+
+    fun markPreviewKeyBackHandled(nowMs: Long) {
+        lastPreviewBackHandledAtMs = nowMs
+    }
+
+    fun shouldHandleSystemBack(nowMs: Long): Boolean {
+        val last = lastPreviewBackHandledAtMs
+        if (last == NO_TIMESTAMP) return true
+        val elapsed = nowMs - last
+        return elapsed < 0L || elapsed >= dedupWindowMs
+    }
+
+    fun reset() {
+        lastPreviewBackHandledAtMs = NO_TIMESTAMP
+    }
+
+    companion object {
+        const val DEFAULT_DEDUP_WINDOW_MS = 160L
+        private const val NO_TIMESTAMP = -1L
+
+        fun resolveBackAction(
+            showCinemaCurtain: Boolean,
+            mode: PlayerUiMode,
+            isLive: Boolean,
+            focusedHudTarget: HudFocusTarget = HudFocusTarget.PLAY_PAUSE,
+            upNextCardVisible: Boolean = false,
+            skipIntroButtonVisible: Boolean = false,
+        ): PlayerKeyAction = if (showCinemaCurtain) {
+            PlayerKeyAction.ExitPlayer
+        } else {
+            PlayerKeyRouter.route(
+                context = PlayerKeyContext(
+                    mode = mode,
+                    isLive = isLive,
+                    focusedHudTarget = focusedHudTarget,
+                    upNextCardVisible = upNextCardVisible,
+                    skipIntroButtonVisible = skipIntroButtonVisible,
+                ),
+                key = PlayerKey.BACK,
+            )
+        }
+    }
+}

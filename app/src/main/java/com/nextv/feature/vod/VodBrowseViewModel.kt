@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -223,6 +224,7 @@ class VodBrowseViewModel internal constructor(
     private var smartPlayJob: Job? = null
     private var clearLogoJob: Job? = null
     private var diskSaveJob: Job? = null
+    private var warmCacheHydrateJob: Job? = null
     private val clearLogoCache = mutableMapOf<String, String?>()
     private var cachedApiKey: String = ""
     private var latestHasRealDebridToken: Boolean = false
@@ -264,9 +266,11 @@ class VodBrowseViewModel internal constructor(
                     watchedKeys = watchedKeys,
                     unwatchedCounts = unwatchedCounts,
                 )
-            }.collect { next ->
-                _uiState.value = next
             }
+                .flowOn(Dispatchers.Default)
+                .collect { next ->
+                    _uiState.value = next
+                }
         }
     }
 
@@ -364,38 +368,7 @@ class VodBrowseViewModel internal constructor(
             hydratedFingerprint = warm.configFingerprint
             activeConfigFingerprint = warm.configFingerprint
             shelfFetchedAtMs.putAll(warm.shelfFetchedAtMs)
-            clearLogoCache.clear()
-            clearLogoCache.putAll(warm.clearLogoCache)
             stremioCatalogsFlow.value = warm.stremioCatalogs
-            warm.shelves.forEach { shelf ->
-                if (shelf.items.isNotEmpty()) {
-                    pageOneSnapshotCache[shelf.subcategory] = shelf.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
-                    val shelfSource = if (warm.hasTmdbKey) {
-                        VodCatalogSource.TmdbDiscover
-                    } else {
-                        warm.stremioCatalogs.firstOrNull()?.let(VodCatalogSource::StremioCatalog)
-                            ?: VodCatalogSource.TmdbDiscover
-                    }
-                    val shelfFilter = VodFilterState(
-                        catalogSource = shelfSource,
-                        subcategory = shelf.subcategory,
-                        sort = shelf.subcategory.defaultSort,
-                    )
-                    val shelfKey = VodQueryCacheKey(
-                        kind = kind,
-                        filter = shelfFilter,
-                        normalizedSearch = "",
-                    )
-                    pageCache[shelfKey] = CachedCatalogPage(
-                        items = shelf.items,
-                        totalResults = shelf.items.size,
-                        currentPage = shelf.pagination.currentPage,
-                        totalPages = shelf.pagination.effectiveTotalPages,
-                        supportsPaging = shelf.pagination.supportsPaging,
-                        fetchedAtEpochMs = warm.shelfFetchedAtMs[shelf.subcategory] ?: 0L,
-                    )
-                }
-            }
             val seededRaw = VodCatalogRawState(
                 kind = kind,
                 filterState = warm.filterState,
@@ -425,6 +398,51 @@ class VodBrowseViewModel internal constructor(
                 watchedKeys = latestWatchedKeys,
                 unwatchedCounts = latestUnwatchedCounts,
             )
+            warmCacheHydrateJob?.cancel()
+            warmCacheHydrateJob = viewModelScope.launch {
+                val (rebuiltPages, rebuiltSnapshots) = withContext(Dispatchers.Default) {
+                    val pages = HashMap<VodQueryCacheKey, CachedCatalogPage>()
+                    val snapshots = HashMap<VodSubcategory, List<VodPosterItem>>()
+                    val shelfSource = if (warm.hasTmdbKey) {
+                        VodCatalogSource.TmdbDiscover
+                    } else {
+                        warm.stremioCatalogs.firstOrNull()?.let(VodCatalogSource::StremioCatalog)
+                            ?: VodCatalogSource.TmdbDiscover
+                    }
+                    warm.shelves.forEach { shelf ->
+                        if (shelf.items.isNotEmpty()) {
+                            snapshots[shelf.subcategory] = shelf.items.take(MAX_SNAPSHOT_ITEMS_PER_SHELF)
+                            val shelfFilter = VodFilterState(
+                                catalogSource = shelfSource,
+                                subcategory = shelf.subcategory,
+                                sort = shelf.subcategory.defaultSort,
+                            )
+                            val shelfKey = VodQueryCacheKey(
+                                kind = kind,
+                                filter = shelfFilter,
+                                normalizedSearch = "",
+                            )
+                            pages[shelfKey] = CachedCatalogPage(
+                                items = shelf.items,
+                                totalResults = shelf.items.size,
+                                currentPage = shelf.pagination.currentPage,
+                                totalPages = shelf.pagination.effectiveTotalPages,
+                                supportsPaging = shelf.pagination.supportsPaging,
+                                fetchedAtEpochMs = warm.shelfFetchedAtMs[shelf.subcategory] ?: 0L,
+                            )
+                        }
+                    }
+                    pages to snapshots
+                }
+                if (initializedKind == kind) {
+                    clearLogoCache.clear()
+                    clearLogoCache.putAll(warm.clearLogoCache)
+                    pageOneSnapshotCache.putAll(rebuiltSnapshots)
+                    rebuiltPages.forEach { (key, value) ->
+                        pageCache.putIfAbsent(key, value)
+                    }
+                }
+            }
         } else {
             val initialShelves = VodSubcategory.forKind(kind).map { VodShelfState(subcategory = it) }
             val initialRaw = VodCatalogRawState(
@@ -504,6 +522,7 @@ class VodBrowseViewModel internal constructor(
                     configFingerprint = fingerprint,
                 )
             }
+                .flowOn(Dispatchers.Default)
                 .distinctUntilChanged()
                 .collect { config ->
                     val key = config.tmdbApiKey
@@ -765,6 +784,7 @@ class VodBrowseViewModel internal constructor(
         subcategory: VodSubcategory,
         item: VodPosterItem,
     ) {
+        var nextShelves: List<VodShelfState>? = null
         rawState.update { current ->
             val updatedShelves = current.shelves.map { shelf ->
                 if (shelf.subcategory == subcategory && shelf.lastFocusedMediaKey != item.mediaKey) {
@@ -773,6 +793,7 @@ class VodBrowseViewModel internal constructor(
                     shelf
                 }
             }
+            nextShelves = updatedShelves
             current.copy(
                 activeShelfSubcategory = subcategory,
                 lastFocusedMediaKey = item.mediaKey,
@@ -780,7 +801,14 @@ class VodBrowseViewModel internal constructor(
                 shelves = updatedShelves,
             )
         }
-        persistWarmHubState()
+        val current = rawState.value
+        warmTabStateStore?.updateVodHubFocus(
+            kind = current.kind,
+            activeShelfSubcategory = subcategory,
+            lastFocusedMediaKey = item.mediaKey,
+            lastFocusedTmdbId = item.tmdbId.takeIf { it > 0L },
+            updatedShelves = nextShelves,
+        )
     }
 
     fun openSeeAll(subcategory: VodSubcategory) {
@@ -962,6 +990,8 @@ class VodBrowseViewModel internal constructor(
     }
 
     private fun cancelAllShelfJobs() {
+        warmCacheHydrateJob?.cancel()
+        warmCacheHydrateJob = null
         shelfFetchJobs.values.forEach { it.cancel() }
         shelfFetchJobs.clear()
         shelfLoadMoreJobs.values.forEach { it.cancel() }
@@ -1387,7 +1417,11 @@ class VodBrowseViewModel internal constructor(
                 )
             }
         }
-        persistWarmHubState()
+        warmTabStateStore?.updateVodHubFocus(
+            kind = rawState.value.kind,
+            lastFocusedMediaKey = item.mediaKey,
+            lastFocusedTmdbId = item.tmdbId.takeIf { it > 0L },
+        )
     }
 
     fun rememberFocusedItem(tmdbId: Long) {

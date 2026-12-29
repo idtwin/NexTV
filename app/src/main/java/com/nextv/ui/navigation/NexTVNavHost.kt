@@ -26,6 +26,7 @@ import com.nextv.feature.vod.SeriesScreen
 import com.nextv.feature.vod.VodDetailScreen
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.NAVIGATION_RAIL_COLLAPSED_WIDTH
+import com.nextv.ui.components.ShellStartupRoutePolicy
 
 val ROUTE_RAIL_CONTENT_INSET_START = NAVIGATION_RAIL_COLLAPSED_WIDTH + 8.dp
 
@@ -82,7 +83,7 @@ fun NexTVNavHost(
 ) {
     NavHost(
         navController = navController,
-        startDestination = NexTVRoute.Home,
+        startDestination = ShellStartupRoutePolicy.DEFAULT_START_ROUTE,
         enterTransition = { fadeIn(animationSpec = tween(durationMillis = 120, delayMillis = 60)) },
         exitTransition = { fadeOut(animationSpec = tween(durationMillis = 80)) },
         popEnterTransition = { fadeIn(animationSpec = tween(durationMillis = 120, delayMillis = 60)) },

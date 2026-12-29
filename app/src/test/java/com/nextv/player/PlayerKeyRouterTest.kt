@@ -291,4 +291,51 @@ class PlayerKeyRouterTest {
         assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hiddenLive, PlayerKey.GUIDE))
         assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hudLive, PlayerKey.GUIDE))
     }
+
+    @Test
+    fun playerBackDispatchGuard_deduplicatesSamePressAndAllowsDistinctBackActions() {
+        val guard = PlayerBackDispatchGuard(dedupWindowMs = 160L)
+        assertTrue(guard.shouldHandleSystemBack(100L))
+
+        guard.markPreviewKeyBackHandled(200L)
+        assertFalse(guard.shouldHandleSystemBack(200L))
+        assertFalse(guard.shouldHandleSystemBack(359L))
+        assertTrue(guard.shouldHandleSystemBack(360L))
+
+        guard.reset()
+        assertTrue(guard.shouldHandleSystemBack(210L))
+
+        assertEquals(
+            PlayerKeyAction.ExitPlayer,
+            PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = true,
+                mode = PlayerUiMode.OVERLAY_OPEN,
+                isLive = true,
+            ),
+        )
+        assertEquals(
+            PlayerKeyAction.CloseOverlay,
+            PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = false,
+                mode = PlayerUiMode.OVERLAY_OPEN,
+                isLive = true,
+            ),
+        )
+        assertEquals(
+            PlayerKeyAction.HideHud,
+            PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = false,
+                mode = PlayerUiMode.HUD_VISIBLE,
+                isLive = true,
+            ),
+        )
+        assertEquals(
+            PlayerKeyAction.ExitPlayer,
+            PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = false,
+                mode = PlayerUiMode.HUD_HIDDEN,
+                isLive = true,
+            ),
+        )
+    }
 }

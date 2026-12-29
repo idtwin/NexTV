@@ -13,6 +13,7 @@ import coil3.request.crossfade
 import com.nextv.data.cache.StartupWarmupCoordinator
 import com.nextv.data.metadata.TmdbBaseUrlProvider
 import dagger.hilt.android.HiltAndroidApp
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 
 /**
@@ -23,6 +24,10 @@ class NexTVApplication : Application(), SingletonImageLoader.Factory {
 
     @Inject
     lateinit var startupWarmupCoordinator: StartupWarmupCoordinator
+
+    private val coldProcessLaunch = AtomicBoolean(true)
+
+    fun consumeColdProcessLaunch(): Boolean = coldProcessLaunch.compareAndSet(true, false)
 
     override fun onCreate() {
         super.onCreate()

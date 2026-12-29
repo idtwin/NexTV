@@ -24,11 +24,13 @@ import com.nextv.data.iptv.IptvSyncState
 import com.nextv.player.LivePiPController
 import com.nextv.player.LivePiPState
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -119,7 +121,7 @@ class ShellViewModel @Inject constructor(
             channels = channels,
             activeProfileId = activeProfileId,
         ).channels.size
-    }
+    }.flowOn(Dispatchers.Default)
 
     private val activeAddonCountFlow = addonDao.getEnabled()
         .map { it.size }
@@ -166,9 +168,11 @@ class ShellViewModel @Inject constructor(
             activeAddonCount = activeAddonCount,
             networkTransport = networkTransport,
         )
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = SystemStatus(),
-    )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = SystemStatus(),
+        )
 }

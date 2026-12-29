@@ -172,6 +172,27 @@ class WarmTabStateStore @Inject constructor() {
         }
     }
 
+    /**
+     * Lock-free O(1) focus update for VOD shelves so D-pad poster stepping never copies
+     * `pageCache`, `clearLogoCache`, or contends on the store write lock.
+     */
+    fun updateVodHubFocus(
+        kind: VodCatalogKind,
+        activeShelfSubcategory: VodSubcategory? = null,
+        lastFocusedMediaKey: String?,
+        lastFocusedTmdbId: Long?,
+        updatedShelves: List<VodShelfState>? = null,
+    ) {
+        vodHubStates.computeIfPresent(kind) { _, existing ->
+            existing.copy(
+                activeShelfSubcategory = activeShelfSubcategory ?: existing.activeShelfSubcategory,
+                lastFocusedMediaKey = lastFocusedMediaKey,
+                lastFocusedTmdbId = lastFocusedTmdbId,
+                shelves = updatedShelves ?: existing.shelves,
+            )
+        }
+    }
+
     fun clearVodHub(kind: VodCatalogKind) {
         vodHubStates.remove(kind)
     }

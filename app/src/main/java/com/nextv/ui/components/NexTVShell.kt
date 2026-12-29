@@ -53,6 +53,7 @@ import com.nextv.core.model.SystemStatus
 import com.nextv.core.update.AppUpdateRelease
 import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.normalizeVodMediaType
+import com.nextv.player.LivePiPMode
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.PlayerScreen
@@ -73,6 +74,25 @@ val LocalPlaybackReturnTick = compositionLocalOf { 0 }
  * Browse screens read this so automatic focus recovery never yanks focus back off the rail.
  */
 val LocalIsRailFocused = compositionLocalOf { false }
+
+/**
+ * True while the fullscreen [PlayerScreen] overlay is mounted above [NexTVNavHost].
+ * Underlying screens gate their `BackHandler`s on this so they never intercept Back during playback.
+ */
+val LocalIsPlayerOverlayActive = compositionLocalOf { false }
+
+/**
+ * Pure-Kotlin startup route policy guaranteeing cold launch always lands directly on `Home`
+ * and rail focus gliding never auto-navigates tabs before an explicit `OK` activation.
+ */
+object ShellStartupRoutePolicy {
+    val DEFAULT_START_ROUTE: NexTVRoute = NexTVRoute.Home
+
+    fun resolveInitialTopLevelRoute(matchedTopLevel: NexTVRoute?): NexTVRoute =
+        matchedTopLevel ?: DEFAULT_START_ROUTE
+
+    fun shouldCommitRouteOnRailFocus(): Boolean = false
+}
 
 enum class BackExitDecision {
     SHOW_PROMPT,
@@ -135,11 +155,11 @@ fun NexTVShell(
             }?.route
         }
     }
-    var lastTopLevelRoute by remember { mutableStateOf<NexTVRoute>(NexTVRoute.Home) }
+    var lastTopLevelRoute by remember { mutableStateOf(ShellStartupRoutePolicy.DEFAULT_START_ROUTE) }
     if (matchedTopLevel != null && matchedTopLevel != lastTopLevelRoute) {
         lastTopLevelRoute = matchedTopLevel
     }
-    val activeRoute = matchedTopLevel ?: lastTopLevelRoute
+    val activeRoute = ShellStartupRoutePolicy.resolveInitialTopLevelRoute(matchedTopLevel ?: lastTopLevelRoute)
 
     val railFocusRequesters = remember {
         NexTVNavItems.associate { item -> item.route to FocusRequester() }
@@ -161,6 +181,7 @@ fun NexTVShell(
     var isRailFocused by remember { mutableStateOf(false) }
     var focusContentTrigger by remember { mutableIntStateOf(0) }
     var activePlaybackRequest by remember { mutableStateOf<PlaybackRequest?>(null) }
+    var activePlayerBackHandler by remember { mutableStateOf<(() -> Unit)?>(null) }
     var isRestoringFromPlayback by remember { mutableStateOf(false) }
     var playbackReturnTick by remember { mutableIntStateOf(0) }
     var showExitHint by remember { mutableStateOf(false) }
@@ -182,6 +203,9 @@ fun NexTVShell(
 
     LaunchedEffect(activeRoute, isDetailRoute, activePlaybackRequest) {
         resetExitHint()
+        if (activePlaybackRequest == null) {
+            activePlayerBackHandler = null
+        }
     }
 
     LaunchedEffect(isContentFocused, activeRoute) {
@@ -360,6 +384,7 @@ fun NexTVShell(
     CompositionLocalProvider(
         LocalPlaybackReturnTick provides playbackReturnTick,
         LocalIsRailFocused provides isRailFocused,
+        LocalIsPlayerOverlayActive provides (activePlaybackRequest != null),
         LocalTopStatusBarEndClearance provides topStatusBarEndClearance,
     ) {
     Box(
@@ -405,7 +430,9 @@ fun NexTVShell(
                         onVodPlaybackStarting()
                     }
                     if (request is PlaybackRequest.LiveChannel) {
-                        activePlaybackRequest = onLiveFullscreenStarting(request)
+                        val alreadyPrepared = livePiPState.mode == LivePiPMode.FULLSCREEN &&
+                            livePiPState.activeRequest == request
+                        activePlaybackRequest = if (alreadyPrepared) request else onLiveFullscreenStarting(request)
                     } else if (request is PlaybackRequest.VodStream && request.streamUrl.isBlank()) {
                         val target = parseTmdbTargetFromMediaKey(request.mediaKey)
                         if (target != null) {
@@ -474,11 +501,8 @@ fun NexTVShell(
                 activeRoute = activeRoute,
                 railFocusRequesters = railFocusRequesters,
                 focusEnabled = !isRestoringFromPlayback,
-                onSelectRoute = { route ->
-                    if (route != activeRoute) {
-                        navigateToRoute(route)
-                    }
-                },
+                commitOnFocus = ShellStartupRoutePolicy.shouldCommitRouteOnRailFocus(),
+                onSelectRoute = { /* Focus highlight glides locally; route commits on OK via onActivateRoute. */ },
                 onActivateRoute = { route ->
                     if (isDetailRoute && route == activeRoute) {
                         navigateBackFromDetail()
@@ -514,19 +538,36 @@ fun NexTVShell(
             PlayerScreen(
                 request = request,
                 retainLiveAsMiniPipOnExit = retainLivePipOnExit,
+                onRegisterBackHandler = { handler ->
+                    activePlayerBackHandler = handler
+                },
                 onExit = {
                     isRestoringFromPlayback = true
+                    activePlayerBackHandler = null
                     activePlaybackRequest = null
                     playbackReturnTick++
                     focusContentTrigger++
                 },
                 onOpenTvGuide = {
                     isRestoringFromPlayback = true
+                    activePlayerBackHandler = null
                     activePlaybackRequest = null
                     playbackReturnTick++
                     navigateToEpgGrid()
                 },
             )
+            BackHandler(enabled = activePlaybackRequest != null) {
+                val handler = activePlayerBackHandler
+                if (handler != null) {
+                    handler()
+                } else {
+                    isRestoringFromPlayback = true
+                    onStopLivePiP()
+                    activePlaybackRequest = null
+                    playbackReturnTick++
+                    focusContentTrigger++
+                }
+            }
         }
 
         if (showUpdatePrompt && activePlaybackRequest == null) {

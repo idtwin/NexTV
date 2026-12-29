@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -69,10 +70,11 @@ object CinematicGlass {
     val RailFillCollapsed = Color(0xD6101216)
     val RailFillExpanded = Color(0xEB101216)
     val TopPillFill = Color(0xCC121418)
-    val PrimaryCtaFill = Color(0xFFF5F7FA)
-    val GlassButtonFill = Color(0xA8101216)
+    val PrimaryCtaFill = Color(0xFFEDF0F5)
+    val PrimaryCtaFocusedFill = Color.White
+    val GlassButtonFill = Color(0xCC0D1015)
     val GlassButtonSelectedFill = Color(0xCC222630)
-    val GlassButtonFocusedFill = Color(0x2EFFFFFF)
+    val GlassButtonFocusedFill = Color(0x36FFFFFF)
     val GlassPillFill = Color(0x18FFFFFF)
     val GlassPillSelected = Color(0x24FFFFFF)
     val GlassPillFocused = Color(0x2EFFFFFF)
@@ -97,6 +99,7 @@ object CinematicGlass {
         listOf(Color(0x52FFFFFF), Color(0x22FFFFFF), Color(0x12FFFFFF)),
     )
     val TopLitGlassStrokeWidth: Dp = 0.85.dp
+    val PillBorderWidth: Dp = 1.dp
     val FocusRimWidth: Dp = 1.5.dp
 
     val PillShape: Shape = CircleShape
@@ -159,8 +162,9 @@ fun Modifier.appleTvFocusBloom(
     val animSpec = remember(durationMillis) {
         tween<Float>(durationMillis = durationMillis, easing = CinematicGlass.SmoothDecelEasing)
     }
+    val useScale = focusedScale != 1.0f
     val scaleState = animateFloatAsState(
-        targetValue = if (isFocused) focusedScale else 1f,
+        targetValue = if (isFocused && useScale) focusedScale else 1f,
         animationSpec = animSpec,
         label = "appleTvFocusScale",
     )
@@ -170,13 +174,17 @@ fun Modifier.appleTvFocusBloom(
         label = "appleTvFocusGlow",
     )
 
-    this
-        .graphicsLayer {
+    val scaledModifier = if (useScale) {
+        this.graphicsLayer {
             val s = scaleState.value
             scaleX = s
             scaleY = s
             clip = false
         }
+    } else {
+        this
+    }
+    scaledModifier
         .drawBehind {
             val effectiveAlpha = ambientUnfocusedAlpha + (maxAlpha - ambientUnfocusedAlpha) * glowFactorState.value
             if (effectiveAlpha <= 0.004f) return@drawBehind
@@ -215,7 +223,7 @@ fun CinematicPrimaryPillButton(
             .appleTvFocusBloom(
                 isFocused = isFocused,
                 cornerRadius = 10.dp,
-                focusedScale = 1.03f,
+                focusedScale = 1.0f,
                 maxAlpha = 0.28f,
                 spread = 10.dp,
             )
@@ -226,7 +234,7 @@ fun CinematicPrimaryPillButton(
         colors = ClickableSurfaceDefaults.colors(
             containerColor = CinematicGlass.PrimaryCtaFill,
             contentColor = CinematicGlass.ObsidianGround,
-            focusedContainerColor = CinematicGlass.PrimaryCtaFill,
+            focusedContainerColor = CinematicGlass.PrimaryCtaFocusedFill,
             focusedContentColor = CinematicGlass.ObsidianGround,
             pressedContainerColor = Color(0xE6F5F7FA),
             pressedContentColor = CinematicGlass.ObsidianGround,
@@ -234,7 +242,7 @@ fun CinematicPrimaryPillButton(
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
-                    CinematicGlass.TopLitGlassStrokeWidth,
+                    CinematicGlass.PillBorderWidth,
                     Color.White.copy(alpha = 0.65f),
                 ),
                 shape = CinematicGlass.ButtonShape,
@@ -304,8 +312,8 @@ fun CinematicGlassPillButton(
             .appleTvFocusBloom(
                 isFocused = isFocused,
                 cornerRadius = 10.dp,
-                focusedScale = 1.03f,
-                maxAlpha = 0.22f,
+                focusedScale = 1.0f,
+                maxAlpha = 0.24f,
                 spread = 9.dp,
             )
             .height(height)
@@ -322,7 +330,7 @@ fun CinematicGlassPillButton(
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(CinematicGlass.TopLitGlassStrokeWidth, unfocusedBorderBrush),
+                border = BorderStroke(CinematicGlass.PillBorderWidth, unfocusedBorderBrush),
                 shape = CinematicGlass.ButtonShape,
             ),
             focusedBorder = Border(
@@ -481,6 +489,7 @@ fun CinematicPosterCard(
                         model = posterRequest,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize(),
                         onState = { state ->
                             imageLoaded = state is AsyncImagePainter.State.Success

@@ -93,6 +93,7 @@ import com.nextv.feature.vod.CinematicFilterBrowseDrawer
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
 import com.nextv.ui.components.ContinueWatchingLandscapeCard
+import com.nextv.ui.components.LocalIsPlayerOverlayActive
 import com.nextv.ui.components.NewEpisodesCornerBadge
 import com.nextv.ui.components.NexTVAsyncImage
 import com.nextv.ui.components.VodQuickActionTarget
@@ -294,7 +295,8 @@ fun HomeScreen(
         viewModel.consumePendingPickerDetail()
     }
 
-    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+    val isPlayerOverlayActive = LocalIsPlayerOverlayActive.current
+    BackHandler(enabled = !isPlayerOverlayActive && uiState.smartPlayCurtain != null) {
         viewModel.cancelSmartPlay()
     }
 
@@ -803,7 +805,7 @@ private fun HomeBackdropLayer(
                         model = backdropRequest,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
+                        filterQuality = FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -1038,7 +1040,7 @@ private fun HomeHeroSpotlightBlock(
                 }
             }
 
-            uiState.liveHero != null -> {
+            uiState.liveHero != null && (!uiState.hasTmdbKey || uiState.tmdbError != null) -> {
                 val liveHero = uiState.liveHero
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(

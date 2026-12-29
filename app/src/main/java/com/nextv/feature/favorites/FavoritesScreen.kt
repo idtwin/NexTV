@@ -137,7 +137,8 @@ fun FavoritesScreen(
         wasQuickActionOpen = isOpen
     }
 
-    BackHandler(enabled = uiState.smartPlayCurtain != null) {
+    val isPlayerOverlayActive = com.nextv.ui.components.LocalIsPlayerOverlayActive.current
+    BackHandler(enabled = !isPlayerOverlayActive && uiState.smartPlayCurtain != null) {
         viewModel.cancelSmartPlay()
     }
 

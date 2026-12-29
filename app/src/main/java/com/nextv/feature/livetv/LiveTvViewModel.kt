@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -321,7 +322,7 @@ class LiveTvViewModel internal constructor(
             filterState = filterState.copy(categoryId = result.resolvedCategoryId),
             profileOptions = LiveTvFilterEngine.buildProfileOptions(sources),
         )
-    }
+    }.flowOn(Dispatchers.Default)
 
     val uiState: StateFlow<LiveTvUiState> = combine(
         baseUiStateFlow,

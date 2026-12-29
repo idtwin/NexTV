@@ -121,8 +121,8 @@ fun ObsidianFilterSearchCluster(
                     .appleTvFocusBloom(
                         isFocused = isGridFocused,
                         cornerRadius = 10.dp,
-                        focusedScale = 1.03f,
-                        maxAlpha = 0.22f,
+                        focusedScale = 1.0f,
+                        maxAlpha = 0.24f,
                         spread = 8.dp,
                     )
                     .height(buttonHeight)
@@ -145,7 +145,7 @@ fun ObsidianFilterSearchCluster(
                 border = ClickableSurfaceDefaults.border(
                     border = Border(
                         border = BorderStroke(
-                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.PillBorderWidth,
                             CinematicGlass.TopLitGlassBorderBrush,
                         ),
                         shape = buttonShape,
@@ -189,8 +189,8 @@ fun ObsidianFilterSearchCluster(
                     .appleTvFocusBloom(
                         isFocused = isAzFocused,
                         cornerRadius = 10.dp,
-                        focusedScale = 1.03f,
-                        maxAlpha = 0.22f,
+                        focusedScale = 1.0f,
+                        maxAlpha = 0.24f,
                         spread = 8.dp,
                     )
                     .height(buttonHeight)
@@ -213,7 +213,7 @@ fun ObsidianFilterSearchCluster(
                 border = ClickableSurfaceDefaults.border(
                     border = Border(
                         border = BorderStroke(
-                            CinematicGlass.TopLitGlassStrokeWidth,
+                            CinematicGlass.PillBorderWidth,
                             CinematicGlass.TopLitGlassBorderBrush,
                         ),
                         shape = buttonShape,
@@ -250,8 +250,8 @@ fun ObsidianFilterSearchCluster(
                 .appleTvFocusBloom(
                     isFocused = isFilterFocused,
                     cornerRadius = 10.dp,
-                    focusedScale = 1.03f,
-                    maxAlpha = 0.22f,
+                    focusedScale = 1.0f,
+                    maxAlpha = 0.24f,
                     spread = 8.dp,
                 )
                 .height(buttonHeight)
@@ -283,7 +283,7 @@ fun ObsidianFilterSearchCluster(
             border = ClickableSurfaceDefaults.border(
                 border = Border(
                     border = BorderStroke(
-                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.PillBorderWidth,
                         CinematicGlass.TopLitGlassBorderBrush,
                     ),
                     shape = buttonShape,
@@ -333,8 +333,8 @@ fun ObsidianFilterSearchCluster(
                 .appleTvFocusBloom(
                     isFocused = isSearchFocused,
                     cornerRadius = 10.dp,
-                    focusedScale = 1.03f,
-                    maxAlpha = 0.22f,
+                    focusedScale = 1.0f,
+                    maxAlpha = 0.24f,
                     spread = 8.dp,
                 )
                 .width(38.dp)
@@ -358,7 +358,7 @@ fun ObsidianFilterSearchCluster(
             border = ClickableSurfaceDefaults.border(
                 border = Border(
                     border = BorderStroke(
-                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.PillBorderWidth,
                         CinematicGlass.TopLitGlassBorderBrush,
                     ),
                     shape = buttonShape,

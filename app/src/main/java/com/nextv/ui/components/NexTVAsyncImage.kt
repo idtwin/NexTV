@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -39,6 +40,7 @@ fun NexTVAsyncImage(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
+    filterQuality: FilterQuality = FilterQuality.Medium,
     fallbackIcon: ImageVector = Icons.Rounded.LiveTv,
     fallbackLabel: String? = null,
     containerColor: Color = NexTVSurfaceElevated,
@@ -55,6 +57,7 @@ fun NexTVAsyncImage(
                 model = cleanUrl,
                 contentDescription = contentDescription,
                 contentScale = contentScale,
+                filterQuality = filterQuality,
                 modifier = Modifier.fillMaxSize(),
                 onState = { state ->
                     imageLoaded = state is AsyncImagePainter.State.Success

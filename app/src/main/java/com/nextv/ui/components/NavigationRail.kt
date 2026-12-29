@@ -96,9 +96,10 @@ fun computeRailItemHighlightProximity(
 fun NavigationRail(
     activeRoute: NexTVRoute,
     railFocusRequesters: Map<NexTVRoute, FocusRequester>,
-    onSelectRoute: (NexTVRoute) -> Unit,
+    onSelectRoute: (NexTVRoute) -> Unit = {},
     onMoveFocusToContent: () -> Unit,
     onActivateRoute: (NexTVRoute) -> Unit = onSelectRoute,
+    commitOnFocus: Boolean = false,
     focusEnabled: Boolean = true,
     onRailFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -386,6 +387,7 @@ fun NavigationRail(
                                 item = item,
                                 itemIndex = index,
                                 isSelected = isSelected,
+                                isFocusedItem = isRailFocused && focusedIndex == index,
                                 expandProgress = expandProgress,
                                 animatedActiveIndexState = animatedActiveIndexState,
                                 labelSlidePx = labelSlidePx,
@@ -393,7 +395,9 @@ fun NavigationRail(
                                 focusRequester = requester,
                                 onFocused = {
                                     focusedIndex = index
-                                    onSelectRoute(item.route)
+                                    if (commitOnFocus) {
+                                        onSelectRoute(item.route)
+                                    }
                                 },
                                 onActivate = {
                                     onActivateRoute(item.route)
@@ -449,6 +453,7 @@ private fun RailNavButton(
     item: NexTVNavItem,
     itemIndex: Int,
     isSelected: Boolean,
+    isFocusedItem: Boolean,
     expandProgress: Float,
     animatedActiveIndexState: State<Float>,
     labelSlidePx: Float,
@@ -459,6 +464,7 @@ private fun RailNavButton(
     onMoveRight: () -> Unit,
 ) {
     val collapsedDotAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
+    val showExpandedActiveDot = isSelected && !isFocusedItem && expandProgress > 0.25f
     val staggerDelay = itemIndex * 0.035f
     val labelProgress = ((expandProgress - 0.12f - staggerDelay) / 0.62f).coerceIn(0f, 1f)
     val highlightProximity = computeRailItemHighlightProximity(animatedActiveIndexState.value, itemIndex)
@@ -477,6 +483,16 @@ private fun RailNavButton(
                     .padding(start = 5.dp)
                     .size(4.dp)
                     .graphicsLayer { alpha = collapsedDotAlpha }
+                    .clip(CircleShape)
+                    .background(ObsidianSettingsTokens.SwitchAmber),
+            )
+        } else if (showExpandedActiveDot) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 10.dp)
+                    .size(4.dp)
+                    .graphicsLayer { alpha = ((expandProgress - 0.25f) / 0.75f).coerceIn(0f, 1f) }
                     .clip(CircleShape)
                     .background(ObsidianSettingsTokens.SwitchAmber),
             )

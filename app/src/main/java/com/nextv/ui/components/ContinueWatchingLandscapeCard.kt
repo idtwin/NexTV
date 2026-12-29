@@ -124,7 +124,7 @@ fun ContinueWatchingLandscapeCard(
                         model = cleanBackdrop,
                         contentDescription = title,
                         contentScale = ContentScale.Crop,
-                        filterQuality = FilterQuality.High,
+                        filterQuality = FilterQuality.Medium,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -153,12 +153,13 @@ fun ContinueWatchingLandscapeCard(
                         .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
                     contentAlignment = Alignment.BottomStart,
                 ) {
-                    if (!clearLogoUrl.isNullOrBlank() && !logoFailed) {
+                    val logoRequest = rememberClearLogoImageRequest(clearLogoUrl)
+                    if (logoRequest != null && !logoFailed) {
                         AsyncImage(
-                            model = clearLogoUrl,
+                            model = logoRequest,
                             contentDescription = title,
                             contentScale = ContentScale.Fit,
-                            filterQuality = FilterQuality.High,
+                            filterQuality = FilterQuality.Medium,
                             alignment = Alignment.BottomStart,
                             onError = { logoFailed = true },
                             modifier = Modifier

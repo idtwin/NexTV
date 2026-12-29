@@ -86,6 +86,7 @@ fun PlayerScreen(
     onExit: () -> Unit,
     onOpenTvGuide: () -> Unit = {},
     retainLiveAsMiniPipOnExit: Boolean = false,
+    onRegisterBackHandler: ((() -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: PlayerViewModel = hiltViewModel(),
 ) {
@@ -104,6 +105,7 @@ fun PlayerScreen(
     val nextEpisodeOptionRequester = remember { FocusRequester() }
 
     val handledKeyDowns = remember { mutableSetOf<Key>() }
+    val backDispatchGuard = remember { PlayerBackDispatchGuard() }
 
     var hudVisible by remember(request) { mutableStateOf(false) }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
@@ -223,6 +225,7 @@ fun PlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             handledKeyDowns.clear()
+            backDispatchGuard.reset()
             lifecycleOwner.lifecycle.removeObserver(observer)
             viewModel.exitPlayback()
         }
@@ -352,6 +355,15 @@ fun PlayerScreen(
     LaunchedEffect(request, uiMode, hudFocusRequestSerial, activePlayer != null, showCinemaCurtain, playerHasFocus) {
         withFrameNanos { }
         if (!playerHasFocus || uiMode != PlayerUiMode.HUD_HIDDEN || hudFocusRequestSerial > 0) {
+            requestFocusForCurrentMode()
+        }
+    }
+
+    // Unconditionally re-anchor Compose focus after ContentFrame attaches an ExoPlayer instance
+    // (critical after the 48ms Mini PiP -> Fullscreen SurfaceView handoff).
+    LaunchedEffect(activePlayer) {
+        if (activePlayer != null) {
+            withFrameNanos { }
             requestFocusForCurrentMode()
         }
     }
@@ -500,27 +512,33 @@ fun PlayerScreen(
         uiMode == PlayerUiMode.HUD_HIDDEN
 
     val handleBackPress: () -> Unit = {
+        val action = PlayerBackDispatchGuard.resolveBackAction(
+            showCinemaCurtain = showCinemaCurtain,
+            mode = uiMode,
+            isLive = uiState.isLive,
+            focusedHudTarget = focusedHudTarget,
+            upNextCardVisible = uiState.showUpNextCard,
+            skipIntroButtonVisible = showSkipIntroButton,
+        )
         if (showCinemaCurtain) {
             resetSeekPreview()
             viewModel.exitPlayback()
             onExit()
         } else {
-            val action = PlayerKeyRouter.route(
-                context = PlayerKeyContext(
-                    mode = uiMode,
-                    isLive = uiState.isLive,
-                    focusedHudTarget = focusedHudTarget,
-                    upNextCardVisible = uiState.showUpNextCard,
-                    skipIntroButtonVisible = showSkipIntroButton,
-                ),
-                key = PlayerKey.BACK,
-            )
             performAction(action, null, false)
         }
     }
 
+    val latestHandleBackPress = androidx.compose.runtime.rememberUpdatedState(handleBackPress)
+    DisposableEffect(Unit) {
+        onRegisterBackHandler { latestHandleBackPress.value.invoke() }
+        onDispose { onRegisterBackHandler(null) }
+    }
+
     BackHandler(enabled = true) {
-        handleBackPress()
+        if (backDispatchGuard.shouldHandleSystemBack(SystemClock.elapsedRealtime())) {
+            handleBackPress()
+        }
     }
 
     Box(
@@ -531,14 +549,17 @@ fun PlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 val playerKey = keyEvent.key.toPlayerKey()
                 if (playerKey == PlayerKey.BACK) {
-                    if (keyEvent.key == Key.Escape) {
-                        if (keyEvent.type == KeyEventType.KeyDown) {
+                    if (keyEvent.type == KeyEventType.KeyDown) {
+                        if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                            handledKeyDowns.add(keyEvent.key)
+                            backDispatchGuard.markPreviewKeyBackHandled(SystemClock.elapsedRealtime())
                             handleBackPress()
-                            return@onPreviewKeyEvent true
                         }
-                        if (keyEvent.type == KeyEventType.KeyUp) {
-                            return@onPreviewKeyEvent true
-                        }
+                        return@onPreviewKeyEvent true
+                    }
+                    if (keyEvent.type == KeyEventType.KeyUp) {
+                        handledKeyDowns.remove(keyEvent.key)
+                        return@onPreviewKeyEvent true
                     }
                     return@onPreviewKeyEvent false
                 }

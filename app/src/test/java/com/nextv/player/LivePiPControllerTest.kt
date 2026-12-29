@@ -141,6 +141,42 @@ class LivePiPControllerTest {
     }
 
     @Test
+    fun repeatedMiniPipExpandAndBackCycles_remainDeterministicWithoutReleasing() {
+        val backend = FakeLivePlayerBackend().apply { active = true }
+        val controller = LivePiPController(backend)
+        val guard = PlayerBackDispatchGuard()
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+
+        controller.enterEpgPiP(ch1)
+        var nowMs = 1_000L
+        repeat(4) { cycle ->
+            val prepared = controller.prepareFullscreenExpansion(ch1)
+            assertEquals("cycle $cycle mode", LivePiPMode.FULLSCREEN, controller.state.value.mode)
+            assertFalse("cycle $cycle pip hidden", controller.state.value.isEpgPipActive)
+            assertTrue("cycle $cycle reusable", controller.canReuseActiveStream(prepared))
+            controller.enterFullscreen(prepared)
+
+            // Back pressed directly on KeyEvent preview: handled immediately, duplicate system back suppressed.
+            val backAction = PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = false,
+                mode = PlayerUiMode.HUD_HIDDEN,
+                isLive = true,
+            )
+            assertEquals(PlayerKeyAction.ExitPlayer, backAction)
+            guard.markPreviewKeyBackHandled(nowMs)
+            assertFalse(guard.shouldHandleSystemBack(nowMs + 40L))
+
+            controller.enterEpgPiP(prepared)
+            assertTrue("cycle $cycle back to pip", controller.state.value.isEpgPipActive)
+            assertEquals(0, backend.releaseCount)
+
+            // Next cycle's system back (after dedup window) fires cleanly.
+            nowMs += PlayerBackDispatchGuard.DEFAULT_DEDUP_WINDOW_MS + 100L
+            assertTrue(guard.shouldHandleSystemBack(nowMs))
+        }
+    }
+
+    @Test
     fun shouldRetainLivePiPForRoute_keepsOnlyTopLevelLiveTvAndEpg() {
         assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv))
         assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv, isEpgGridRoute = true))

@@ -56,6 +56,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
@@ -349,6 +350,7 @@ class HomeViewModel internal constructor(
                     configFingerprint = fingerprint,
                 )
             }
+                .flowOn(Dispatchers.Default)
                 .distinctUntilChanged()
                 .collect { config ->
                     val key = config.tmdbApiKey
@@ -706,16 +708,19 @@ class HomeViewModel internal constructor(
             pendingPickerDetail = pickerDetail,
             spotlightTrailerKey = activeSpotlightTrailerKey,
         )
-    }.onEach { state ->
-        val fp = currentConfigFingerprint
-        if (fp.isNotBlank()) {
-            warmTabStateStore?.saveHomeUiState(fp, state)
+    }
+        .flowOn(Dispatchers.Default)
+        .onEach { state ->
+            val fp = currentConfigFingerprint
+            if (fp.isNotBlank()) {
+                warmTabStateStore?.saveHomeUiState(fp, state)
+            }
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
-        initialValue = warmTabStateStore?.getHomeUiState() ?: HomeUiState(),
-    )
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = warmTabStateStore?.getHomeUiState() ?: HomeUiState(),
+        )
 
     fun selectSpotlight(itemKey: String) {
         if (selectedSpotlightKey.value != itemKey) {
@@ -1089,9 +1094,9 @@ class HomeViewModel internal constructor(
         }
     }
 
-    private suspend fun computeCurrentConfigFingerprint(): String {
+    private suspend fun computeCurrentConfigFingerprint(): String = withContext(Dispatchers.IO) {
         val secrets = vaultRepository.currentSecrets()
-        return StartupConfigFingerprint.fromSecrets(
+        StartupConfigFingerprint.fromSecrets(
             secrets = secrets,
             enabledAddonManifestUrls = addonDao?.getEnabledOnce()?.map { it.manifestUrl },
             roomSourceKeys = iptvSourceDaoRef?.getAllOnce()?.map {
