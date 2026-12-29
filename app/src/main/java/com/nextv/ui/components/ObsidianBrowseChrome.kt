@@ -1,6 +1,18 @@
 package com.nextv.ui.components
 
+import android.content.Context
+import android.view.View
+import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed as lazyRowItemsIndexed
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.SoftwareKeyboardController
+import androidx.compose.ui.window.DialogWindowProvider
+import kotlinx.coroutines.delay
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
@@ -589,9 +601,34 @@ fun ObsidianBrowseHeaderBar(
     }
 }
 
+internal fun showTvSoftKeyboard(
+    view: View,
+    keyboardController: SoftwareKeyboardController?,
+) {
+    keyboardController?.show()
+    view.post {
+        val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+        imm?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
+    }
+}
+
+internal fun hideTvSoftKeyboard(
+    view: View,
+    keyboardController: SoftwareKeyboardController?,
+) {
+    keyboardController?.hide()
+    val imm = view.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+    imm?.hideSoftInputFromWindow(view.windowToken, 0)
+}
+
+internal fun isTvImeVisible(view: View): Boolean =
+    ViewCompat.getRootWindowInsets(view)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
 /**
  * Sleek frosted obsidian inline search overlay triggered from the top-right Search icon button.
- * Auto-focuses cleanly for typing, supports Clear, and closes cleanly on BACK/Enter/Down.
+ * Reliably opens the Android TV on-screen keyboard (window focus wait + `InputMethodManager` fallback),
+ * shows live Trending quick-search chips when empty, dismisses keyboard first on `BACK`,
+ * and navigates cleanly to suggestions on `DPAD_DOWN`.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
@@ -599,6 +636,9 @@ fun ObsidianInlineSearchOverlay(
     isOpen: Boolean,
     query: String,
     placeholder: String,
+    trendingSuggestions: List<String> = emptyList(),
+    trendingSectionLabel: String = "Trending Searches",
+    onSuggestionSelected: ((String) -> Unit)? = null,
     onQueryChange: (String) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -607,26 +647,34 @@ fun ObsidianInlineSearchOverlay(
 
     val inputRequester = remember { FocusRequester() }
     val clearRequester = remember { FocusRequester() }
+    val firstChipRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
     var textFieldValue by remember {
         mutableStateOf(TextFieldValue(text = query, selection = TextRange(query.length)))
     }
     var isClearFocused by remember { mutableStateOf(false) }
+    var isInputFocused by remember { mutableStateOf(false) }
+    var activeDialogView by remember { mutableStateOf<View?>(null) }
 
     if (textFieldValue.text != query) {
         textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
     }
 
+    val effectiveView = activeDialogView ?: hostView
+    val showChips = query.isBlank() && trendingSuggestions.isNotEmpty()
+
     val closeOverlay: () -> Unit = {
-        keyboardController?.hide()
+        hideTvSoftKeyboard(effectiveView, keyboardController)
         onDismiss()
     }
 
-    LaunchedEffect(Unit) {
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { inputRequester.requestFocus() }
-        keyboardController?.show()
+    val handleBackPress: () -> Unit = {
+        if (isTvImeVisible(effectiveView)) {
+            hideTvSoftKeyboard(effectiveView, keyboardController)
+        } else {
+            closeOverlay()
+        }
     }
 
     Dialog(
@@ -636,17 +684,41 @@ fun ObsidianInlineSearchOverlay(
             decorFitsSystemWindows = false,
         ),
     ) {
-        BackHandler(enabled = true) { closeOverlay() }
+        val dialogView = LocalView.current
+        val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(dialogWindow) {
+            activeDialogView = dialogView
+            dialogWindow?.setSoftInputMode(
+                WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE or
+                    WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            )
+            // Wait for the Dialog window to acquire focus before requesting IME on Android TV
+            var waited = 0
+            while (!dialogView.hasWindowFocus() && waited < 300) {
+                delay(20L)
+                waited += 20
+            }
+            withFrameNanos { }
+            runCatching { inputRequester.requestFocus() }
+            withFrameNanos { }
+            showTvSoftKeyboard(dialogView, keyboardController)
+            delay(120L)
+            if (!isTvImeVisible(dialogView)) {
+                showTvSoftKeyboard(dialogView, keyboardController)
+            }
+        }
+
+        BackHandler(enabled = true) { handleBackPress() }
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(Color.Black.copy(alpha = 0.50f))
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type == KeyEventType.KeyDown &&
                         (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
                     ) {
-                        closeOverlay()
+                        handleBackPress()
                         true
                     } else {
                         false
@@ -658,136 +730,260 @@ fun ObsidianInlineSearchOverlay(
                 },
             contentAlignment = Alignment.TopCenter,
         ) {
-            Row(
+            Column(
                 modifier = Modifier
-                    .padding(top = 56.dp)
-                    .width(520.dp)
-                    .clip(CinematicGlass.DialogShape)
-                    .background(Color(0xF5101216))
-                    .border(
-                        CinematicGlass.TopLitGlassStrokeWidth,
-                        CinematicGlass.TopLitGlassBorderStrongBrush,
-                        CinematicGlass.DialogShape,
-                    )
-                    .focusProperties { canFocus = false }
-                    .pointerInput(Unit) {
-                        detectTapGestures { }
-                    }
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    .padding(top = 48.dp)
+                    .width(560.dp)
+                    .pointerInput(Unit) { detectTapGestures { } },
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-
-                Box(
-                    modifier = Modifier.weight(1f),
-                    contentAlignment = Alignment.CenterStart,
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(CinematicGlass.DialogShape)
+                        .background(Color(0xF5101216))
+                        .border(
+                            width = if (isInputFocused) CinematicGlass.FocusRimWidth else 1.dp,
+                            color = if (isInputFocused) Color.White else Color(0x32FFFFFF),
+                            shape = CinematicGlass.DialogShape,
+                        )
+                        .focusProperties { canFocus = false }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = placeholder,
-                            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
-                            color = CinematicGlass.MutedMeta,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp),
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    runCatching { inputRequester.requestFocus() }
+                                    showTvSoftKeyboard(dialogView, keyboardController)
+                                },
+                            ),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (query.isEmpty()) {
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp),
+                                color = CinematicGlass.MutedMeta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        BasicTextField(
+                            value = textFieldValue,
+                            onValueChange = { next ->
+                                textFieldValue = next
+                                onQueryChange(next.text)
+                            },
+                            singleLine = true,
+                            cursorBrush = SolidColor(Color.White),
+                            textStyle = MaterialTheme.typography.bodyLarge.copy(
+                                color = Color.White,
+                                fontSize = 15.sp,
+                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { closeOverlay() },
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusRequester(inputRequester)
+                                .onFocusChanged { state ->
+                                    isInputFocused = state.isFocused
+                                }
+                                .focusProperties {
+                                    if (query.isNotEmpty()) right = clearRequester
+                                    if (showChips) down = firstChipRequester
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type != KeyEventType.KeyDown) {
+                                        return@onPreviewKeyEvent false
+                                    }
+                                    when (keyEvent.key) {
+                                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                            showTvSoftKeyboard(dialogView, keyboardController)
+                                            true
+                                        }
+                                        Key.DirectionDown -> {
+                                            if (showChips) {
+                                                hideTvSoftKeyboard(dialogView, keyboardController)
+                                                runCatching { firstChipRequester.requestFocus() }
+                                                true
+                                            } else {
+                                                closeOverlay()
+                                                true
+                                            }
+                                        }
+                                        Key.Back, Key.Escape -> {
+                                            handleBackPress()
+                                            true
+                                        }
+                                        else -> false
+                                    }
+                                },
                         )
                     }
-                    BasicTextField(
-                        value = textFieldValue,
-                        onValueChange = { next ->
-                            textFieldValue = next
-                            onQueryChange(next.text)
-                        },
-                        singleLine = true,
-                        cursorBrush = SolidColor(Color.White),
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = Color.White,
-                            fontSize = 15.sp,
-                        ),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = { closeOverlay() },
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .focusRequester(inputRequester)
-                            .focusProperties {
-                                if (query.isNotEmpty()) right = clearRequester
-                            }
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type != KeyEventType.KeyDown) {
-                                    return@onPreviewKeyEvent false
-                                }
-                                when (keyEvent.key) {
-                                    Key.Back, Key.Escape, Key.DirectionDown -> {
-                                        closeOverlay()
-                                        true
-                                    }
-                                    else -> false
-                                }
+
+                    if (query.isNotEmpty()) {
+                        val clearShape = RoundedCornerShape(8.dp)
+                        Surface(
+                            onClick = {
+                                onClear()
+                                textFieldValue = TextFieldValue(text = "", selection = TextRange.Zero)
+                                runCatching { inputRequester.requestFocus() }
+                                showTvSoftKeyboard(dialogView, keyboardController)
                             },
-                    )
+                            modifier = Modifier
+                                .height(30.dp)
+                                .focusRequester(clearRequester)
+                                .focusProperties {
+                                    left = inputRequester
+                                    if (showChips) down = firstChipRequester
+                                }
+                                .onFocusChanged { isClearFocused = it.isFocused },
+                            shape = ClickableSurfaceDefaults.shape(shape = clearShape),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = Color(0xCC0D1015),
+                                contentColor = Color(0xFFF2F4F7),
+                                focusedContainerColor = Color(0x30FFFFFF),
+                                focusedContentColor = Color.White,
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(
+                                    border = BorderStroke(1.dp, Color(0x28FFFFFF)),
+                                    shape = clearShape,
+                                ),
+                                focusedBorder = Border(
+                                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                    shape = clearShape,
+                                ),
+                            ),
+                            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxHeight()
+                                    .padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Clear search",
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = "Clear",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                    fontWeight = FontWeight.Medium,
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (query.isNotEmpty()) {
-                    val clearShape = RoundedCornerShape(8.dp)
-                    Surface(
-                        onClick = {
-                            onClear()
-                            textFieldValue = TextFieldValue(text = "", selection = TextRange.Zero)
-                            runCatching { inputRequester.requestFocus() }
-                        },
+                if (showChips) {
+                    Column(
                         modifier = Modifier
-                            .height(30.dp)
-                            .focusRequester(clearRequester)
-                            .focusProperties { left = inputRequester }
-                            .onFocusChanged { isClearFocused = it.isFocused },
-                        shape = ClickableSurfaceDefaults.shape(shape = clearShape),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = Color(0x18FFFFFF),
-                            contentColor = Color(0xFFF2F4F7),
-                            focusedContainerColor = Color(0x30FFFFFF),
-                            focusedContentColor = Color.White,
-                        ),
-                        border = ClickableSurfaceDefaults.border(
-                            border = Border(
-                                border = BorderStroke(
-                                    CinematicGlass.TopLitGlassStrokeWidth,
-                                    CinematicGlass.TopLitGlassBorderBrush,
-                                ),
-                                shape = clearShape,
-                            ),
-                            focusedBorder = Border(
-                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
-                                shape = clearShape,
-                            ),
-                        ),
-                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                            .fillMaxWidth()
+                            .clip(CinematicGlass.DialogShape)
+                            .background(Color(0xEB101216))
+                            .border(1.dp, Color(0x1EFFFFFF), CinematicGlass.DialogShape)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Text(
+                            text = trendingSectionLabel.uppercase(),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.5.sp,
+                                letterSpacing = 1.2.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = CinematicGlass.MutedMeta,
+                            maxLines = 1,
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear search",
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Text(
-                                text = "Clear",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                            )
+                            lazyRowItemsIndexed(
+                                items = trendingSuggestions,
+                                key = { idx, label -> "trend_chip:$idx:$label" },
+                            ) { index, chipLabel ->
+                                val chipShape = RoundedCornerShape(10.dp)
+                                Surface(
+                                    onClick = {
+                                        textFieldValue = TextFieldValue(
+                                            text = chipLabel,
+                                            selection = TextRange(chipLabel.length),
+                                        )
+                                        if (onSuggestionSelected != null) {
+                                            onSuggestionSelected(chipLabel)
+                                        } else {
+                                            onQueryChange(chipLabel)
+                                        }
+                                        closeOverlay()
+                                    },
+                                    modifier = Modifier
+                                        .height(32.dp)
+                                        .then(
+                                            if (index == 0) Modifier.focusRequester(firstChipRequester)
+                                            else Modifier,
+                                        )
+                                        .focusProperties {
+                                            up = inputRequester
+                                        },
+                                    shape = ClickableSurfaceDefaults.shape(shape = chipShape),
+                                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                                    colors = ClickableSurfaceDefaults.colors(
+                                        containerColor = Color(0xCC0D1015),
+                                        contentColor = Color(0xFFF2F4F7),
+                                        focusedContainerColor = Color.White,
+                                        focusedContentColor = CinematicGlass.ObsidianGround,
+                                    ),
+                                    border = ClickableSurfaceDefaults.border(
+                                        border = Border(
+                                            border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+                                            shape = chipShape,
+                                        ),
+                                        focusedBorder = Border(
+                                            border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                            shape = chipShape,
+                                        ),
+                                    ),
+                                    glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxHeight()
+                                            .padding(horizontal = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = chipLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Medium,
+                                            ),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }

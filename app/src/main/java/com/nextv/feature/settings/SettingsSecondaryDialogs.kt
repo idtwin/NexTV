@@ -63,6 +63,7 @@ import androidx.tv.material3.Text
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
+import com.nextv.core.crypto.VodBrowseRowsConfig
 import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.pairing.PairingServerState
 import com.nextv.core.pairing.PairingSession
@@ -664,6 +665,81 @@ internal fun PinnedCategoriesDialog(
                         },
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun BrowseRowsDialog(
+    config: VodBrowseRowsConfig,
+    onUpdateConfig: ((VodBrowseRowsConfig) -> VodBrowseRowsConfig) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val closeRequester = remember { FocusRequester() }
+    val firstRowRequester = remember { FocusRequester() }
+    val isDefault = config == VodBrowseRowsConfig()
+
+    LaunchedEffect(Unit) {
+        withFrameNanos { }
+        withFrameNanos { }
+        runCatching { firstRowRequester.requestFocus() }
+    }
+
+    ObsidianSettingsSecondaryShell(
+        title = "Browse Rows",
+        subtitle = "Choose which shelves appear in Movies and TV Series. Empty rows hide automatically.",
+        width = 560.dp,
+        maxHeight = 460.dp,
+        headerActionLabel = if (!isDefault) "Reset" else null,
+        onHeaderAction = if (!isDefault) onResetDefaults else null,
+        closeRequester = closeRequester,
+        onDismiss = onDismiss,
+    ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            item {
+                SettingsHairlineToggleRow(
+                    title = "Trending Today",
+                    checked = config.showTrendingToday,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig { it.copy(showTrendingToday = checked) }
+                    },
+                    focusRequester = firstRowRequester,
+                )
+            }
+            item {
+                SettingsHairlineToggleRow(
+                    title = "Continue Watching",
+                    checked = config.showContinueWatching,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig { it.copy(showContinueWatching = checked) }
+                    },
+                )
+            }
+            item {
+                SettingsHairlineToggleRow(
+                    title = "Streaming Providers",
+                    checked = config.showStreamingProviders,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig { it.copy(showStreamingProviders = checked) }
+                    },
+                )
+            }
+            item {
+                SettingsHairlineToggleRow(
+                    title = "Genres & Categories",
+                    checked = config.showGenresAndCategories,
+                    onCheckedChange = { checked ->
+                        onUpdateConfig { it.copy(showGenresAndCategories = checked) }
+                    },
+                    showBottomDivider = false,
+                )
             }
         }
     }

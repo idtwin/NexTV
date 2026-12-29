@@ -3,6 +3,7 @@ package com.nextv.feature.vod
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.crypto.VodBrowseRowsConfig
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.StremioCatalogOption
@@ -27,11 +28,13 @@ import com.nextv.data.db.entity.vodMediaKey
 import com.nextv.data.metadata.SeasonalCollection
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.TmdbGenreCatalog
+import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.data.metadata.WatchTrackingRepository
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.SmartPlayCurtainUi
 import com.nextv.player.SmartResolveOutcome
 import com.nextv.player.SmartVodPlaybackResolver
+import com.nextv.player.formatDurationMs
 import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
@@ -45,6 +48,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -76,7 +80,12 @@ data class VodBrowseUiState(
     val canLoadMore: Boolean = false,
     val loadMoreError: String? = null,
     val browseMode: VodBrowseMode = VodBrowseMode.SHELF_HUB,
+    val browseRowsConfig: VodBrowseRowsConfig = VodBrowseRowsConfig(),
     val shelves: List<VodShelfState> = emptyList(),
+    val heroTrendingItems: List<VodPosterItem> = emptyList(),
+    val heroClearLogos: Map<String, String?> = emptyMap(),
+    val continueWatchingItems: List<VodContinueWatchingItem> = emptyList(),
+    val trendingSearchChips: List<String> = emptyList(),
     val activeShelfSubcategory: VodSubcategory? = null,
     val seeAllSubcategory: VodSubcategory? = null,
     val returnToShelfAfterGrid: Pair<VodSubcategory, String?>? = null,
@@ -113,6 +122,7 @@ private data class VodQueryCacheKey(
 
 private data class VodConfigKey(
     val tmdbApiKey: String,
+    val browseRowsConfig: VodBrowseRowsConfig,
     val configFingerprint: String,
 )
 
@@ -141,6 +151,9 @@ private data class VodCatalogRawState(
     val canLoadMore: Boolean = false,
     val loadMoreError: String? = null,
     val shelves: List<VodShelfState> = emptyList(),
+    val browseRowsConfig: VodBrowseRowsConfig = VodBrowseRowsConfig(),
+    val heroTrendingFallbackItems: List<VodPosterItem> = emptyList(),
+    val heroClearLogos: Map<String, String?> = emptyMap(),
     val activeShelfSubcategory: VodSubcategory? = null,
     val seeAllSubcategory: VodSubcategory? = null,
     val returnToShelfAfterGrid: Pair<VodSubcategory, String?>? = null,
@@ -202,8 +215,12 @@ class VodBrowseViewModel internal constructor(
         iptvSourceDao = iptvSourceDao,
     )
 
+    private val watchProgressDaoRef: WatchProgressDao? = watchProgressDao
     private val rawState = MutableStateFlow(VodCatalogRawState())
     private val stremioCatalogsFlow = MutableStateFlow<List<StremioCatalogOption>>(emptyList())
+    private val continueWatchingArtworkFlow = MutableStateFlow(
+        warmTabStateStore?.getContinueWatchingArtwork().orEmpty(),
+    )
     private val _uiState = MutableStateFlow(VodBrowseUiState())
     val uiState: StateFlow<VodBrowseUiState> = _uiState.asStateFlow()
     private val pageCache = mutableMapOf<VodQueryCacheKey, CachedCatalogPage>()
@@ -218,6 +235,9 @@ class VodBrowseViewModel internal constructor(
     private var loadMoreJob: Job? = null
     private val shelfFetchJobs = mutableMapOf<VodSubcategory, Job>()
     private val shelfLoadMoreJobs = mutableMapOf<VodSubcategory, Job>()
+    private var heroTrendingJob: Job? = null
+    private var heroLogoJob: Job? = null
+    private var continueArtworkJob: Job? = null
     private var searchDebounceJob: Job? = null
     private var previewJob: Job? = null
     private var resolveDetailJob: Job? = null
@@ -227,6 +247,7 @@ class VodBrowseViewModel internal constructor(
     private var warmCacheHydrateJob: Job? = null
     private val clearLogoCache = mutableMapOf<String, String?>()
     private var cachedApiKey: String = ""
+    private var latestBrowseRowsConfig: VodBrowseRowsConfig = VodBrowseRowsConfig()
     private var latestHasRealDebridToken: Boolean = false
     private var latestFavorites: List<VodFavoriteEntity> = emptyList()
     private var latestProgressList: List<WatchProgressEntity> = emptyList()
@@ -236,8 +257,9 @@ class VodBrowseViewModel internal constructor(
     private val trackingSignalsFlow = combine(
         watchTrackingRepository?.observeWatchedKeys() ?: flowOf(emptySet()),
         watchTrackingRepository?.observeUnwatchedEpisodeCounts() ?: flowOf(emptyMap()),
-    ) { watchedKeys, unwatchedCounts ->
-        watchedKeys to unwatchedCounts
+        continueWatchingArtworkFlow,
+    ) { watchedKeys, unwatchedCounts, artwork ->
+        Triple(watchedKeys, unwatchedCounts, artwork)
     }
 
     init {
@@ -251,7 +273,7 @@ class VodBrowseViewModel internal constructor(
                     catalogs to tracking
                 },
             ) { raw, secrets, favorites, progressList, (catalogs, tracking) ->
-                val (watchedKeys, unwatchedCounts) = tracking
+                val (watchedKeys, unwatchedCounts, artworkMap) = tracking
                 latestHasRealDebridToken = secrets.hasRealDebridToken
                 latestFavorites = favorites
                 latestProgressList = progressList
@@ -265,6 +287,7 @@ class VodBrowseViewModel internal constructor(
                     catalogs = catalogs,
                     watchedKeys = watchedKeys,
                     unwatchedCounts = unwatchedCounts,
+                    artworkMap = artworkMap,
                 )
             }
                 .flowOn(Dispatchers.Default)
@@ -282,6 +305,7 @@ class VodBrowseViewModel internal constructor(
         catalogs: List<StremioCatalogOption>,
         watchedKeys: Set<String>,
         unwatchedCounts: Map<Int, Int>,
+        artworkMap: Map<String, Pair<String?, String?>> = continueWatchingArtworkFlow.value,
     ): VodBrowseUiState {
         val progressMap = buildProgressMap(progressList)
         val enrichedItems = enrichItemsWithProgress(raw.items, progressMap)
@@ -292,6 +316,36 @@ class VodBrowseViewModel internal constructor(
             seeAllSubcategory = raw.seeAllSubcategory,
             hasTmdbKey = raw.hasTmdbKey,
             defaultStremioCatalogKey = catalogs.firstOrNull()?.key,
+        )
+        val trendingSub = VodSubcategory.defaultFor(raw.kind)
+        val trendingShelfItems = enrichedShelves
+            .firstOrNull { it.subcategory == trendingSub }
+            ?.items
+            .orEmpty()
+        val firstPopulatedShelfItems = enrichedShelves
+            .firstOrNull { it.items.isNotEmpty() }
+            ?.items
+            .orEmpty()
+        val heroSourceItems = when {
+            trendingShelfItems.isNotEmpty() -> trendingShelfItems
+            raw.heroTrendingFallbackItems.isNotEmpty() -> raw.heroTrendingFallbackItems
+            firstPopulatedShelfItems.isNotEmpty() -> firstPopulatedShelfItems
+            else -> enrichedItems
+        }
+        val heroTrendingItems = heroSourceItems
+            .filter { !it.backdropUrl.isNullOrBlank() || !it.posterUrl.isNullOrBlank() }
+            .ifEmpty { heroSourceItems }
+            .take(VOD_HERO_CAROUSEL_MAX_ITEMS)
+        val trendingSearchChips = deriveTrendingSearchChips(
+            titles = (trendingShelfItems + raw.heroTrendingFallbackItems + firstPopulatedShelfItems)
+                .map { it.title },
+            maxCount = VOD_TRENDING_SEARCH_CHIPS_MAX,
+        )
+        val continueWatchingItems = buildContinueWatchingItemsForKind(
+            kind = raw.kind,
+            progressList = progressList,
+            shelves = enrichedShelves,
+            artworkMap = artworkMap,
         )
         val focusedItem = if (browseMode == VodBrowseMode.SHELF_HUB) {
             val activeShelf = raw.activeShelfSubcategory?.let { sub ->
@@ -334,7 +388,12 @@ class VodBrowseViewModel internal constructor(
             canLoadMore = raw.canLoadMore,
             loadMoreError = raw.loadMoreError,
             browseMode = browseMode,
+            browseRowsConfig = raw.browseRowsConfig,
             shelves = enrichedShelves,
+            heroTrendingItems = heroTrendingItems,
+            heroClearLogos = raw.heroClearLogos,
+            continueWatchingItems = continueWatchingItems,
+            trendingSearchChips = trendingSearchChips,
             activeShelfSubcategory = raw.activeShelfSubcategory,
             seeAllSubcategory = raw.seeAllSubcategory,
             returnToShelfAfterGrid = raw.returnToShelfAfterGrid,
@@ -444,11 +503,13 @@ class VodBrowseViewModel internal constructor(
                 }
             }
         } else {
-            val initialShelves = VodSubcategory.forKind(kind).map { VodShelfState(subcategory = it) }
+            val initialSubs = VodSubcategory.shelvesFor(kind, latestBrowseRowsConfig)
+            val initialShelves = initialSubs.map { VodShelfState(subcategory = it) }
             val initialRaw = VodCatalogRawState(
                 kind = kind,
+                browseRowsConfig = latestBrowseRowsConfig,
                 shelves = initialShelves,
-                activeShelfSubcategory = VodSubcategory.defaultFor(kind),
+                activeShelfSubcategory = initialSubs.firstOrNull() ?: VodSubcategory.defaultFor(kind),
             )
             rawState.value = initialRaw
             _uiState.value = buildUiState(
@@ -501,9 +562,10 @@ class VodBrowseViewModel internal constructor(
         observeJob = viewModelScope.launch {
             combine(
                 vaultRepository.secrets,
+                vaultRepository.playbackPrefs.map { it.vodBrowseRows }.distinctUntilChanged(),
                 addonDao?.getEnabled() ?: flowOf(emptyList()),
                 iptvSourceDao?.getAll() ?: flowOf(emptyList()),
-            ) { secrets, enabledAddons, sources ->
+            ) { secrets, browseRows, enabledAddons, sources ->
                 val fingerprint = StartupConfigFingerprint.fromSecrets(
                     secrets = secrets,
                     enabledAddonManifestUrls = if (addonDao != null) {
@@ -516,9 +578,11 @@ class VodBrowseViewModel internal constructor(
                     } else {
                         null
                     },
+                    vodBrowseRows = browseRows,
                 )
                 VodConfigKey(
                     tmdbApiKey = secrets.tmdbApiKey.trim(),
+                    browseRowsConfig = browseRows,
                     configFingerprint = fingerprint,
                 )
             }
@@ -526,24 +590,33 @@ class VodBrowseViewModel internal constructor(
                 .distinctUntilChanged()
                 .collect { config ->
                     val key = config.tmdbApiKey
+                    val browseRows = config.browseRowsConfig
                     val fingerprint = config.configFingerprint
                     warmTabStateStore?.invalidateIfFingerprintChanged(fingerprint)
                     activeConfigFingerprint = fingerprint
 
                     val keyChanged = key != cachedApiKey
+                    val rowsChanged = browseRows != latestBrowseRowsConfig
                     val fingerprintChangedAfterHydrate = hydratedFingerprint != null && hydratedFingerprint != fingerprint
                     val isFirstKeyObservation = cachedApiKey.isEmpty() && hydratedFingerprint == fingerprint
-                    if ((keyChanged && !isFirstKeyObservation) || fingerprintChangedAfterHydrate) {
+                    latestBrowseRowsConfig = browseRows
+                    if ((keyChanged && !isFirstKeyObservation) || rowsChanged || fingerprintChangedAfterHydrate) {
                         pageCache.clear()
                         pageOneSnapshotCache.clear()
                         shelfFetchedAtMs.clear()
                         cancelAllShelfJobs()
                         hydratedFingerprint = null
+                        val nextSubs = VodSubcategory.shelvesFor(kind, browseRows)
                         rawState.update { current ->
                             current.copy(
-                                shelves = VodSubcategory.forKind(kind).map { VodShelfState(subcategory = it) },
-                                activeShelfSubcategory = VodSubcategory.defaultFor(kind),
+                                browseRowsConfig = browseRows,
+                                shelves = nextSubs.map { VodShelfState(subcategory = it) },
+                                activeShelfSubcategory = nextSubs.firstOrNull() ?: VodSubcategory.defaultFor(kind),
                             )
+                        }
+                    } else {
+                        rawState.update { current ->
+                            if (current.browseRowsConfig == browseRows) current else current.copy(browseRowsConfig = browseRows)
                         }
                     }
                     cachedApiKey = key
@@ -590,6 +663,9 @@ class VodBrowseViewModel internal constructor(
                             apiKey = key,
                             configFingerprint = fingerprint,
                         )
+                        if (!browseRows.showTrendingToday && browseRows.hasAnyEnabled) {
+                            ensureHeroTrendingFallbackLoaded(kind = kind, apiKey = key)
+                        }
                     }
                 }
         }
@@ -711,6 +787,7 @@ class VodBrowseViewModel internal constructor(
             catalogSource = VodCatalogSource.TmdbDiscover,
             subcategory = subcategory,
             sort = subcategory.defaultSort,
+            network = subcategory.networkFacet,
         )
         val cacheKey = VodQueryCacheKey(
             kind = state.kind,
@@ -821,6 +898,7 @@ class VodBrowseViewModel internal constructor(
                 catalogSource = baseSource,
                 subcategory = subcategory,
                 sort = subcategory.defaultSort,
+                network = subcategory.networkFacet,
             ),
         )
         previewJob?.cancel()
@@ -992,6 +1070,8 @@ class VodBrowseViewModel internal constructor(
     private fun cancelAllShelfJobs() {
         warmCacheHydrateJob?.cancel()
         warmCacheHydrateJob = null
+        heroTrendingJob?.cancel()
+        heroTrendingJob = null
         shelfFetchJobs.values.forEach { it.cancel() }
         shelfFetchJobs.clear()
         shelfLoadMoreJobs.values.forEach { it.cancel() }
@@ -1022,6 +1102,7 @@ class VodBrowseViewModel internal constructor(
             catalogSource = baseSource,
             subcategory = subcategory,
             sort = subcategory.defaultSort,
+            network = subcategory.networkFacet,
         )
         val cacheKey = VodQueryCacheKey(
             kind = kind,
@@ -1147,7 +1228,8 @@ class VodBrowseViewModel internal constructor(
         configFingerprint: String,
     ) {
         val current = rawState.value
-        val defaultSub = VodSubcategory.defaultFor(kind)
+        val activeSubs = VodSubcategory.shelvesFor(kind, current.browseRowsConfig)
+        val defaultSub = activeSubs.firstOrNull() ?: VodSubcategory.defaultFor(kind)
         val isHubFilter = current.searchQuery.trim().length < 2 &&
             current.seeAllSubcategory == null &&
             current.filterState.isDefault
@@ -1159,6 +1241,23 @@ class VodBrowseViewModel internal constructor(
                 searchQuery = current.searchQuery,
                 apiKey = apiKey,
             )
+            return
+        }
+        if (activeSubs.isEmpty()) {
+            fetchJob?.cancel()
+            loadMoreJob?.cancel()
+            cancelAllShelfJobs()
+            hydratedFingerprint = configFingerprint
+            rawState.update { state ->
+                state.copy(
+                    hasTmdbKey = true,
+                    isLoading = false,
+                    errorMessage = null,
+                    shelves = emptyList(),
+                    items = emptyList(),
+                    totalResults = 0,
+                )
+            }
             return
         }
 
@@ -1206,7 +1305,7 @@ class VodBrowseViewModel internal constructor(
                         }
                     }
                     if (restoredBySub.isNotEmpty()) {
-                        val restoredShelves = VodSubcategory.forKind(kind).map { sub ->
+                        val restoredShelves = activeSubs.map { sub ->
                             val cachedShelf = restoredBySub[sub]
                             if (cachedShelf != null) {
                                 val mappedItems = cachedShelf.items.map { it.toVodPosterItem() }
@@ -1219,6 +1318,7 @@ class VodBrowseViewModel internal constructor(
                                         catalogSource = VodCatalogSource.TmdbDiscover,
                                         subcategory = sub,
                                         sort = sub.defaultSort,
+                                        network = sub.networkFacet,
                                     ),
                                     normalizedSearch = "",
                                 )
@@ -1269,21 +1369,32 @@ class VodBrowseViewModel internal constructor(
         }
 
         val updatedDefaultShelf = rawState.value.shelves.firstOrNull { it.subcategory == defaultSub }
+        val baseSource = resolveBaseHubSource(rawState.value) ?: VodCatalogSource.TmdbDiscover
         if (updatedDefaultShelf != null && updatedDefaultShelf.items.isNotEmpty()) {
             val fetchedAt = shelfFetchedAtMs[defaultSub]
             val ttlMs = vodShelfRefreshTtlMs(defaultSub)
             val isFresh = fetchedAt != null && (nowProvider() - fetchedAt) in 0L until ttlMs
             if (!isFresh) {
-                loadCatalog(
-                    kind = kind,
-                    filter = rawState.value.filterState,
-                    searchQuery = rawState.value.searchQuery,
-                    apiKey = apiKey,
-                    isQuietBackgroundRefresh = true,
-                    forceRefresh = true,
-                )
+                if (defaultSub.isDefaultForKind(kind)) {
+                    loadCatalog(
+                        kind = kind,
+                        filter = rawState.value.filterState,
+                        searchQuery = rawState.value.searchQuery,
+                        apiKey = apiKey,
+                        isQuietBackgroundRefresh = true,
+                        forceRefresh = true,
+                    )
+                } else {
+                    fetchShelfPageOne(
+                        kind = kind,
+                        subcategory = defaultSub,
+                        baseSource = baseSource,
+                        apiKey = apiKey,
+                        isQuietBackgroundRefresh = true,
+                    )
+                }
             }
-        } else {
+        } else if (defaultSub.isDefaultForKind(kind)) {
             loadCatalog(
                 kind = kind,
                 filter = rawState.value.filterState,
@@ -1291,6 +1402,14 @@ class VodBrowseViewModel internal constructor(
                 apiKey = apiKey,
                 isQuietBackgroundRefresh = false,
                 forceRefresh = false,
+            )
+        } else {
+            fetchShelfPageOne(
+                kind = kind,
+                subcategory = defaultSub,
+                baseSource = baseSource,
+                apiKey = apiKey,
+                isQuietBackgroundRefresh = false,
             )
         }
     }
@@ -1326,6 +1445,111 @@ class VodBrowseViewModel internal constructor(
 
     fun clearSearchQuery() {
         updateSearchQuery("")
+    }
+
+    fun submitSearchQueryImmediate(query: String) {
+        val state = rawState.value
+        searchDebounceJob?.cancel()
+        val trimmed = query.trim()
+        rawState.update { it.copy(searchQuery = trimmed, errorMessage = null) }
+        loadCatalog(
+            kind = state.kind,
+            filter = state.filterState,
+            searchQuery = trimmed,
+            apiKey = cachedApiKey,
+        )
+    }
+
+    fun resetBrowseRowsToDefault() {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(vodBrowseRows = VodBrowseRowsConfig()) }
+        }
+    }
+
+    fun removeContinueWatching(mediaKey: String) {
+        val dao = watchProgressDaoRef ?: return
+        viewModelScope.launch {
+            dao.deleteByMediaKey(mediaKey)
+        }
+    }
+
+    fun onContinueWatchingClicked(item: VodContinueWatchingItem) {
+        val poster = item.toPosterItem()
+        if (item.tmdbId > 0L) {
+            rawState.update {
+                it.copy(
+                    pendingDetailNav = PendingVodDetailNav(
+                        tmdbId = item.tmdbId,
+                        mediaType = item.mediaType,
+                    ),
+                )
+            }
+        } else {
+            onPosterClicked(poster)
+        }
+    }
+
+    fun loadHeroClearLogo(item: VodPosterItem) {
+        val apiKey = cachedApiKey
+        if (item.tmdbId <= 0L || apiKey.isEmpty()) return
+        val mediaKey = item.mediaKey
+        if (clearLogoCache.containsKey(mediaKey)) {
+            val cached = clearLogoCache[mediaKey]
+            rawState.update { current ->
+                if (current.heroClearLogos.containsKey(mediaKey) && current.heroClearLogos[mediaKey] == cached) {
+                    current
+                } else {
+                    current.copy(heroClearLogos = current.heroClearLogos + (mediaKey to cached))
+                }
+            }
+            return
+        }
+        heroLogoJob?.cancel()
+        heroLogoJob = viewModelScope.launch {
+            val logoUrl = try {
+                tmdbApiClient.getClearLogoUrl(
+                    apiKeyOrToken = apiKey,
+                    mediaType = item.mediaType,
+                    tmdbId = item.tmdbId,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                null
+            }
+            clearLogoCache[mediaKey] = logoUrl
+            rawState.update { current ->
+                current.copy(heroClearLogos = current.heroClearLogos + (mediaKey to logoUrl))
+            }
+        }
+    }
+
+    private fun ensureHeroTrendingFallbackLoaded(
+        kind: VodCatalogKind,
+        apiKey: String,
+    ) {
+        if (apiKey.isEmpty() || rawState.value.heroTrendingFallbackItems.isNotEmpty()) return
+        if (heroTrendingJob?.isActive == true) return
+        heroTrendingJob = viewModelScope.launch {
+            try {
+                val response = when (kind) {
+                    VodCatalogKind.MOVIES -> tmdbApiClient.getTrendingMovies(apiKey, page = 1)
+                    VodCatalogKind.SERIES -> tmdbApiClient.getTrendingTv(apiKey, page = 1)
+                }
+                val mapped = response.results.map { it.toVodPosterItem(forcedMediaType = kind.mediaType) }
+                rawState.update { current ->
+                    if (current.kind == kind && cachedApiKey == apiKey) {
+                        current.copy(heroTrendingFallbackItems = mapped)
+                    } else {
+                        current
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Fallback quietly to populated shelf items if offline
+            }
+        }
     }
 
     fun previewDraftFilter(draft: VodFilterState) {
@@ -2080,7 +2304,12 @@ class VodBrowseViewModel internal constructor(
 
         val isSeries = kind == VodCatalogKind.SERIES
         val userGenres = filter.effectiveGenres
-        val hasExtraFacets = filter.network != VodNetworkFacet.ALL ||
+        val effectiveNetwork = if (filter.network != VodNetworkFacet.ALL) {
+            filter.network
+        } else {
+            effectiveSubcategory.networkFacet
+        }
+        val hasExtraFacets = effectiveNetwork != VodNetworkFacet.ALL ||
             filter.decade != VodDecadeFacet.ALL
         val hasNonDefaultSubcategory = !effectiveSubcategory.isDefaultForKind(kind)
         val useSimpleSubcategoryEndpoint = !hasExtraFacets &&
@@ -2097,6 +2326,12 @@ class VodBrowseViewModel internal constructor(
                 VodSubcategory.MOVIE_TOP_RATED -> tmdbApiClient.getTopRatedMovies(apiKey, page = safePage)
                 VodSubcategory.SERIES_TRENDING -> tmdbApiClient.getTrendingTv(apiKey, page = safePage)
                 VodSubcategory.SERIES_AIRING_TODAY -> tmdbApiClient.getAiringTodayTv(apiKey, page = safePage)
+                VodSubcategory.MOVIE_NETFLIX,
+                VodSubcategory.MOVIE_MAX,
+                VodSubcategory.MOVIE_DISNEY_PLUS,
+                VodSubcategory.MOVIE_PRIME_VIDEO,
+                VodSubcategory.MOVIE_APPLE_TV_PLUS,
+                VodSubcategory.MOVIE_HULU,
                 VodSubcategory.MOVIE_ACTION_ADVENTURE,
                 VodSubcategory.MOVIE_COMEDY,
                 VodSubcategory.MOVIE_SCIFI_FANTASY,
@@ -2104,6 +2339,12 @@ class VodBrowseViewModel internal constructor(
                 VodSubcategory.MOVIE_HORROR,
                 VodSubcategory.MOVIE_DOCUMENTARY,
                 VodSubcategory.MOVIE_ANIMATION,
+                VodSubcategory.SERIES_NETFLIX,
+                VodSubcategory.SERIES_MAX,
+                VodSubcategory.SERIES_DISNEY_PLUS,
+                VodSubcategory.SERIES_PRIME_VIDEO,
+                VodSubcategory.SERIES_APPLE_TV_PLUS,
+                VodSubcategory.SERIES_HULU,
                 VodSubcategory.SERIES_DRAMA,
                 VodSubcategory.SERIES_SCIFI_FANTASY,
                 VodSubcategory.SERIES_CRIME_MYSTERY,
@@ -2181,8 +2422,8 @@ class VodBrowseViewModel internal constructor(
                     releaseDateLte = releaseDateLte,
                     airDateGte = airDateGte,
                     airDateLte = airDateLte,
-                    networkIds = if (isSeries) filter.network.tvNetworkIds else emptyList(),
-                    watchProviderIds = if (!isSeries) filter.network.watchProviderIds else emptyList(),
+                    networkIds = if (isSeries) effectiveNetwork.tvNetworkIds else emptyList(),
+                    watchProviderIds = if (!isSeries) effectiveNetwork.watchProviderIds else emptyList(),
                     tvType = if (isSeries) effectiveSubcategory.tvType else null,
                     page = safePage,
                 )
@@ -2311,6 +2552,100 @@ class VodBrowseViewModel internal constructor(
             }
         }
         return if (anyShelfChanged) updated else shelves
+    }
+
+    private fun buildContinueWatchingItemsForKind(
+        kind: VodCatalogKind,
+        progressList: List<WatchProgressEntity>,
+        shelves: List<VodShelfState>,
+        artworkMap: Map<String, Pair<String?, String?>>,
+    ): List<VodContinueWatchingItem> {
+        val wantSeries = kind == VodCatalogKind.SERIES
+        val lookupByTmdbId = HashMap<Long, VodPosterItem>()
+        shelves.forEach { shelf ->
+            shelf.items.forEach { item ->
+                if (item.tmdbId > 0L) lookupByTmdbId.putIfAbsent(item.tmdbId, item)
+            }
+        }
+        val items = progressList
+            .asSequence()
+            .filterNot { it.isCompleted || it.positionMs <= 0L }
+            .mapNotNull { entity ->
+                val epCoords = WatchTrackingKeys.parseEpisodeCoords(entity.mediaKey)
+                val isSeriesEntity = epCoords != null ||
+                    entity.mediaType.equals("tv", ignoreCase = true) ||
+                    entity.mediaType.equals("series", ignoreCase = true)
+                if (isSeriesEntity != wantSeries) return@mapNotNull null
+                val resolvedTmdbId = epCoords?.first?.toLong()
+                    ?: WatchTrackingKeys.parseSeriesTmdbId(entity.mediaKey)?.toLong()
+                    ?: WatchTrackingKeys.parseMovieTmdbId(entity.mediaKey)?.toLong()
+                    ?: 0L
+                val fraction = if (entity.durationMs > 0L) {
+                    (entity.positionMs.toFloat() / entity.durationMs.toFloat()).coerceIn(0.02f, 1f)
+                } else {
+                    0.1f
+                }
+                val timeLabel = if (entity.durationMs > entity.positionMs) {
+                    val minsLeft = ((entity.durationMs - entity.positionMs) / 60_000L).coerceAtLeast(1L)
+                    "${minsLeft}m left"
+                } else {
+                    "Resume ${formatDurationMs(entity.positionMs)}"
+                }
+                val caption = if (epCoords != null) {
+                    "S${epCoords.second} E${epCoords.third} • $timeLabel"
+                } else {
+                    timeLabel
+                }
+                val shelfMatch = resolvedTmdbId.takeIf { it > 0L }?.let { lookupByTmdbId[it] }
+                val artwork = artworkMap[entity.mediaKey]
+                val cleanTitle = entity.title.substringBefore(" • ").ifBlank { entity.title }
+                val backdrop = artwork?.second
+                    ?: shelfMatch?.backdropUrl
+                    ?: entity.posterUrl
+                val clearLogo = artwork?.first ?: shelfMatch?.mediaKey?.let { clearLogoCache[it] }
+                VodContinueWatchingItem(
+                    mediaKey = entity.mediaKey,
+                    tmdbId = resolvedTmdbId,
+                    mediaType = if (wantSeries) "tv" else "movie",
+                    title = cleanTitle,
+                    caption = caption,
+                    posterUrl = shelfMatch?.posterUrl ?: entity.posterUrl,
+                    backdropUrl = backdrop,
+                    clearLogoUrl = clearLogo,
+                    progressFraction = fraction,
+                    seasonNumber = epCoords?.second,
+                    episodeNumber = epCoords?.third,
+                    positionMs = entity.positionMs,
+                )
+            }
+            .toList()
+        scheduleContinueWatchingArtworkLookup(items)
+        return items
+    }
+
+    private fun scheduleContinueWatchingArtworkLookup(items: List<VodContinueWatchingItem>) {
+        val apiKey = cachedApiKey
+        if (apiKey.isEmpty() || items.isEmpty()) return
+        val existing = continueWatchingArtworkFlow.value
+        val missing = items.filter { it.tmdbId > 0L && it.mediaKey !in existing }
+        if (missing.isEmpty() || continueArtworkJob?.isActive == true) return
+        continueArtworkJob = viewModelScope.launch {
+            val updates = HashMap<String, Pair<String?, String?>>()
+            for (item in missing.take(6)) {
+                val logo = runCatching {
+                    tmdbApiClient.getClearLogoUrl(
+                        apiKeyOrToken = apiKey,
+                        mediaType = item.mediaType,
+                        tmdbId = item.tmdbId,
+                    )
+                }.getOrNull()
+                updates[item.mediaKey] = logo to item.backdropUrl
+            }
+            if (updates.isNotEmpty()) {
+                warmTabStateStore?.putContinueWatchingArtwork(updates)
+                continueWatchingArtworkFlow.update { it + updates }
+            }
+        }
     }
 
     private fun buildProgressMap(progressList: List<WatchProgressEntity>): Map<String, Float> {

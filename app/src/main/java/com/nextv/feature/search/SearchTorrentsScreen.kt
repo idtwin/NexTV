@@ -69,6 +69,7 @@ import com.nextv.feature.vod.VodCatalogSource
 import com.nextv.feature.vod.VodGridPosterCard
 import com.nextv.feature.vod.VodPosterItem
 import com.nextv.feature.vod.VodSortOption
+import com.nextv.feature.vod.shouldShowTrendingSearchChips
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.EditorialUnderlineTabs
 import com.nextv.ui.components.HairlineFilterItem
@@ -188,6 +189,11 @@ fun SearchTorrentsScreen(
 
     val showVodFilterStrip = uiState.selectedFilter == SearchFilterTab.MOVIES || uiState.selectedFilter == SearchFilterTab.SERIES
     val showLiveFilterStrip = uiState.selectedFilter == SearchFilterTab.LIVE_TV
+    val showTrendingChips = (uiState.selectedFilter == SearchFilterTab.ALL ||
+        uiState.selectedFilter == SearchFilterTab.MOVIES ||
+        uiState.selectedFilter == SearchFilterTab.SERIES) &&
+        shouldShowTrendingSearchChips(uiState.query, uiState.trendingSearchChips)
+    val trendingChipRequester = remember { FocusRequester() }
     val torrentsSectionDirectlyBelowTabs = uiState.selectedFilter == SearchFilterTab.TORRENTS ||
         (uiState.selectedFilter == SearchFilterTab.ALL && uiState.query.isBlank()) ||
         (
@@ -206,6 +212,7 @@ fun SearchTorrentsScreen(
     val tabsDownFocusRequester: FocusRequester? = when {
         showVodFilterStrip -> filterItemRequesters.getValue("collection")
         showLiveFilterStrip -> filterItemRequesters.getValue("profile")
+        showTrendingChips -> trendingChipRequester
         torrentsSectionDirectlyBelowTabs -> torrentsEntryRequester
         else -> null
     }
@@ -359,6 +366,18 @@ fun SearchTorrentsScreen(
         ) {
             when (uiState.selectedFilter) {
                 SearchFilterTab.MOVIES -> {
+                    if (showTrendingChips) {
+                        item(key = "movies_trending_chips") {
+                            TrendingSearchChipsRow(
+                                label = "TRENDING SEARCHES",
+                                chips = uiState.trendingSearchChips,
+                                firstChipRequester = trendingChipRequester,
+                                railFocusRequester = railFocusRequester,
+                                upFocusRequester = filterItemRequesters.getValue("collection"),
+                                onSelect = viewModel::updateQuery,
+                            )
+                        }
+                    }
                     item(key = "movies_grid_header") {
                         SearchSectionHeader(
                             title = if (isSearchingVod) "MOVIE RESULTS" else "MOVIES",
@@ -402,6 +421,18 @@ fun SearchTorrentsScreen(
                 }
 
                 SearchFilterTab.SERIES -> {
+                    if (showTrendingChips) {
+                        item(key = "series_trending_chips") {
+                            TrendingSearchChipsRow(
+                                label = "TRENDING SEARCHES",
+                                chips = uiState.trendingSearchChips,
+                                firstChipRequester = trendingChipRequester,
+                                railFocusRequester = railFocusRequester,
+                                upFocusRequester = filterItemRequesters.getValue("collection"),
+                                onSelect = viewModel::updateQuery,
+                            )
+                        }
+                    }
                     item(key = "series_grid_header") {
                         SearchSectionHeader(
                             title = if (isSearchingVod) "SERIES RESULTS" else "SERIES",
@@ -513,13 +544,26 @@ fun SearchTorrentsScreen(
 
                 SearchFilterTab.ALL -> {
                     if (uiState.query.isBlank()) {
-                        item(key = "all_empty_quiet_hint") {
-                            Text(
-                                text = "Search Live TV channels, movies, or TV series above — or browse your Real-Debrid torrents below.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF727782),
-                                modifier = Modifier.padding(vertical = 4.dp),
-                            )
+                        if (showTrendingChips) {
+                            item(key = "all_trending_chips") {
+                                TrendingSearchChipsRow(
+                                    label = "TRENDING SEARCHES",
+                                    chips = uiState.trendingSearchChips,
+                                    firstChipRequester = trendingChipRequester,
+                                    railFocusRequester = railFocusRequester,
+                                    upFocusRequester = activeTabRequester,
+                                    onSelect = viewModel::updateQuery,
+                                )
+                            }
+                        } else {
+                            item(key = "all_empty_quiet_hint") {
+                                Text(
+                                    text = "Search Live TV channels, movies, or TV series above — or browse your Real-Debrid torrents below.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFF727782),
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                            }
                         }
                     } else {
                         // Live TV horizontal strip
@@ -1508,6 +1552,103 @@ private fun SearchSectionHeader(
                 style = MaterialTheme.typography.labelSmall,
                 color = NexTVTextSecondary,
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun TrendingSearchChipsRow(
+    label: String,
+    chips: List<String>,
+    firstChipRequester: FocusRequester,
+    railFocusRequester: FocusRequester,
+    upFocusRequester: FocusRequester?,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    if (chips.isEmpty()) return
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 10.sp,
+                letterSpacing = 1.0.sp,
+            ),
+            color = CinematicGlass.MutedMeta,
+            fontWeight = FontWeight.Medium,
+        )
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            contentPadding = PaddingValues(end = 24.dp),
+        ) {
+            itemsIndexed(
+                items = chips,
+                key = { _, chip -> "trending_chip:$chip" },
+            ) { index, chip ->
+                val shape = RoundedCornerShape(10.dp)
+                Surface(
+                    onClick = { onSelect(chip) },
+                    modifier = Modifier
+                        .height(32.dp)
+                        .then(
+                            if (index == 0) {
+                                Modifier.focusRequester(firstChipRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .focusProperties {
+                            if (index == 0) {
+                                left = railFocusRequester
+                            }
+                            if (upFocusRequester != null) {
+                                up = upFocusRequester
+                            }
+                        },
+                    shape = ClickableSurfaceDefaults.shape(shape = shape),
+                    scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                    colors = ClickableSurfaceDefaults.colors(
+                        containerColor = Color(0xCC0D1015),
+                        contentColor = Color(0xFFE6E9EE),
+                        focusedContainerColor = Color.White,
+                        focusedContentColor = CinematicGlass.ObsidianGround,
+                    ),
+                    border = ClickableSurfaceDefaults.border(
+                        border = Border(
+                            border = BorderStroke(1.dp, Color(0x2EFFFFFF)),
+                            shape = shape,
+                        ),
+                        focusedBorder = Border(
+                            border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                            shape = shape,
+                        ),
+                    ),
+                    glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .padding(horizontal = 13.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = chip,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 12.sp,
+                                letterSpacing = 0.1.sp,
+                            ),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
         }
     }
 }

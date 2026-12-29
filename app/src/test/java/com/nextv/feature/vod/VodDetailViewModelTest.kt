@@ -931,6 +931,114 @@ class VodDetailViewModelTest {
         assertTrue(favState.isFavorited)
     }
 
+    @Test
+    fun seriesDetail_remembersLastUsedSeasonAcrossReloads_andFallsBackToContinueWatching() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val memoryFile = java.io.File(context.cacheDir, "test_series_last_season_${System.nanoTime()}.json")
+        val json = NexTVHttpClientFactory.createNexTVJson()
+        val memoryStore = com.nextv.data.cache.SeriesSeasonMemoryStore(memoryFile, json)
+
+        // Seed a Continue Watching progress row on Season 2 for fallback check
+        database.watchProgressDao().upsert(
+            com.nextv.data.db.entity.WatchProgressEntity(
+                mediaKey = "tv:404:s2:e1",
+                mediaType = "tv",
+                title = "Echo Station",
+                positionMs = 300_000L,
+                durationMs = 2_400_000L,
+                updatedAtEpoch = 1_700_000_000L,
+            ),
+        )
+
+        val mockHttp = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                when (request.url.encodedPath) {
+                    "/3/tv/404" -> respondJson(
+                        """
+                        {
+                          "id": 404,
+                          "name": "Echo Station",
+                          "overview": "Deep orbit mystery.",
+                          "first_air_date": "2025-01-01",
+                          "number_of_seasons": 3,
+                          "seasons": [
+                            {"id": 1, "name": "Season 1", "season_number": 1, "episode_count": 1},
+                            {"id": 2, "name": "Season 2", "season_number": 2, "episode_count": 1},
+                            {"id": 3, "name": "Season 3", "season_number": 3, "episode_count": 1}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                    "/3/tv/404/season/1" -> respondJson(
+                        """{"id": 1, "name": "Season 1", "season_number": 1, "episodes": [{"id": 11, "name": "Ep 1", "episode_number": 1, "season_number": 1}]}""",
+                    )
+                    "/3/tv/404/season/2" -> respondJson(
+                        """{"id": 2, "name": "Season 2", "season_number": 2, "episodes": [{"id": 21, "name": "Ep 1", "episode_number": 1, "season_number": 2}]}""",
+                    )
+                    "/3/tv/404/season/3" -> respondJson(
+                        """{"id": 3, "name": "Season 3", "season_number": 3, "episodes": [{"id": 31, "name": "Ep 1", "episode_number": 1, "season_number": 3}]}""",
+                    )
+                    else -> respond("Not Found", HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        val tmdbClient = TmdbApiClient("https://mock-tmdb.example.invalid/3", mockHttp, json, ETagCache())
+        val addonRepo = AddonRepository(database.addonDao(), StremioAddonClient(mockHttp, json), json)
+        val rdClient = RealDebridApiClient("https://mock-rd.example.invalid/rest/1.0/", mockHttp, json, RateLimiter(100), ETagCache())
+        val rdResolver = RealDebridResolver(rdClient, 0L, 0, {})
+        val vault = FakeVodVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_key"))
+
+        try {
+            // First load: no remembered season -> falls back to Continue Watching (Season 2)
+            val vm1 = VodDetailViewModel(
+                tmdbId = 404L,
+                rawMediaType = "tv",
+                tmdbApiClient = tmdbClient,
+                addonRepository = addonRepo,
+                realDebridResolver = rdResolver,
+                vaultRepository = vault,
+                vodFavoriteDao = database.vodFavoriteDao(),
+                addonDao = database.addonDao(),
+                watchProgressDao = database.watchProgressDao(),
+                seriesSeasonMemoryStore = memoryStore,
+            )
+            val firstLoaded = withTimeout(5_000L) {
+                vm1.uiState.first { it.detail != null && !it.isLoadingDetail && it.episodes.isNotEmpty() }
+            }
+            assertEquals(2, firstLoaded.selectedSeasonNumber)
+
+            // User picks Season 3 -> persisted atomically
+            vm1.selectSeason(3)
+            withTimeout(5_000L) {
+                vm1.uiState.first { it.selectedSeasonNumber == 3 && !it.isLoadingEpisodes }
+            }
+            assertEquals(3, memoryStore.getLastSeason(404L))
+
+            // Second ViewModel reading from fresh store instance restores Season 3
+            val reloadedStore = com.nextv.data.cache.SeriesSeasonMemoryStore(memoryFile, json)
+            val vm2 = VodDetailViewModel(
+                tmdbId = 404L,
+                rawMediaType = "tv",
+                tmdbApiClient = tmdbClient,
+                addonRepository = addonRepo,
+                realDebridResolver = rdResolver,
+                vaultRepository = vault,
+                vodFavoriteDao = database.vodFavoriteDao(),
+                addonDao = database.addonDao(),
+                watchProgressDao = database.watchProgressDao(),
+                seriesSeasonMemoryStore = reloadedStore,
+            )
+            val secondLoaded = withTimeout(5_000L) {
+                vm2.uiState.first { it.detail != null && !it.isLoadingDetail && it.episodes.isNotEmpty() }
+            }
+            assertEquals(3, secondLoaded.selectedSeasonNumber)
+        } finally {
+            memoryFile.delete()
+        }
+    }
+
     private fun io.ktor.client.engine.mock.MockRequestHandleScope.respondJson(body: String) =
         respond(
             content = body,

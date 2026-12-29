@@ -1,8 +1,20 @@
 package com.nextv.feature.vod
 
+import com.nextv.core.crypto.VodBrowseRowsConfig
+
 /**
- * Curated top-level subcategories for Movies (10) and TV Series (9).
- * Maps cleanly to TMDB `/trending`, `/now_playing`, `/airing_today`, `/top_rated`, or `/discover`,
+ * Grouping for customizable Movies & TV Series browse hub shelves.
+ */
+enum class VodShelfGroup {
+    TRENDING,
+    STREAMING_PROVIDER,
+    GENRE_CATEGORY,
+}
+
+/**
+ * Curated top-level subcategories for Movies and TV Series.
+ * Maps cleanly to TMDB `/trending`, `/now_playing`, `/airing_today`, `/top_rated`, or `/discover`
+ * (including streaming providers via `with_networks` / `with_watch_providers`),
  * while also providing genre hints for Stremio/Cinemeta-only catalog fallback.
  */
 enum class VodSubcategory(
@@ -14,12 +26,55 @@ enum class VodSubcategory(
     val minVoteCount: Int? = null,
     val tvType: Int? = null,
     val stremioGenreHint: String? = null,
+    val networkFacet: VodNetworkFacet = VodNetworkFacet.ALL,
+    val shelfGroup: VodShelfGroup = VodShelfGroup.GENRE_CATEGORY,
 ) {
-    // Movies (10)
+    // Movies — Trending
     MOVIE_TRENDING(
         kind = VodCatalogKind.MOVIES,
-        label = "Trending",
+        label = "Trending Today",
+        shelfGroup = VodShelfGroup.TRENDING,
     ),
+
+    // Movies — Streaming Providers (Default ON)
+    MOVIE_NETFLIX(
+        kind = VodCatalogKind.MOVIES,
+        label = "Netflix",
+        networkFacet = VodNetworkFacet.NETFLIX,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    MOVIE_MAX(
+        kind = VodCatalogKind.MOVIES,
+        label = "Max",
+        networkFacet = VodNetworkFacet.HBO_MAX,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    MOVIE_DISNEY_PLUS(
+        kind = VodCatalogKind.MOVIES,
+        label = "Disney+",
+        networkFacet = VodNetworkFacet.DISNEY_PLUS,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    MOVIE_PRIME_VIDEO(
+        kind = VodCatalogKind.MOVIES,
+        label = "Prime Video",
+        networkFacet = VodNetworkFacet.PRIME_VIDEO,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    MOVIE_APPLE_TV_PLUS(
+        kind = VodCatalogKind.MOVIES,
+        label = "Apple TV+",
+        networkFacet = VodNetworkFacet.APPLE_TV_PLUS,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    MOVIE_HULU(
+        kind = VodCatalogKind.MOVIES,
+        label = "Hulu",
+        networkFacet = VodNetworkFacet.HULU,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+
+    // Movies — Genres & Categories (Default OFF)
     MOVIE_NEW_RELEASES(
         kind = VodCatalogKind.MOVIES,
         label = "New Releases",
@@ -73,11 +128,52 @@ enum class VodSubcategory(
         minVoteCount = 500,
     ),
 
-    // Series (9)
+    // Series — Trending
     SERIES_TRENDING(
         kind = VodCatalogKind.SERIES,
-        label = "Trending",
+        label = "Trending Today",
+        shelfGroup = VodShelfGroup.TRENDING,
     ),
+
+    // Series — Streaming Providers (Default ON)
+    SERIES_NETFLIX(
+        kind = VodCatalogKind.SERIES,
+        label = "Netflix",
+        networkFacet = VodNetworkFacet.NETFLIX,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    SERIES_MAX(
+        kind = VodCatalogKind.SERIES,
+        label = "Max",
+        networkFacet = VodNetworkFacet.HBO_MAX,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    SERIES_DISNEY_PLUS(
+        kind = VodCatalogKind.SERIES,
+        label = "Disney+",
+        networkFacet = VodNetworkFacet.DISNEY_PLUS,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    SERIES_PRIME_VIDEO(
+        kind = VodCatalogKind.SERIES,
+        label = "Prime Video",
+        networkFacet = VodNetworkFacet.PRIME_VIDEO,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    SERIES_APPLE_TV_PLUS(
+        kind = VodCatalogKind.SERIES,
+        label = "Apple TV+",
+        networkFacet = VodNetworkFacet.APPLE_TV_PLUS,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+    SERIES_HULU(
+        kind = VodCatalogKind.SERIES,
+        label = "Hulu",
+        networkFacet = VodNetworkFacet.HULU,
+        shelfGroup = VodShelfGroup.STREAMING_PROVIDER,
+    ),
+
+    // Series — Genres & Categories (Default OFF)
     SERIES_AIRING_TODAY(
         kind = VodCatalogKind.SERIES,
         label = "Airing Today",
@@ -130,12 +226,58 @@ enum class VodSubcategory(
     fun isDefaultForKind(targetKind: VodCatalogKind): Boolean = this == defaultFor(targetKind)
 
     companion object {
-        private val movieEntries: List<VodSubcategory> = entries.filter { it.kind == VodCatalogKind.MOVIES }
-        private val seriesEntries: List<VodSubcategory> = entries.filter { it.kind == VodCatalogKind.SERIES }
+        private val movieClassicEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.MOVIES && it.shelfGroup != VodShelfGroup.STREAMING_PROVIDER
+        }
+        private val seriesClassicEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.SERIES && it.shelfGroup != VodShelfGroup.STREAMING_PROVIDER
+        }
+        private val movieProviderEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.MOVIES && it.shelfGroup == VodShelfGroup.STREAMING_PROVIDER
+        }
+        private val seriesProviderEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.SERIES && it.shelfGroup == VodShelfGroup.STREAMING_PROVIDER
+        }
+        private val movieGenreEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.MOVIES && it.shelfGroup == VodShelfGroup.GENRE_CATEGORY
+        }
+        private val seriesGenreEntries: List<VodSubcategory> = entries.filter {
+            it.kind == VodCatalogKind.SERIES && it.shelfGroup == VodShelfGroup.GENRE_CATEGORY
+        }
 
         fun forKind(kind: VodCatalogKind): List<VodSubcategory> = when (kind) {
-            VodCatalogKind.MOVIES -> movieEntries
-            VodCatalogKind.SERIES -> seriesEntries
+            VodCatalogKind.MOVIES -> movieClassicEntries
+            VodCatalogKind.SERIES -> seriesClassicEntries
+        }
+
+        fun streamingProvidersFor(kind: VodCatalogKind): List<VodSubcategory> = when (kind) {
+            VodCatalogKind.MOVIES -> movieProviderEntries
+            VodCatalogKind.SERIES -> seriesProviderEntries
+        }
+
+        fun genresFor(kind: VodCatalogKind): List<VodSubcategory> = when (kind) {
+            VodCatalogKind.MOVIES -> movieGenreEntries
+            VodCatalogKind.SERIES -> seriesGenreEntries
+        }
+
+        /**
+         * Ordered catalog shelves for Movies or TV Series according to the 4-toggle
+         * [VodBrowseRowsConfig] (Continue Watching is interleaved after Trending at Row #2
+         * inside [buildOrderedVodHubRows]).
+         */
+        fun shelvesFor(
+            kind: VodCatalogKind,
+            config: VodBrowseRowsConfig,
+        ): List<VodSubcategory> = buildList {
+            if (config.showTrendingToday) {
+                add(defaultFor(kind))
+            }
+            if (config.showStreamingProviders) {
+                addAll(streamingProvidersFor(kind))
+            }
+            if (config.showGenresAndCategories) {
+                addAll(genresFor(kind))
+            }
         }
 
         fun defaultFor(kind: VodCatalogKind): VodSubcategory = when (kind) {
@@ -159,23 +301,17 @@ enum class VodNetworkFacet(
         id = "all",
         label = "All Networks",
     ),
-    HBO_MAX(
-        id = "hbo_max",
-        label = "HBO / Max",
-        tvNetworkIds = listOf(49, 3186),
-        watchProviderIds = listOf(1899),
-    ),
-    APPLE_TV_PLUS(
-        id = "apple_tv_plus",
-        label = "Apple TV+",
-        tvNetworkIds = listOf(2552),
-        watchProviderIds = listOf(350),
-    ),
     NETFLIX(
         id = "netflix",
         label = "Netflix",
         tvNetworkIds = listOf(213),
         watchProviderIds = listOf(8),
+    ),
+    HBO_MAX(
+        id = "hbo_max",
+        label = "HBO / Max",
+        tvNetworkIds = listOf(49, 3186),
+        watchProviderIds = listOf(1899),
     ),
     DISNEY_PLUS(
         id = "disney_plus",
@@ -188,6 +324,18 @@ enum class VodNetworkFacet(
         label = "Prime Video",
         tvNetworkIds = listOf(1024),
         watchProviderIds = listOf(9),
+    ),
+    APPLE_TV_PLUS(
+        id = "apple_tv_plus",
+        label = "Apple TV+",
+        tvNetworkIds = listOf(2552),
+        watchProviderIds = listOf(350),
+    ),
+    HULU(
+        id = "hulu",
+        label = "Hulu",
+        tvNetworkIds = listOf(453),
+        watchProviderIds = listOf(15),
     ),
 }
 

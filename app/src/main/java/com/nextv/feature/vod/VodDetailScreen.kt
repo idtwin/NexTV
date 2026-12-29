@@ -200,18 +200,15 @@ fun VodDetailScreen(
     var wasPickerOpen by remember { mutableStateOf(false) }
     var episodeMenuTarget by remember { mutableStateOf<VodEpisodeUi?>(null) }
     var readingDialogPayload by remember { mutableStateOf<ReadingDialogPayload?>(null) }
-    var isSeasonMenuOpen by remember { mutableStateOf(false) }
     var selectedSeriesTab by remember { mutableStateOf(SeriesDetailTab.EPISODES) }
     var lastMenuTriggerRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var wasEpisodeMenuOpen by remember { mutableStateOf(false) }
     var wasReadingDialogOpen by remember { mutableStateOf(false) }
-    var wasSeasonMenuOpen by remember { mutableStateOf(false) }
     var lastCastTriggerRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var lastRestorableRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var lastFocusedEpisodeId by remember { mutableStateOf<Long?>(null) }
     var wasFilmographyOpen by remember { mutableStateOf(false) }
     var showLoadingBackButton by remember { mutableStateOf(false) }
-    val seasonMenuButtonRequester = remember { FocusRequester() }
     val moreDescriptionRequester = remember { FocusRequester() }
     var isResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -252,7 +249,6 @@ fun VodDetailScreen(
     val isOverlayActive = uiState.streamPicker.isOpen ||
         episodeMenuTarget != null ||
         readingDialogPayload != null ||
-        isSeasonMenuOpen ||
         uiState.smartPlayCurtain != null ||
         uiState.actorFilmography.isOpen
 
@@ -362,17 +358,6 @@ fun VodDetailScreen(
         wasReadingDialogOpen = isOpen
     }
 
-    LaunchedEffect(isSeasonMenuOpen) {
-        if (wasSeasonMenuOpen && !isSeasonMenuOpen && !isOverlayActive) {
-            for (attempt in 0 until 6) {
-                withFrameNanos { }
-                if (runCatching { seasonMenuButtonRequester.requestFocus() }.getOrElse { false }) break
-                if (runCatching { playButtonRequester.requestFocus() }.getOrElse { false }) break
-            }
-        }
-        wasSeasonMenuOpen = isSeasonMenuOpen
-    }
-
     LaunchedEffect(uiState.actorFilmography.isOpen) {
         val isOpen = uiState.actorFilmography.isOpen
         if (wasFilmographyOpen && !isOpen && !uiState.streamPicker.isOpen && uiState.smartPlayCurtain == null) {
@@ -471,7 +456,7 @@ fun VodDetailScreen(
                         playButtonRequester = playButtonRequester,
                         sourcesButtonRequester = sourcesButtonRequester,
                         moreDescriptionRequester = moreDescriptionRequester,
-                        seasonMenuButtonRequester = seasonMenuButtonRequester,
+                        seasonPillRequesters = seasonTabRequesters,
                         episodeRequesters = episodeRequesters,
                         lastFocusedEpisodeId = lastFocusedEpisodeId,
                         onPlayButtonAttached = { playButtonAttached = true },
@@ -507,7 +492,7 @@ fun VodDetailScreen(
                             )
                         },
                         onOpenMoreDescription = { payload -> readingDialogPayload = payload },
-                        onOpenSeasonMenu = { isSeasonMenuOpen = true },
+                        onSelectSeason = { seasonNumber -> viewModel.selectSeason(seasonNumber) },
                         onEpisodeFocused = { episode ->
                             viewModel.onEpisodeFocused(episode)
                         },
@@ -996,30 +981,6 @@ fun VodDetailScreen(
             }
         }
 
-        // Season Selector Menu Dialog (for Series Detail bottom tab bar)
-        val activeDetailForSeason = uiState.detail
-        if (isSeasonMenuOpen && activeDetailForSeason != null && activeDetailForSeason.seasons.size > 1) {
-            MinimalFilterMenuDialog(
-                title = "Select Season",
-                options = activeDetailForSeason.seasons.map { season ->
-                    MinimalFilterMenuOption(
-                        value = season.seasonNumber,
-                        label = if (season.episodeCount > 0) {
-                            "${season.label} (${season.episodeCount} ep)"
-                        } else {
-                            season.label
-                        },
-                    )
-                },
-                selectedValue = uiState.selectedSeasonNumber,
-                onSelect = { seasonNumber ->
-                    isSeasonMenuOpen = false
-                    viewModel.selectSeason(seasonNumber)
-                },
-                onDismiss = { isSeasonMenuOpen = false },
-            )
-        }
-
         // Full Synopsis Reading Dialog (More)
         readingDialogPayload?.let { payload ->
             ObsidianReadingDialog(
@@ -1157,7 +1118,7 @@ private fun SeriesDetailPinnedStage(
     playButtonRequester: FocusRequester,
     sourcesButtonRequester: FocusRequester,
     moreDescriptionRequester: FocusRequester,
-    seasonMenuButtonRequester: FocusRequester,
+    seasonPillRequesters: MutableMap<Int, FocusRequester>,
     episodeRequesters: MutableMap<Long, FocusRequester>,
     lastFocusedEpisodeId: Long?,
     onPlayButtonAttached: () -> Unit,
@@ -1169,7 +1130,7 @@ private fun SeriesDetailPinnedStage(
     onToggleFavorite: () -> Unit,
     onWatchTrailer: (String) -> Unit,
     onOpenMoreDescription: (ReadingDialogPayload) -> Unit,
-    onOpenSeasonMenu: () -> Unit,
+    onSelectSeason: (Int) -> Unit,
     onEpisodeFocused: (VodEpisodeUi) -> Unit,
     onEpisodeClick: (VodEpisodeUi, FocusRequester) -> Unit,
     onEpisodeOptions: (VodEpisodeUi, FocusRequester) -> Unit,
@@ -1182,9 +1143,27 @@ private fun SeriesDetailPinnedStage(
     val activeTabRequester = tabRequesters[selectedTab] ?: remember { FocusRequester() }
     val firstShelfItemRequester = remember { FocusRequester() }
     val episodesRowState = rememberLazyListState()
+    val seasonRowState = rememberLazyListState()
     val similarRowState = rememberLazyListState()
     val extrasRowState = rememberLazyListState()
     var focusedAction by remember { mutableStateOf<DetailFocusedAction?>(null) }
+
+    val showInlineSeasonPills = selectedTab == SeriesDetailTab.EPISODES && detail.seasons.isNotEmpty()
+    val activeSeasonPillRequester: FocusRequester? = if (showInlineSeasonPills) {
+        val activeSeason = uiState.selectedSeasonNumber.takeIf { s -> detail.seasons.any { it.seasonNumber == s } }
+            ?: detail.seasons.first().seasonNumber
+        seasonPillRequesters.getOrPut(activeSeason) { FocusRequester() }
+    } else {
+        null
+    }
+
+    LaunchedEffect(uiState.selectedSeasonNumber, detail.seasons.size, selectedTab) {
+        if (!showInlineSeasonPills) return@LaunchedEffect
+        val activeIdx = detail.seasons.indexOfFirst { it.seasonNumber == uiState.selectedSeasonNumber }
+        if (activeIdx >= 0) {
+            runCatching { seasonRowState.animateScrollToItem(activeIdx) }
+        }
+    }
 
     val heroBackdropUrl = activeEpisode?.stillUrl?.takeIf { it.isNotBlank() }
         ?: detail.backdropUrl
@@ -1276,7 +1255,7 @@ private fun SeriesDetailPinnedStage(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(start = 48.dp, end = 48.dp, top = 22.dp, bottom = 6.dp),
+                    .padding(start = 48.dp, end = 48.dp, top = 16.dp, bottom = 4.dp),
                 verticalArrangement = Arrangement.SpaceBetween,
             ) {
                 // Left Hero Column
@@ -1596,7 +1575,9 @@ private fun SeriesDetailPinnedStage(
                                     .focusProperties {
                                         if (index == 0) left = FocusRequester.Cancel
                                         up = playButtonRequester
-                                        if (hasLowerShelfItems) {
+                                        if (selectedTab == SeriesDetailTab.EPISODES && activeSeasonPillRequester != null) {
+                                            down = activeSeasonPillRequester
+                                        } else if (hasLowerShelfItems) {
                                             down = if (selectedTab == SeriesDetailTab.EPISODES) {
                                                 resolveEpisodesShelfDownTarget()
                                             } else {
@@ -1609,18 +1590,7 @@ private fun SeriesDetailPinnedStage(
                         }
                     }
 
-                    if (selectedTab == SeriesDetailTab.EPISODES && detail.seasons.size > 1) {
-                        SeriesSeasonSelectorButton(
-                            label = "Season ${uiState.selectedSeasonNumber}",
-                            modifier = Modifier
-                                .focusRequester(seasonMenuButtonRequester)
-                                .focusProperties {
-                                    up = playButtonRequester
-                                    if (hasLowerShelfItems) down = resolveEpisodesShelfDownTarget()
-                                },
-                            onClick = onOpenSeasonMenu,
-                        )
-                    } else if (selectedTab == SeriesDetailTab.EPISODES) {
+                    if (selectedTab == SeriesDetailTab.EPISODES) {
                         Text(
                             text = "Hold OK or Menu for Options",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
@@ -1640,15 +1610,56 @@ private fun SeriesDetailPinnedStage(
                     .background(SectionHairline),
             )
 
-            // Lower Swappable Scrollable Shelf
-            Box(
+            // Lower Swappable Scrollable Shelf (with inline horizontal Season Pills above Episodes)
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(198.dp)
-                    .background(ObsidianBg.copy(alpha = 0.52f))
-                    .padding(top = 6.dp, bottom = 10.dp),
-                contentAlignment = Alignment.TopStart,
+                    .height(if (showInlineSeasonPills) 232.dp else 198.dp)
+                    .background(ObsidianBg.copy(alpha = 0.56f))
+                    .padding(top = 6.dp, bottom = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
+                if (showInlineSeasonPills) {
+                    LazyRow(
+                        state = seasonRowState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(34.dp)
+                            .focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        contentPadding = PaddingValues(horizontal = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        itemsIndexed(
+                            items = detail.seasons,
+                            key = { _, season -> "season_pill:${season.seasonNumber}" },
+                        ) { index, season ->
+                            val isSelected = season.seasonNumber == uiState.selectedSeasonNumber
+                            val pillRequester = seasonPillRequesters.getOrPut(season.seasonNumber) { FocusRequester() }
+                            SeriesSeasonPill(
+                                label = "Season ${season.seasonNumber}",
+                                isSelected = isSelected,
+                                modifier = Modifier
+                                    .focusRequester(pillRequester)
+                                    .focusProperties {
+                                        if (index == 0) left = FocusRequester.Cancel
+                                        up = activeTabRequester
+                                        if (hasLowerShelfItems) {
+                                            down = resolveEpisodesShelfDownTarget()
+                                        }
+                                    },
+                                onClick = { onSelectSeason(season.seasonNumber) },
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.TopStart,
+                ) {
                 when (selectedTab) {
                     SeriesDetailTab.EPISODES -> {
                         when {
@@ -1738,7 +1749,7 @@ private fun SeriesDetailPinnedStage(
                                                     },
                                                 )
                                                 .focusProperties {
-                                                    up = activeTabRequester
+                                                    up = activeSeasonPillRequester ?: activeTabRequester
                                                     if (index == 0) left = FocusRequester.Cancel
                                                 }
                                                 .onFocusChanged { focusState ->
@@ -1860,6 +1871,7 @@ private fun SeriesDetailPinnedStage(
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -2044,53 +2056,64 @@ private fun SeriesStagePillTab(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun SeriesSeasonSelectorButton(
+private fun SeriesSeasonPill(
     label: String,
+    isSelected: Boolean,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     var isFocused by remember { mutableStateOf(false) }
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
-        modifier = modifier.onFocusChanged { isFocused = it.isFocused },
+        modifier = modifier
+            .height(30.dp)
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.03f),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color(0x18FFFFFF),
-            contentColor = TextCrispWhite,
-            focusedContainerColor = Color.White,
-            focusedContentColor = ObsidianBg,
+            containerColor = if (isSelected) Color(0xCC181B22) else Color(0xCC0D1015),
+            contentColor = if (isSelected) Color.White else Color(0xFFB5BBC7),
+            focusedContainerColor = Color(0xFF1F242E),
+            focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
-                border = BorderStroke(0.85.dp, Color(0x38FFFFFF)),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (isSelected) Color(0x99E5A93C) else Color(0x22FFFFFF),
+                ),
                 shape = shape,
             ),
             focusedBorder = Border(
-                border = BorderStroke(1.5.dp, Color.White),
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
                 shape = shape,
             ),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 13.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
+            if (isSelected) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFFE5A93C)),
+                )
+            }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium.copy(
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = if (isSelected || isFocused) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 maxLines = 1,
-            )
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                modifier = Modifier.size(16.dp),
             )
         }
     }

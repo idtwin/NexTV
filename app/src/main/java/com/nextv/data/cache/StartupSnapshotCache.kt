@@ -276,15 +276,18 @@ class StartupSnapshotCache internal constructor(
         const val KEY_VOD_HUB_SERIES = "vod_hub_series"
         const val KEY_IPTV_SYNC_META = "iptv_sync_meta"
         const val KEY_CHANNEL_HEALTH = "channel_health"
+        const val KEY_SERIES_LAST_SEASON = "series_last_season"
         val VALID_KEYS: Set<String> = setOf(
             KEY_HOME_CATALOG,
             KEY_VOD_HUB_MOVIES,
             KEY_VOD_HUB_SERIES,
             KEY_IPTV_SYNC_META,
             KEY_CHANNEL_HEALTH,
+            KEY_SERIES_LAST_SEASON,
         )
         val EXEMPT_FROM_RETENTION_KEYS: Set<String> = setOf(
             KEY_CHANNEL_HEALTH,
+            KEY_SERIES_LAST_SEASON,
         )
         const val MAX_RETENTION_MS = 7L * 24L * 60L * 60L * 1_000L
     }

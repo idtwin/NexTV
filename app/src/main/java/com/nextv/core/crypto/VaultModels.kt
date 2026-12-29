@@ -156,6 +156,39 @@ data class VaultSecrets(
 }
 
 /**
+ * Lightweight 4-toggle configuration for Movies & TV Series browse shelves.
+ * Persisted in DataStore inside [PlaybackPrefs] with zero Room schema changes.
+ */
+@Serializable
+data class VodBrowseRowsConfig(
+    val showTrendingToday: Boolean = true,
+    val showContinueWatching: Boolean = true,
+    val showStreamingProviders: Boolean = true,
+    val showGenresAndCategories: Boolean = false,
+) {
+    val enabledCount: Int
+        get() = listOf(
+            showTrendingToday,
+            showContinueWatching,
+            showStreamingProviders,
+            showGenresAndCategories,
+        ).count { it }
+
+    val hasAnyEnabled: Boolean
+        get() = showTrendingToday ||
+            showContinueWatching ||
+            showStreamingProviders ||
+            showGenresAndCategories
+
+    fun fingerprintToken(): String = buildString(4) {
+        append(if (showTrendingToday) '1' else '0')
+        append(if (showContinueWatching) '1' else '0')
+        append(if (showStreamingProviders) '1' else '0')
+        append(if (showGenresAndCategories) '1' else '0')
+    }
+}
+
+/**
  * Non-secret playback preferences stored in a separate DataStore.
  */
 @Serializable
@@ -178,6 +211,7 @@ data class PlaybackPrefs(
     val autoEpgFallbackEnabled: Boolean = true,
     val customBackupEpgUrls: List<String> = emptyList(),
     val favoriteVodKeys: Set<String> = emptySet(),
+    val vodBrowseRows: VodBrowseRowsConfig = VodBrowseRowsConfig(),
 )
 
 /**

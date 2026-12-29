@@ -11,6 +11,8 @@ import com.nextv.data.addons.SmartStreamEntry
 import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioMetaDetail
 import com.nextv.data.addons.StremioStream
+import com.nextv.data.cache.SeriesSeasonMemoryStore
+import com.nextv.data.cache.resolveInitialSeriesSeason
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.VodFavoriteDao
 import com.nextv.data.db.dao.WatchProgressDao
@@ -40,8 +42,10 @@ import com.nextv.player.ui.CurtainLoadStage
 import com.nextv.ui.navigation.NexTVRoute
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -298,6 +302,7 @@ class VodDetailViewModel internal constructor(
     private val watchTrackingRepository: WatchTrackingRepository? = null,
     private val watchProgressDao: WatchProgressDao? = null,
     private val autoOpenStreamPicker: Boolean = false,
+    private val seriesSeasonMemoryStore: SeriesSeasonMemoryStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -311,6 +316,7 @@ class VodDetailViewModel internal constructor(
         addonDao: AddonDao,
         watchTrackingRepository: WatchTrackingRepository,
         watchProgressDao: WatchProgressDao,
+        seriesSeasonMemoryStore: SeriesSeasonMemoryStore,
     ) : this(
         tmdbId = savedStateHandle.toRoute<NexTVRoute.VodDetail>().tmdbId,
         rawMediaType = savedStateHandle.toRoute<NexTVRoute.VodDetail>().mediaType,
@@ -325,6 +331,7 @@ class VodDetailViewModel internal constructor(
         watchTrackingRepository = watchTrackingRepository,
         watchProgressDao = watchProgressDao,
         autoOpenStreamPicker = savedStateHandle.toRoute<NexTVRoute.VodDetail>().autoOpenStreamPicker,
+        seriesSeasonMemoryStore = seriesSeasonMemoryStore,
     )
 
     private val mediaType: String = normalizeVodMediaType(rawMediaType)
@@ -469,7 +476,14 @@ class VodDetailViewModel internal constructor(
         }
     }
 
-    fun selectSeason(seasonNumber: Int) {
+    fun selectSeason(
+        seasonNumber: Int,
+        persistMemory: Boolean = true,
+    ) {
+        if (persistMemory) {
+            autoSelectedInitialSeason = true
+            recordRememberedSeason(seasonNumber)
+        }
         if (_uiState.value.selectedSeasonNumber == seasonNumber && _uiState.value.episodes.isNotEmpty()) return
         val cached = seasonCache[seasonNumber]
         if (cached != null) {
@@ -487,6 +501,15 @@ class VodDetailViewModel internal constructor(
         val key = cachedTmdbKey
         if (key.isNotEmpty()) {
             loadSeasonEpisodes(apiKey = key, seasonNumber = seasonNumber)
+        }
+    }
+
+    private fun recordRememberedSeason(seasonNumber: Int) {
+        if (mediaType != "tv" || seasonNumber <= 0) return
+        val seriesId = (_uiState.value.detail?.tmdbId ?: tmdbId).takeIf { it > 0L } ?: return
+        val store = seriesSeasonMemoryStore ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            store.recordSeason(seriesId, seasonNumber)
         }
     }
 
@@ -685,6 +708,7 @@ class VodDetailViewModel internal constructor(
     ) {
         val state = _uiState.value
         val detail = state.detail ?: return
+        recordRememberedSeason(episode.seasonNumber)
         if (!state.smartPlayEnabled) {
             findStreamsForEpisode(episode)
             return
@@ -1086,13 +1110,14 @@ class VodDetailViewModel internal constructor(
                 _uiState.value.selectedSeasonNumber != targetSeason
             ) {
                 autoSelectedInitialSeason = true
-                selectSeason(targetSeason)
+                selectSeason(targetSeason, persistMemory = false)
             }
         }
     }
 
     fun findStreamsForEpisode(episode: VodEpisodeUi) {
         val detail = _uiState.value.detail ?: return
+        recordRememberedSeason(episode.seasonNumber)
         val episodeTag = "S%02dE%02d".format(episode.seasonNumber, episode.episodeNumber)
         val displayTitle = "${detail.title} • $episodeTag"
         val episodePlaybackTitle = if (episode.name.isNotBlank()) {
@@ -1129,6 +1154,7 @@ class VodDetailViewModel internal constructor(
         if (selected.sourceKind == StreamSourceKind.DIRECT_HTTPS) {
             val directUrl = selected.candidate.directUrl.orEmpty()
             if (directUrl.isNotBlank()) {
+                currentPicker.playbackSeasonNumber?.let(::recordRememberedSeason)
                 val remaining = currentPicker.options
                     .drop(optionIndex + 1)
                     .map { it.candidate }
@@ -1195,6 +1221,7 @@ class VodDetailViewModel internal constructor(
                 )
                 val usedIdx = failoverQueue.indexOf(resolved.sourceCandidate).coerceAtLeast(0)
                 val remainingFallbacks = failoverQueue.drop(usedIdx + 1)
+                currentPicker.playbackSeasonNumber?.let(::recordRememberedSeason)
                 _uiState.update {
                     it.copy(
                         streamPicker = StreamPickerState(),
@@ -1413,14 +1440,27 @@ class VodDetailViewModel internal constructor(
                                 }
                         }
                 }
-                val firstSeason = content.seasons.firstOrNull()?.seasonNumber ?: 1
+                val availableSeasons = content.seasons.map { it.seasonNumber }
+                val rememberedSeason = if (mediaType == "tv" && content.tmdbId > 0L) {
+                    withContext(Dispatchers.IO) { seriesSeasonMemoryStore?.getLastSeason(content.tmdbId) }
+                } else {
+                    null
+                }
+                val initialSeason = resolveInitialSeriesSeason(
+                    availableSeasonNumbers = availableSeasons,
+                    rememberedSeason = rememberedSeason,
+                    continueWatchingSeason = _uiState.value.inProgressEpisodeSeason,
+                )
+                if (rememberedSeason != null) {
+                    autoSelectedInitialSeason = true
+                }
                 _uiState.update {
                     it.copy(
                         isLoadingDetail = false,
                         errorMessage = null,
                         detail = content,
-                        selectedSeasonNumber = firstSeason,
-                        episodes = seasonCache[firstSeason].orEmpty(),
+                        selectedSeasonNumber = initialSeason,
+                        episodes = seasonCache[initialSeason].orEmpty(),
                     )
                 }
             } catch (ce: CancellationException) {
@@ -1519,11 +1559,18 @@ class VodDetailViewModel internal constructor(
                     }
                     val content = tv.toDetailContent().copy(clearLogoUrl = clearLogo)
                     val inProgSeason = _uiState.value.inProgressEpisodeSeason
-                    val initialSeason = if (inProgSeason != null && content.seasons.any { it.seasonNumber == inProgSeason }) {
-                        autoSelectedInitialSeason = true
-                        inProgSeason
+                    val rememberedSeason = if (content.tmdbId > 0L) {
+                        withContext(Dispatchers.IO) { seriesSeasonMemoryStore?.getLastSeason(content.tmdbId) }
                     } else {
-                        content.seasons.firstOrNull()?.seasonNumber ?: 1
+                        null
+                    }
+                    val initialSeason = resolveInitialSeriesSeason(
+                        availableSeasonNumbers = content.seasons.map { it.seasonNumber },
+                        rememberedSeason = rememberedSeason,
+                        continueWatchingSeason = inProgSeason,
+                    )
+                    if (rememberedSeason != null || inProgSeason != null) {
+                        autoSelectedInitialSeason = true
                     }
                     _uiState.update {
                         it.copy(

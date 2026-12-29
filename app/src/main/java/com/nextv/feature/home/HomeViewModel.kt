@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -329,9 +330,10 @@ class HomeViewModel internal constructor(
         viewModelScope.launch {
             combine(
                 vaultRepository.secrets,
+                vaultRepository.playbackPrefs.map { it.vodBrowseRows }.distinctUntilChanged(),
                 addonDao?.getEnabled() ?: flowOf(emptyList()),
                 iptvSourceDaoRef?.getAll() ?: flowOf(emptyList()),
-            ) { secrets, enabledAddons, sources ->
+            ) { secrets, browseRows, enabledAddons, sources ->
                 val fingerprint = StartupConfigFingerprint.fromSecrets(
                     secrets = secrets,
                     enabledAddonManifestUrls = if (addonDao != null) {
@@ -344,6 +346,7 @@ class HomeViewModel internal constructor(
                     } else {
                         null
                     },
+                    vodBrowseRows = browseRows,
                 )
                 HomeConfigKey(
                     tmdbApiKey = secrets.tmdbApiKey.trim(),
@@ -1096,12 +1099,14 @@ class HomeViewModel internal constructor(
 
     private suspend fun computeCurrentConfigFingerprint(): String = withContext(Dispatchers.IO) {
         val secrets = vaultRepository.currentSecrets()
+        val browseRows = vaultRepository.playbackPrefs.first().vodBrowseRows
         StartupConfigFingerprint.fromSecrets(
             secrets = secrets,
             enabledAddonManifestUrls = addonDao?.getEnabledOnce()?.map { it.manifestUrl },
             roomSourceKeys = iptvSourceDaoRef?.getAllOnce()?.map {
                 "${it.id}:${it.profileId.orEmpty()}:${it.type}:${it.isEnabled}"
             },
+            vodBrowseRows = browseRows,
         )
     }
 

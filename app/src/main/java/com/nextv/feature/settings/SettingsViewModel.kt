@@ -17,6 +17,7 @@ import com.nextv.core.crypto.SubtitleScale
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
 import com.nextv.core.crypto.VideoAspectRatioMode
+import com.nextv.core.crypto.VodBrowseRowsConfig
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.core.pairing.LocalPairingServer
 import com.nextv.core.pairing.PairingFocusSection
@@ -741,6 +742,22 @@ class SettingsViewModel @Inject constructor(
     fun setDefaultAspectRatio(mode: VideoAspectRatioMode) {
         viewModelScope.launch {
             vaultRepository.updatePlaybackPrefs { it.copy(defaultAspectRatio = mode) }
+        }
+    }
+
+    fun updateVodBrowseRows(transform: (VodBrowseRowsConfig) -> VodBrowseRowsConfig) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { prefs ->
+                prefs.copy(vodBrowseRows = transform(prefs.vodBrowseRows))
+            }
+        }
+    }
+
+    fun resetVodBrowseRows() {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { prefs ->
+                prefs.copy(vodBrowseRows = VodBrowseRowsConfig())
+            }
         }
     }
 

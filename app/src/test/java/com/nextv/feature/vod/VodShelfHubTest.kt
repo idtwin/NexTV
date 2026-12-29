@@ -518,8 +518,8 @@ class VodShelfHubTest {
     @Test
     fun viewModel_lazyLoadsShelves_paginatesIndependently_andRoundTripsSeeAll() = runBlocking {
         val trendingRequests = AtomicInteger(0)
-        val nowPlayingRequests = AtomicInteger(0)
-        val discoverPageByGenre = mutableMapOf<String, MutableList<Int>>()
+        val netflixRequests = AtomicInteger(0)
+        val discoverPageByProvider = mutableMapOf<String, MutableList<Int>>()
 
         val json = NexTVHttpClientFactory.createNexTVJson()
         val httpClient = NexTVHttpClientFactory.createHttpClient(
@@ -532,22 +532,25 @@ class VodShelfHubTest {
                             """{"page":$page,"total_pages":3,"results":[{"id":1,"title":"Trend One","release_date":"2026-01-01","vote_average":8.0}]}""",
                         )
                     }
-                    "/3/movie/now_playing" -> {
-                        nowPlayingRequests.incrementAndGet()
-                        val body = if (page == 1) {
-                            """{"page":1,"total_pages":3,"results":[{"id":10,"title":"New One","release_date":"2026-12-01","vote_average":7.6}]}"""
-                        } else {
-                            // Includes duplicate id 10 to verify per-shelf dedup
-                            """{"page":2,"total_pages":3,"results":[{"id":10,"title":"New One Dup","release_date":"2026-12-01","vote_average":7.6},{"id":11,"title":"New Two","release_date":"2026-12-02","vote_average":7.9}]}"""
-                        }
-                        respondJson(body)
-                    }
                     "/3/discover/movie" -> {
-                        val genre = request.url.parameters["with_genres"] ?: "default"
-                        discoverPageByGenre.getOrPut(genre) { mutableListOf() }.add(page)
-                        respondJson(
-                            """{"page":$page,"total_pages":2,"results":[{"id":${100 + genre.hashCode().rem(50).let { kotlin.math.abs(it) }},"title":"Genre $genre","release_date":"2025-05-05","vote_average":7.1}]}""",
-                        )
+                        val provider = request.url.parameters["with_watch_providers"]
+                            ?: request.url.parameters["with_genres"]
+                            ?: "default"
+                        discoverPageByProvider.getOrPut(provider) { mutableListOf() }.add(page)
+                        if (provider == "8") {
+                            netflixRequests.incrementAndGet()
+                            val body = if (page == 1) {
+                                """{"page":1,"total_pages":3,"results":[{"id":10,"title":"Netflix One","release_date":"2026-12-01","vote_average":7.6}]}"""
+                            } else {
+                                // Includes duplicate id 10 to verify per-shelf dedup
+                                """{"page":2,"total_pages":3,"results":[{"id":10,"title":"Netflix One Dup","release_date":"2026-12-01","vote_average":7.6},{"id":11,"title":"Netflix Two","release_date":"2026-12-02","vote_average":7.9}]}"""
+                            }
+                            respondJson(body)
+                        } else {
+                            respondJson(
+                                """{"page":$page,"total_pages":2,"results":[{"id":${100 + provider.hashCode().rem(50).let { kotlin.math.abs(it) }},"title":"Provider $provider","release_date":"2025-05-05","vote_average":7.1}]}""",
+                            )
+                        }
                     }
                     else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
                 }
@@ -572,8 +575,12 @@ class VodShelfHubTest {
                 it.shelves.firstOrNull()?.items?.singleOrNull()?.tmdbId == 1L
             }
         }
+        assertEquals(7, viewModel.uiState.value.shelves.size)
+        assertEquals(VodSubcategory.MOVIE_TRENDING, viewModel.uiState.value.shelves[0].subcategory)
+        assertEquals(VodSubcategory.MOVIE_NETFLIX, viewModel.uiState.value.shelves[1].subcategory)
+        assertEquals(VodSubcategory.MOVIE_HULU, viewModel.uiState.value.shelves[6].subcategory)
         assertEquals(1, trendingRequests.get())
-        assertEquals(0, nowPlayingRequests.get())
+        assertEquals(0, netflixRequests.get())
 
         // Trigger initial lazy shelf load (indices 0..2 only)
         viewModel.ensureShelvesLoadedAround(0)
@@ -582,39 +589,39 @@ class VodShelfHubTest {
                 state.shelves.take(3).all { it.hasLoadedOnce && it.items.isNotEmpty() }
             }
         }
-        assertEquals(1, nowPlayingRequests.get())
-        // Deeper shelf (index 8 Animation / 9 Top Rated) must remain unloaded
-        assertFalse(afterInitialShelves.shelves[9].hasLoadedOnce)
+        assertEquals(1, netflixRequests.get())
+        // Deeper provider shelf (index 6 Hulu) must remain unloaded
+        assertFalse(afterInitialShelves.shelves[6].hasLoadedOnce)
 
-        // Paginate Row 2 (New Releases) independently & verify dedup + Row 1 untouched
-        viewModel.loadNextPageForShelf(VodSubcategory.MOVIE_NEW_RELEASES)
+        // Paginate Row 2 (Netflix) independently & verify dedup + Row 1 untouched
+        viewModel.loadNextPageForShelf(VodSubcategory.MOVIE_NETFLIX)
         val afterRow2Page2 = withTimeout(5_000L) {
             viewModel.uiState.first { state ->
-                val shelf = state.shelves.first { it.subcategory == VodSubcategory.MOVIE_NEW_RELEASES }
+                val shelf = state.shelves.first { it.subcategory == VodSubcategory.MOVIE_NETFLIX }
                 shelf.pagination.currentPage == 2 && shelf.items.size == 2
             }
         }
         val row1 = afterRow2Page2.shelves.first { it.subcategory == VodSubcategory.MOVIE_TRENDING }
-        val row2 = afterRow2Page2.shelves.first { it.subcategory == VodSubcategory.MOVIE_NEW_RELEASES }
+        val row2 = afterRow2Page2.shelves.first { it.subcategory == VodSubcategory.MOVIE_NETFLIX }
         assertEquals(listOf("Trend One"), row1.items.map { it.title })
-        assertEquals(listOf("New One", "New Two"), row2.items.map { it.title })
-        assertEquals(2, nowPlayingRequests.get())
+        assertEquals(listOf("Netflix One", "Netflix Two"), row2.items.map { it.title })
+        assertEquals(2, netflixRequests.get())
 
         // Remember focused card in Row 2 -> open See All -> GRID -> exit See All -> SHELF_HUB
-        viewModel.rememberFocusedShelfItem(VodSubcategory.MOVIE_NEW_RELEASES, row2.items[1])
-        viewModel.openSeeAll(VodSubcategory.MOVIE_NEW_RELEASES)
+        viewModel.rememberFocusedShelfItem(VodSubcategory.MOVIE_NETFLIX, row2.items[1])
+        viewModel.openSeeAll(VodSubcategory.MOVIE_NETFLIX)
         val seeAllState = withTimeout(5_000L) {
             viewModel.uiState.first { it.browseMode == VodBrowseMode.GRID }
         }
-        assertEquals(VodSubcategory.MOVIE_NEW_RELEASES, seeAllState.seeAllSubcategory)
-        assertEquals(listOf("New One", "New Two"), seeAllState.items.map { it.title })
+        assertEquals(VodSubcategory.MOVIE_NETFLIX, seeAllState.seeAllSubcategory)
+        assertEquals(listOf("Netflix One", "Netflix Two"), seeAllState.items.map { it.title })
 
         viewModel.exitSeeAll()
         val returnedState = withTimeout(5_000L) {
             viewModel.uiState.first { it.browseMode == VodBrowseMode.SHELF_HUB }
         }
         assertEquals(
-            VodSubcategory.MOVIE_NEW_RELEASES to row2.items[1].mediaKey,
+            VodSubcategory.MOVIE_NETFLIX to row2.items[1].mediaKey,
             returnedState.returnToShelfAfterGrid,
         )
         assertNull(returnedState.seeAllSubcategory)

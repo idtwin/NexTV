@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -56,6 +57,10 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tv
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -114,8 +119,10 @@ import com.nextv.data.metadata.TmdbGenreCatalog
 import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.player.PlaybackRequest
 import com.nextv.player.ui.NexTVCinemaCurtain
+import com.nextv.ui.components.ContinueWatchingLandscapeCard
 import com.nextv.ui.components.LocalIsPlayerOverlayActive
 import com.nextv.ui.components.LocalIsRailFocused
+import com.nextv.ui.components.LocalIsTabActive
 import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.LocalTopStatusBarEndClearance
@@ -161,7 +168,7 @@ private val VodVerticalScrollSpec = tween<Float>(
 private class ShelfScrollTracker {
     var lastNavRepeatCount: Int = 0
     var lastNavEventAtMs: Long = 0L
-    var lastHorizontalSub: VodSubcategory? = null
+    var lastHorizontalRowKey: String? = null
     var lastHorizontalCardIndex: Int = -1
     var lastHorizontalMoveAtMs: Long = 0L
     var lastVerticalShelfIndex: Int = -1
@@ -244,6 +251,8 @@ fun VodBrowseScreen(
     var searchSnapshotOnOverlayOpen by remember { mutableStateOf<String?>(null) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
     var quickActionItem by remember { mutableStateOf<VodPosterItem?>(null) }
+    var quickActionSubcategory by remember { mutableStateOf<VodSubcategory?>(null) }
+    var quickActionContinueWatchingKey by remember { mutableStateOf<String?>(null) }
     var lastQuickActionRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var wasQuickActionOpen by remember { mutableStateOf(false) }
     var previousBrowseMode by remember(kind) { mutableStateOf(uiState.browseMode) }
@@ -256,14 +265,18 @@ fun VodBrowseScreen(
     val heroPlayRequester = remember { FocusRequester() }
     val heroWatchlistRequester = remember { FocusRequester() }
     val heroInfoRequester = remember { FocusRequester() }
-    val heroSeeAllRequester = remember { FocusRequester() }
+    val heroDotsRequester = remember { FocusRequester() }
+    val emptyResetRowsRequester = remember { FocusRequester() }
     val gridRequester = remember { FocusRequester() }
     val gridState = rememberLazyGridState()
     val hubListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
     var verticalScrollJob by remember(kind) { mutableStateOf<Job?>(null) }
-    val horizontalScrollJobs = remember(kind) { mutableMapOf<VodSubcategory, Job>() }
+    val horizontalScrollJobs = remember(kind) { mutableMapOf<String, Job>() }
     val scrollTracker = remember(kind) { ShelfScrollTracker() }
+    var hubViewportHeightPx by remember(kind) { mutableIntStateOf(0) }
+    var heroSlideIndex by remember(kind) { mutableIntStateOf(0) }
+    var isHeroFocused by remember(kind) { mutableStateOf(false) }
     DisposableEffect(kind) {
         onDispose {
             verticalScrollJob?.cancel()
@@ -276,13 +289,41 @@ fun VodBrowseScreen(
             hubListState.layoutInfo.visibleItemsInfo.mapTo(HashSet()) { it.key as? String ?: "" }
         }
     }
-    val shelfRowStates = remember(kind) { mutableMapOf<VodSubcategory, LazyListState>() }
-    val shelfCardRequesters = remember(kind) { mutableMapOf<Pair<VodSubcategory, String>, FocusRequester>() }
+    val isScrolledBelowHero by remember(hubListState) {
+        derivedStateOf {
+            hubListState.firstVisibleItemIndex > 0 || hubListState.firstVisibleItemScrollOffset > 140
+        }
+    }
+    val heroScrollOffsetPx by remember(hubListState) {
+        derivedStateOf {
+            if (hubListState.firstVisibleItemIndex == 0) {
+                hubListState.firstVisibleItemScrollOffset
+            } else {
+                2000
+            }
+        }
+    }
+    val shelfRowStates = remember(kind) { mutableMapOf<String, LazyListState>() }
+    val shelfCardRequesters = remember(kind) { mutableMapOf<Pair<String, String>, FocusRequester>() }
     val shelfSeeAllRequesters = remember(kind) { mutableMapOf<VodSubcategory, FocusRequester>() }
     val shelfLoadingRequesters = remember(kind) { mutableMapOf<VodSubcategory, FocusRequester>() }
     val restorePosterRequester = remember { FocusRequester() }
     val visibleShelves = remember(uiState.shelves) { visibleHubShelves(uiState.shelves) }
+    val hubRows = remember(kind, uiState.browseRowsConfig, uiState.shelves, uiState.continueWatchingItems) {
+        buildOrderedVodHubRows(
+            kind = kind,
+            config = uiState.browseRowsConfig,
+            shelves = uiState.shelves,
+            continueWatchingItems = uiState.continueWatchingItems,
+        )
+    }
+    val heroItems = uiState.heroTrendingItems
+    if (heroItems.isNotEmpty() && heroSlideIndex >= heroItems.size) {
+        heroSlideIndex = 0
+    }
+    val activeHeroItem = heroItems.getOrNull(heroSlideIndex)
     var hasStageFocus by remember { mutableStateOf(false) }
+    var focusedHubRowKey by remember(kind) { mutableStateOf<String?>(null) }
     var focusedShelfSubcategory by remember(kind) { mutableStateOf<VodSubcategory?>(null) }
     var lastStageFocusedMediaKey by remember { mutableStateOf<String?>(null) }
     var pendingRestoreAfterLoad by remember { mutableStateOf(false) }
@@ -295,6 +336,7 @@ fun VodBrowseScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val playbackReturnTick = LocalPlaybackReturnTick.current
     val isRailFocused = LocalIsRailFocused.current
+    val isTabActive = LocalIsTabActive.current
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -364,10 +406,11 @@ fun VodBrowseScreen(
     }
 
     fun resolveShelfTargetRequester(shelf: VodShelfState): FocusRequester {
+        val rowKey = "shelf:${shelf.subcategory.name}"
         if (shelf.items.isEmpty()) {
             return shelfLoadingRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
         }
-        val rowState = shelfRowStates[shelf.subcategory]
+        val rowState = shelfRowStates[rowKey]
         val prefix = "${shelf.subcategory.name}:"
         val visibleKeys = rowState?.layoutInfo?.visibleItemsInfo
             ?.mapNotNull { info ->
@@ -381,9 +424,28 @@ fun VodBrowseScreen(
             lastFocusedKey = shelf.lastFocusedMediaKey,
         )
         return if (chosenKey != null) {
-            shelfCardRequesters.getOrPut(shelf.subcategory to chosenKey) { FocusRequester() }
+            shelfCardRequesters.getOrPut(rowKey to chosenKey) { FocusRequester() }
         } else {
             shelfSeeAllRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
+        }
+    }
+
+    fun resolveHubRowTargetRequester(row: VodHubRow): FocusRequester = when (row) {
+        is VodHubRow.CatalogShelf -> resolveShelfTargetRequester(row.shelf)
+        is VodHubRow.ContinueWatching -> {
+            val rowState = shelfRowStates[row.rowKey]
+            val firstVisibleKey = rowState?.layoutInfo?.visibleItemsInfo
+                ?.firstNotNullOfOrNull { info ->
+                    val raw = info.key as? String ?: return@firstNotNullOfOrNull null
+                    if (raw.startsWith("cw:")) raw.removePrefix("cw:") else null
+                }
+            val chosen = firstVisibleKey?.takeIf { key -> row.items.any { it.mediaKey == key } }
+                ?: row.items.firstOrNull()?.mediaKey
+            if (chosen != null) {
+                shelfCardRequesters.getOrPut(row.rowKey to chosen) { FocusRequester() }
+            } else {
+                heroPlayRequester
+            }
         }
     }
 
@@ -395,8 +457,9 @@ fun VodBrowseScreen(
     val latestIsOverlayOpen by rememberUpdatedState(isOverlayOpen)
     val latestIsRailFocused by rememberUpdatedState(isRailFocused)
     val latestBrowseMode by rememberUpdatedState(uiState.browseMode)
-    val latestVisibleShelves by rememberUpdatedState(visibleShelves)
+    val latestHubRows by rememberUpdatedState(hubRows)
     val latestActiveShelfSub by rememberUpdatedState(uiState.activeShelfSubcategory)
+    val latestHeroItems by rememberUpdatedState(heroItems)
 
     suspend fun restoreVodFocus(
         preferGrid: Boolean = true,
@@ -411,18 +474,22 @@ fun VodBrowseScreen(
             if (latestIsOverlayOpen || latestIsRailFocused) return false
             val candidates = buildList {
                 if (latestBrowseMode == VodBrowseMode.SHELF_HUB) {
-                    val shelves = latestVisibleShelves
-                    if (preferGrid && shelves.isNotEmpty()) {
-                        val activeShelf = latestActiveShelfSub?.let { sub ->
-                            shelves.firstOrNull { it.subcategory == sub }
-                        } ?: shelves.firstOrNull()
-                        if (activeShelf != null) {
-                            add(resolveShelfTargetRequester(activeShelf))
+                    val rows = latestHubRows
+                    if (preferGrid && rows.isNotEmpty()) {
+                        val activeRow = latestActiveShelfSub?.let { sub ->
+                            rows.firstOrNull { (it as? VodHubRow.CatalogShelf)?.shelf?.subcategory == sub }
+                        } ?: rows.firstOrNull()
+                        if (activeRow != null) {
+                            add(resolveHubRowTargetRequester(activeRow))
                         }
-                        shelves.firstOrNull()?.let { firstShelf ->
-                            val firstReq = resolveShelfTargetRequester(firstShelf)
+                        rows.firstOrNull()?.let { firstRow ->
+                            val firstReq = resolveHubRowTargetRequester(firstRow)
                             if (firstReq !in this) add(firstReq)
                         }
+                    } else if (latestHeroItems.isNotEmpty() && !isScrolledBelowHero) {
+                        add(heroPlayRequester)
+                    } else if (rows.isEmpty()) {
+                        add(emptyResetRowsRequester)
                     }
                 } else {
                     val items = latestItems
@@ -447,9 +514,11 @@ fun VodBrowseScreen(
                         add(clearFiltersRequester)
                     }
                 }
-                add(fallbackRequester)
-                if (fallbackRequester !== filterButtonRequester) {
-                    add(filterButtonRequester)
+                if (!(latestBrowseMode == VodBrowseMode.SHELF_HUB && isScrolledBelowHero)) {
+                    add(fallbackRequester)
+                    if (fallbackRequester !== filterButtonRequester) {
+                        add(filterButtonRequester)
+                    }
                 }
             }
             for (target in candidates) {
@@ -586,21 +655,48 @@ fun VodBrowseScreen(
         }
     }
 
-    var displayedBackdropItem by remember(kind) { mutableStateOf(uiState.focusedItem) }
-    LaunchedEffect(uiState.focusedItem?.mediaKey, uiState.focusedItem?.backdropUrl) {
-        val latest = uiState.focusedItem
-        if (latest == null) {
-            displayedBackdropItem = null
-        } else if (displayedBackdropItem == null) {
-            displayedBackdropItem = latest
-            viewModel.loadFocusedClearLogo(latest)
-        } else if (displayedBackdropItem?.mediaKey != latest.mediaKey ||
-            displayedBackdropItem?.backdropUrl != latest.backdropUrl
+    // Auto-advance the scrollable Trending Hero Carousel every 8s when idle & active
+    LaunchedEffect(
+        heroItems.size,
+        isTabActive,
+        isRailFocused,
+        isHeroFocused,
+        isScrolledBelowHero,
+        isOverlayOpen,
+        heroSlideIndex,
+    ) {
+        if (!shouldAutoAdvanceHeroCarousel(
+                itemCount = heroItems.size,
+                isTabActive = isTabActive,
+                isRailFocused = isRailFocused,
+                isHeroFocused = isHeroFocused,
+                isScrolledBelowHero = isScrolledBelowHero,
+                isOverlayOpen = isOverlayOpen,
+            )
         ) {
-            delay(VOD_HERO_BACKDROP_DEBOUNCE_MS)
-            displayedBackdropItem = latest
-            viewModel.loadFocusedClearLogo(latest)
+            return@LaunchedEffect
         }
+        delay(VOD_HERO_AUTO_ADVANCE_MS)
+        heroSlideIndex = nextHeroCarouselIndex(
+            currentIndex = heroSlideIndex,
+            itemCount = heroItems.size,
+            delta = 1,
+        )
+    }
+
+    LaunchedEffect(activeHeroItem?.mediaKey, uiState.hasTmdbKey, uiState.browseMode) {
+        val hero = activeHeroItem ?: return@LaunchedEffect
+        if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
+            viewModel.loadHeroClearLogo(hero)
+        }
+    }
+
+    // Grid-mode spotlight clearlogo loading
+    LaunchedEffect(uiState.browseMode, uiState.focusedItem?.mediaKey) {
+        if (uiState.browseMode != VodBrowseMode.GRID) return@LaunchedEffect
+        val latest = uiState.focusedItem ?: return@LaunchedEffect
+        delay(VOD_HERO_BACKDROP_DEBOUNCE_MS)
+        viewModel.loadFocusedClearLogo(latest)
     }
 
     LaunchedEffect(
@@ -609,11 +705,16 @@ fun VodBrowseScreen(
         uiState.kind,
         uiState.hasTmdbKey,
         uiState.stremioCatalogs.size,
+        uiState.browseRowsConfig,
     ) {
         if (uiState.browseMode != VodBrowseMode.SHELF_HUB) return@LaunchedEffect
+        if (uiState.shelves.isEmpty()) return@LaunchedEffect
         viewModel.ensureShelvesLoadedAround(0)
         snapshotFlow {
-            hubListState.isScrollInProgress to (hubListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0).coerceAtLeast(0)
+            val lastIdx = (hubListState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0)
+            // Account for Item 0 (Hero Carousel) + optional Continue Watching row
+            val shelfApproxIdx = (lastIdx - 1).coerceAtLeast(0)
+            hubListState.isScrollInProgress to shelfApproxIdx
         }
             .filter { (scrolling, _) -> !scrolling }
             .distinctUntilChanged()
@@ -654,19 +755,22 @@ fun VodBrowseScreen(
         val returnTarget = uiState.returnToShelfAfterGrid ?: return@LaunchedEffect
         if (uiState.browseMode != VodBrowseMode.SHELF_HUB) return@LaunchedEffect
         val (targetSub, targetMediaKey) = returnTarget
-        val targetShelfIndex = visibleShelves.indexOfFirst { it.subcategory == targetSub }
-        if (targetShelfIndex >= 0) {
-            runCatching { hubListState.scrollToItem(targetShelfIndex) }
+        val targetRowIndex = hubRows.indexOfFirst {
+            it is VodHubRow.CatalogShelf && it.shelf.subcategory == targetSub
+        }
+        val rowKey = "shelf:${targetSub.name}"
+        if (targetRowIndex >= 0) {
+            runCatching { hubListState.scrollToItem(targetRowIndex + 1) }
         }
         withFrameNanos { }
         withFrameNanos { }
         if (!isOverlayOpen && !isRailFocused) {
-            val shelf = visibleShelves.getOrNull(targetShelfIndex)
+            val row = hubRows.getOrNull(targetRowIndex) as? VodHubRow.CatalogShelf
             val primaryTarget = if (targetMediaKey != null) {
-                shelfCardRequesters[targetSub to targetMediaKey]
+                shelfCardRequesters[rowKey to targetMediaKey]
             } else {
                 null
-            } ?: shelf?.let(::resolveShelfTargetRequester) ?: filterButtonRequester
+            } ?: row?.let { resolveShelfTargetRequester(it.shelf) } ?: filterButtonRequester
             for (attempt in 0 until 6) {
                 val ok = runCatching { primaryTarget.requestFocus() }.getOrElse { false }
                 if (ok) break
@@ -751,20 +855,9 @@ fun VodBrowseScreen(
     val hasActiveSearch = uiState.searchQuery.isNotBlank()
     val hasAnyFilterOrSearch = hasActiveFilter || hasActiveSearch || uiState.seeAllSubcategory != null
     val immediateHeroItem = uiState.focusedItem
-    val activeBackdropUrl = if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
-        (displayedBackdropItem ?: immediateHeroItem)?.backdropUrl
-    } else {
-        immediateHeroItem?.backdropUrl
-    }
-    val activeClearLogoUrl = if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
-        uiState.focusedClearLogoUrl?.takeIf {
-            displayedBackdropItem?.mediaKey == immediateHeroItem?.mediaKey &&
-                uiState.focusedClearLogoMediaKey == immediateHeroItem?.mediaKey
-        }
-    } else {
-        uiState.focusedClearLogoUrl?.takeIf {
-            uiState.focusedClearLogoMediaKey == immediateHeroItem?.mediaKey
-        }
+    val activeBackdropUrl = immediateHeroItem?.backdropUrl
+    val activeClearLogoUrl = uiState.focusedClearLogoUrl?.takeIf {
+        uiState.focusedClearLogoMediaKey == immediateHeroItem?.mediaKey
     }
     val focused = immediateHeroItem
     val statusBarEndClearance = LocalTopStatusBarEndClearance.current
@@ -776,37 +869,56 @@ fun VodBrowseScreen(
     val density = LocalDensity.current
     val shelfStartMarginPx = remember(density) { with(density) { VOD_HUB_CONTENT_START_DP.dp.toPx() } }
     val shelfEndMarginPx = remember(density) { with(density) { VOD_HUB_SHELF_END_PADDING_DP.dp.toPx() } }
-    val cardWidthPx = remember(density) { with(density) { 142.dp.toPx() } }
-    val slotStridePx = remember(density) { with(density) { (142 + 14).dp.toPx() } }
-    val verticalPivotPx = remember(density) { with(density) { VOD_HUB_VERTICAL_PIVOT_DP.dp.toPx() } }
+    val posterWidthPx = remember(density) { with(density) { VOD_POSTER_CARD_WIDTH_DP.dp.toPx() } }
+    val posterSlotStridePx = remember(density) { with(density) { (VOD_POSTER_CARD_WIDTH_DP + VOD_POSTER_CARD_SPACING_DP).dp.toPx() } }
+    val cwWidthPx = remember(density) { with(density) { 280.dp.toPx() } }
+    val cwSlotStridePx = remember(density) { with(density) { (280 + 16).dp.toPx() } }
+    val firstRowTopPivotPx = remember(density) { with(density) { VOD_HUB_FIRST_ROW_TOP_PIVOT_DP.dp.toPx() } }
 
-    val glideShelfIntoView: (VodSubcategory, Int, Int) -> Unit = remember(
+    val scrollToHeroTop: () -> Unit = remember(coroutineScope, hubListState) {
+        {
+            verticalScrollJob?.cancel()
+            verticalScrollJob = coroutineScope.launch {
+                val layout = hubListState.layoutInfo
+                val heroInfo = layout.visibleItemsInfo.firstOrNull { it.index == 0 }
+                if (heroInfo != null) {
+                    val delta = heroInfo.offset.toFloat() + layout.beforeContentPadding.toFloat()
+                    if (kotlin.math.abs(delta) >= 0.5f) {
+                        hubListState.animateScrollBy(delta, animationSpec = VodVerticalScrollSpec)
+                    }
+                } else {
+                    runCatching { hubListState.animateScrollToItem(0) }
+                }
+            }
+        }
+    }
+
+    val glideRowIntoView: (String, Int, Int, Float, Float) -> Unit = remember(
         coroutineScope,
         hubListState,
         shelfRowStates,
         scrollTracker,
         shelfStartMarginPx,
         shelfEndMarginPx,
-        cardWidthPx,
-        slotStridePx,
-        verticalPivotPx,
+        firstRowTopPivotPx,
     ) {
-        { sub, shelfIndex, cardIndex ->
+        { rowKey, shelfRowIndex, cardIndex, cardW, strideW ->
             val nowMs = SystemClock.uptimeMillis()
             val effectiveRepeat = if (nowMs - scrollTracker.lastNavEventAtMs <= 120L) {
                 scrollTracker.lastNavRepeatCount
             } else {
                 0
             }
+            val lazyColumnIndex = shelfRowIndex + 1
 
-            val verticalChanged = scrollTracker.lastVerticalShelfIndex != shelfIndex
+            val verticalChanged = scrollTracker.lastVerticalShelfIndex != lazyColumnIndex
             val verticalElapsedMs = if (verticalChanged && scrollTracker.lastVerticalMoveAtMs > 0L) {
                 nowMs - scrollTracker.lastVerticalMoveAtMs
             } else {
                 Long.MAX_VALUE
             }
             if (verticalChanged) {
-                scrollTracker.lastVerticalShelfIndex = shelfIndex
+                scrollTracker.lastVerticalShelfIndex = lazyColumnIndex
                 scrollTracker.lastVerticalMoveAtMs = nowMs
             }
             val verticalScrollMode = resolveHorizontalScrollMode(
@@ -825,43 +937,51 @@ fun VodBrowseScreen(
                     }
                 }
                 val layoutInfo = hubListState.layoutInfo
-                val targetInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == shelfIndex }
+                val vpHeight = (if (hubViewportHeightPx > 0) hubViewportHeightPx else (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset)).toFloat()
+                val targetInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.index == lazyColumnIndex }
                 if (targetInfo != null) {
                     applyVerticalDelta(
-                        computeVerticalShelfPivotDelta(
+                        computeCenteredShelfVerticalDelta(
+                            shelfRowIndex = shelfRowIndex,
                             itemOffsetPx = targetInfo.offset.toFloat(),
+                            itemSizePx = targetInfo.size.toFloat(),
+                            viewportHeightPx = vpHeight,
                             beforeContentPaddingPx = layoutInfo.beforeContentPadding.toFloat(),
-                            targetPivotPx = verticalPivotPx,
+                            firstRowTopPivotPx = firstRowTopPivotPx,
                         ),
                     )
                 } else {
                     withFrameNanos { }
                     val retryLayout = hubListState.layoutInfo
-                    val retryInfo = retryLayout.visibleItemsInfo.firstOrNull { it.index == shelfIndex }
+                    val retryVp = (if (hubViewportHeightPx > 0) hubViewportHeightPx else (retryLayout.viewportEndOffset - retryLayout.viewportStartOffset)).toFloat()
+                    val retryInfo = retryLayout.visibleItemsInfo.firstOrNull { it.index == lazyColumnIndex }
                     if (retryInfo != null) {
                         applyVerticalDelta(
-                            computeVerticalShelfPivotDelta(
+                            computeCenteredShelfVerticalDelta(
+                                shelfRowIndex = shelfRowIndex,
                                 itemOffsetPx = retryInfo.offset.toFloat(),
+                                itemSizePx = retryInfo.size.toFloat(),
+                                viewportHeightPx = retryVp,
                                 beforeContentPaddingPx = retryLayout.beforeContentPadding.toFloat(),
-                                targetPivotPx = verticalPivotPx,
+                                firstRowTopPivotPx = firstRowTopPivotPx,
                             ),
                         )
                     } else {
-                        runCatching { hubListState.scrollToItem(shelfIndex) }
+                        runCatching { hubListState.scrollToItem(lazyColumnIndex) }
                     }
                 }
             }
 
             if (cardIndex >= 0) {
-                val rowState = shelfRowStates[sub] ?: return@remember
-                val sameRowStep = scrollTracker.lastHorizontalSub == sub &&
+                val rowState = shelfRowStates[rowKey] ?: return@remember
+                val sameRowStep = scrollTracker.lastHorizontalRowKey == rowKey &&
                     scrollTracker.lastHorizontalCardIndex != cardIndex
                 val elapsedMs = if (sameRowStep && scrollTracker.lastHorizontalMoveAtMs > 0L) {
                     nowMs - scrollTracker.lastHorizontalMoveAtMs
                 } else {
                     Long.MAX_VALUE
                 }
-                scrollTracker.lastHorizontalSub = sub
+                scrollTracker.lastHorizontalRowKey = rowKey
                 scrollTracker.lastHorizontalCardIndex = cardIndex
                 scrollTracker.lastHorizontalMoveAtMs = nowMs
                 val scrollMode = resolveHorizontalScrollMode(
@@ -869,8 +989,8 @@ fun VodBrowseScreen(
                     elapsedSinceLastMoveMs = elapsedMs,
                 )
 
-                horizontalScrollJobs[sub]?.cancel()
-                horizontalScrollJobs[sub] = coroutineScope.launch {
+                horizontalScrollJobs[rowKey]?.cancel()
+                horizontalScrollJobs[rowKey] = coroutineScope.launch {
                     fun computeDeltaForRow(): Pair<Float, Boolean> {
                         val rowLayout = rowState.layoutInfo
                         val visibleItems = rowLayout.visibleItemsInfo
@@ -889,8 +1009,8 @@ fun VodBrowseScreen(
                             visibleItemSizePx = cardInfo?.size?.toFloat(),
                             anchorIndex = anchor.index,
                             anchorStartPx = anchor.offset.toFloat() + beforePad,
-                            slotStridePx = slotStridePx,
-                            defaultItemSizePx = cardWidthPx,
+                            slotStridePx = strideW,
+                            defaultItemSizePx = cardW,
                             containerSizePx = containerSize,
                             startMarginPx = shelfStartMarginPx,
                             endMarginPx = shelfEndMarginPx,
@@ -925,15 +1045,12 @@ fun VodBrowseScreen(
         }
     }
 
-    val activeShelfForSeeAll = uiState.activeShelfSubcategory
-        ?.takeIf { sub -> visibleShelves.any { it.subcategory == sub } }
-        ?: visibleShelves.firstOrNull()?.subcategory
-        ?: VodSubcategory.defaultFor(kind)
-    val shelfZeroTarget: FocusRequester = visibleShelves.firstOrNull()
-        ?.let(::resolveShelfTargetRequester)
-        ?: filterButtonRequester
+    val firstHubRowTarget: FocusRequester = hubRows.firstOrNull()
+        ?.let(::resolveHubRowTargetRequester)
+        ?: emptyResetRowsRequester
     val sharedHeaderDownTarget: FocusRequester? = when {
-        uiState.browseMode == VodBrowseMode.SHELF_HUB -> shelfZeroTarget
+        uiState.browseMode == VodBrowseMode.SHELF_HUB && heroItems.isNotEmpty() -> heroPlayRequester
+        uiState.browseMode == VodBrowseMode.SHELF_HUB -> firstHubRowTarget
         focused != null -> heroPlayRequester
         uiState.items.isNotEmpty() -> visibleEntryMediaKey?.let { posterRequesters[it] } ?: restorePosterRequester
         uiState.errorMessage != null -> errorRetryRequester
@@ -941,12 +1058,13 @@ fun VodBrowseScreen(
         else -> contentFocusRequester
     }
     val headerNeedsEntryRequester = if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
-        visibleShelves.isEmpty()
+        hubRows.isEmpty() && heroItems.isEmpty()
     } else {
         entryOnHeader
     }
     val filterLeftTarget = when {
-        uiState.browseMode == VodBrowseMode.SHELF_HUB && immediateHeroItem != null -> heroSeeAllRequester
+        uiState.browseMode == VodBrowseMode.SHELF_HUB && heroItems.size > 1 -> heroDotsRequester
+        uiState.browseMode == VodBrowseMode.SHELF_HUB && activeHeroItem != null -> heroInfoRequester
         else -> railFocusRequester
     }
 
@@ -977,391 +1095,284 @@ fun VodBrowseScreen(
                 }
             },
     ) {
-        // Tall seamless hero backdrop (single keyed layer: zero stacking/overlap during fast holds)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(if (uiState.browseMode == VodBrowseMode.SHELF_HUB) 0.64f else 0.56f)
-                .align(Alignment.TopCenter),
-        ) {
-            key(activeBackdropUrl) {
-                var backdropReady by remember(activeBackdropUrl) { mutableStateOf(false) }
-                val backdropAlpha by animateFloatAsState(
-                    targetValue = if (backdropReady) 1f else 0f,
-                    animationSpec = tween(durationMillis = 160, easing = CinematicGlass.SmoothDecelEasing),
-                    label = "vodBrowseBackdropAlpha",
+        // Grid-mode-only static backdrop layer (Shelf Hub scrolls its Trending Hero inside LazyColumn Item 0)
+        if (uiState.browseMode == VodBrowseMode.GRID) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .fillMaxHeight(0.56f)
+                    .align(Alignment.TopCenter),
+            ) {
+                key(activeBackdropUrl) {
+                    var backdropReady by remember(activeBackdropUrl) { mutableStateOf(false) }
+                    val backdropAlpha by animateFloatAsState(
+                        targetValue = if (backdropReady) 1f else 0f,
+                        animationSpec = tween(durationMillis = 160, easing = CinematicGlass.SmoothDecelEasing),
+                        label = "vodBrowseBackdropAlpha",
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(CinematicGlass.ObsidianGround),
+                    ) {
+                        val backdropRequest = rememberBrowseBackdropImageRequest(activeBackdropUrl)
+                        if (backdropRequest != null) {
+                            AsyncImage(
+                                model = backdropRequest,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                filterQuality = FilterQuality.Medium,
+                                alignment = Alignment.TopEnd,
+                                onSuccess = { backdropReady = true },
+                                onError = { backdropReady = false },
+                                modifier = Modifier
+                                    .fillMaxWidth(0.80f)
+                                    .fillMaxHeight()
+                                    .align(Alignment.TopEnd)
+                                    .graphicsLayer { alpha = backdropAlpha },
+                            )
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                0.00f to CinematicGlass.ObsidianGround,
+                                0.22f to CinematicGlass.ObsidianGround.copy(alpha = 0.96f),
+                                0.40f to CinematicGlass.ObsidianGround.copy(alpha = 0.78f),
+                                0.58f to CinematicGlass.ObsidianGround.copy(alpha = 0.34f),
+                                0.76f to CinematicGlass.ObsidianGround.copy(alpha = 0.08f),
+                                1.00f to Color.Transparent,
+                            ),
+                        ),
                 )
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(CinematicGlass.ObsidianGround),
-                ) {
-                    val backdropRequest = rememberBrowseBackdropImageRequest(activeBackdropUrl)
-                    if (backdropRequest != null) {
-                        AsyncImage(
-                            model = backdropRequest,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            filterQuality = FilterQuality.Medium,
-                            alignment = Alignment.TopEnd,
-                            onSuccess = { backdropReady = true },
-                            onError = { backdropReady = false },
-                            modifier = Modifier
-                                .fillMaxWidth(0.80f)
-                                .fillMaxHeight()
-                                .align(Alignment.TopEnd)
-                                .graphicsLayer { alpha = backdropAlpha },
-                        )
-                    }
-                }
+                        .background(
+                            Brush.verticalGradient(
+                                0.00f to CinematicGlass.ObsidianGround.copy(alpha = 0.32f),
+                                0.18f to Color.Transparent,
+                                0.38f to CinematicGlass.ObsidianGround.copy(alpha = 0.22f),
+                                0.58f to CinematicGlass.ObsidianGround.copy(alpha = 0.58f),
+                                0.74f to CinematicGlass.ObsidianGround.copy(alpha = 0.80f),
+                                0.88f to CinematicGlass.ObsidianGround.copy(alpha = 0.95f),
+                                1.00f to CinematicGlass.ObsidianGround,
+                            ),
+                        ),
+                )
             }
-            // Smooth left-side horizontal obsidian scrim for crisp text legibility
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            0.00f to CinematicGlass.ObsidianGround,
-                            0.22f to CinematicGlass.ObsidianGround.copy(alpha = 0.96f),
-                            0.40f to CinematicGlass.ObsidianGround.copy(alpha = 0.78f),
-                            0.58f to CinematicGlass.ObsidianGround.copy(alpha = 0.34f),
-                            0.76f to CinematicGlass.ObsidianGround.copy(alpha = 0.08f),
-                            1.00f to Color.Transparent,
-                        ),
-                    ),
-            )
-            // Silky tall multi-stop vertical obsidian fade (zero harsh cut line)
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.00f to CinematicGlass.ObsidianGround.copy(alpha = 0.32f),
-                            0.18f to Color.Transparent,
-                            0.38f to CinematicGlass.ObsidianGround.copy(alpha = 0.22f),
-                            0.58f to CinematicGlass.ObsidianGround.copy(alpha = 0.58f),
-                            0.74f to CinematicGlass.ObsidianGround.copy(alpha = 0.80f),
-                            0.88f to CinematicGlass.ObsidianGround.copy(alpha = 0.95f),
-                            1.00f to CinematicGlass.ObsidianGround,
-                        ),
-                    ),
-            )
         }
 
         if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
-            // Mode A: Hybrid Locked Pinned Upper Showcase (214.dp) + Lower Zero-Bounce Shelf Viewport
-            // Only query rowState visibleItemsInfo when focus is on the NavigationRail (zero scroll-frame recompositions while browsing)
-            val hubEntryTarget = remember(
-                visibleShelves,
-                visibleHubKeys,
-                uiState.activeShelfSubcategory,
-                isRailFocused,
-            ) {
-                val visibleCardKeysByShelf = if (isRailFocused) {
-                    visibleShelves.associate { shelf ->
-                        val rowState = shelfRowStates[shelf.subcategory]
-                        val prefix = "${shelf.subcategory.name}:"
-                        shelf.subcategory to rowState?.layoutInfo?.visibleItemsInfo
-                            ?.mapNotNull { info ->
-                                val rawKey = info.key as? String ?: return@mapNotNull null
-                                if (rawKey.startsWith(prefix)) rawKey.removePrefix(prefix) else null
-                            }
-                            .orEmpty()
-                    }
-                } else {
-                    emptyMap()
-                }
-                resolveHubContentEntryTarget(
-                    shelves = visibleShelves,
-                    visibleShelfKeys = visibleHubKeys,
-                    activeShelfSubcategory = uiState.activeShelfSubcategory,
-                    visibleCardKeysByShelf = visibleCardKeysByShelf,
-                )
-            }
+            val allRowsDisabled = !uiState.browseRowsConfig.hasAnyEnabled
+            val allRowsEmptyAfterLoad = !allRowsDisabled &&
+                hubRows.isEmpty() &&
+                !uiState.isLoading &&
+                heroItems.isEmpty()
 
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onSizeChanged { hubViewportHeightPx = it.height }
                     .focusProperties { canFocus = !isOverlayOpen }
                     .onFocusChanged { focusState ->
                         hasStageFocus = focusState.hasFocus
                     },
             ) {
-                // Strictly locked pinned upper showcase (214.dp total; fixed-height slots prevent 1px bounce)
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(214.dp)
-                        .padding(start = VOD_HUB_CONTENT_START_DP.dp, top = 24.dp, end = 24.dp),
-                ) {
-                    val hero = immediateHeroItem
-                    val hasWatchlistBtn = hero != null && hero.tmdbId > 0L
-
-                    // Eyebrow slot (16.dp fixed)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.62f)
-                            .height(16.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        Text(
-                            text = if (kind == VodCatalogKind.MOVIES) "MOVIES" else "TV SERIES",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                letterSpacing = 1.6.sp,
-                            ),
-                            color = Color.White.copy(alpha = 0.56f),
-                            maxLines = 1,
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    // Title / ClearLogo slot (46.dp fixed)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.62f)
-                            .height(46.dp),
-                        contentAlignment = Alignment.BottomStart,
-                    ) {
-                        if (hero != null) {
-                            SpotlightTitleOrClearLogo(
-                                title = hero.title,
-                                clearLogoUrl = activeClearLogoUrl,
-                                maxLogoHeightDp = 42,
-                                titleFontSizeSp = 21,
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    // Metadata slot (18.dp fixed)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(0.62f)
-                            .height(18.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (hero != null) {
-                            val metadataParts = buildList {
-                                hero.yearLabel?.let(::add)
-                                hero.ratingLabel?.let(::add)
-                                add(activeShelfForSeeAll.label)
-                                if (hero.genreNames.isNotEmpty()) {
-                                    add(hero.genreNames.take(2).joinToString(", "))
-                                }
-                            }
-                            if (metadataParts.isNotEmpty()) {
-                                Text(
-                                    text = metadataParts.joinToString("  •  "),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontSize = 12.5.sp,
-                                        letterSpacing = 0.2.sp,
-                                    ),
-                                    color = Color(0xFF9AA0AC),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(5.dp))
-
-                    // Overview slot (34.dp fixed, 2 lines max)
-                    Box(
-                        modifier = Modifier
-                            .widthIn(max = 480.dp)
-                            .height(34.dp),
-                        contentAlignment = Alignment.TopStart,
-                    ) {
-                        if (hero != null && hero.overview.isNotBlank()) {
-                            Text(
-                                text = hero.overview,
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 16.5.sp,
-                                ),
-                                color = Color(0xD8F2F4F7),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(11.dp))
-
-                    // Action plane (36.dp fixed at exact y = 164.dp; right 156.dp reserved for Filter + Search cluster)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .padding(end = 156.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (hero != null) {
-                            val isInWatchlist = hero.mediaKey in uiState.favoriteKeys
-                            CinematicPrimaryPillButton(
-                                label = if (uiState.isResolvingDetail) "Opening..." else "Play",
-                                icon = Icons.Rounded.PlayArrow,
-                                onClick = { viewModel.onSpotlightPlayClicked(hero) },
-                                height = 36.dp,
-                                modifier = Modifier
-                                    .focusRequester(heroPlayRequester)
-                                    .focusProperties {
-                                        left = railFocusRequester
-                                        right = if (hasWatchlistBtn) heroWatchlistRequester else heroInfoRequester
-                                        up = FocusRequester.Cancel
-                                        down = shelfZeroTarget
-                                    },
-                            )
-                            if (hasWatchlistBtn) {
-                                CinematicGlassPillButton(
-                                    label = "Watchlist",
-                                    leadingIcon = if (isInWatchlist) Icons.Rounded.Check else Icons.Rounded.Add,
-                                    isSelected = isInWatchlist,
-                                    onClick = { viewModel.toggleWatchlist(hero) },
-                                    height = 36.dp,
-                                    modifier = Modifier
-                                        .focusRequester(heroWatchlistRequester)
-                                        .focusProperties {
-                                            left = heroPlayRequester
-                                            right = heroInfoRequester
-                                            up = FocusRequester.Cancel
-                                            down = shelfZeroTarget
-                                        },
-                                )
-                            }
-                            CinematicGlassPillButton(
-                                label = "Info",
-                                leadingIcon = Icons.Rounded.Info,
-                                onClick = { viewModel.onPosterClicked(hero) },
-                                height = 36.dp,
-                                modifier = Modifier
-                                    .focusRequester(heroInfoRequester)
-                                    .focusProperties {
-                                        left = if (hasWatchlistBtn) heroWatchlistRequester else heroPlayRequester
-                                        right = heroSeeAllRequester
-                                        up = FocusRequester.Cancel
-                                        down = shelfZeroTarget
-                                    },
-                            )
-                            CinematicGlassPillButton(
-                                label = "See All ${activeShelfForSeeAll.label}",
-                                leadingIcon = Icons.AutoMirrored.Rounded.ArrowForward,
-                                onClick = { openSeeAllSafely(activeShelfForSeeAll) },
-                                height = 36.dp,
-                                modifier = Modifier
-                                    .focusRequester(heroSeeAllRequester)
-                                    .focusProperties {
-                                        left = heroInfoRequester
-                                        right = filterButtonRequester
-                                        up = FocusRequester.Cancel
-                                        down = shelfZeroTarget
-                                    },
-                            )
-                        }
-                    }
-                }
-
-                // Lower Shelf Viewport (transparent background so tall hero gradient dissolves seamlessly)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                ) {
+                if (allRowsDisabled || allRowsEmptyAfterLoad) {
+                    VodEmptyBrowseRowsState(
+                        kind = kind,
+                        allDisabled = allRowsDisabled,
+                        resetFocusRequester = emptyResetRowsRequester,
+                        contentFocusRequester = if (hubRows.isEmpty()) contentFocusRequester else null,
+                        railFocusRequester = railFocusRequester,
+                        upFocusRequester = filterButtonRequester,
+                        onResetDefaults = viewModel::resetBrowseRowsToDefault,
+                        onOpenSettings = onOpenSettings,
+                    )
+                } else {
                     CompositionLocalProvider(LocalBringIntoViewSpec provides VodNoOpBringIntoViewSpec) {
                         LazyColumn(
                             state = hubListState,
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(top = 8.dp, bottom = 140.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(top = 0.dp, bottom = 160.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
+                            // Item 0: Scrollable Auto-Cycling Trending Hero Carousel (scrolls completely off-screen on DPAD_DOWN)
+                            item(
+                                key = "vod_trending_hero",
+                                contentType = "vod_trending_hero",
+                            ) {
+                                VodTrendingHeroCarousel(
+                                    kind = kind,
+                                    heroItems = heroItems,
+                                    activeIndex = heroSlideIndex,
+                                    clearLogoUrl = activeHeroItem?.let { uiState.heroClearLogos[it.mediaKey] },
+                                    isResolvingDetail = uiState.isResolvingDetail,
+                                    playRequester = heroPlayRequester,
+                                    infoRequester = heroInfoRequester,
+                                    dotsRequester = heroDotsRequester,
+                                    contentFocusRequester = if (hubRows.isEmpty() && heroItems.isNotEmpty()) contentFocusRequester else null,
+                                    railFocusRequester = railFocusRequester,
+                                    filterFocusRequester = filterButtonRequester,
+                                    downTarget = firstHubRowTarget,
+                                    onHeroFocusChanged = { focusedNow ->
+                                        isHeroFocused = focusedNow
+                                        if (focusedNow) {
+                                            focusedHubRowKey = null
+                                            focusedShelfSubcategory = null
+                                            scrollToHeroTop()
+                                        }
+                                    },
+                                    onStepSlide = { delta ->
+                                        heroSlideIndex = nextHeroCarouselIndex(
+                                            currentIndex = heroSlideIndex,
+                                            itemCount = heroItems.size,
+                                            delta = delta,
+                                        )
+                                    },
+                                    onPlayHero = { item -> viewModel.onSpotlightPlayClicked(item) },
+                                    onInfoHero = { item -> viewModel.onPosterClicked(item) },
+                                )
+                            }
+
+                            // Items 1..N: Ordered shelves (Trending Today -> Continue Watching -> Streaming Providers -> Genres)
                             lazyListItemsIndexed(
-                                items = visibleShelves,
-                                key = { _, shelf -> "shelf:${shelf.subcategory.name}" },
-                                contentType = { _, _ -> "vod_shelf_row" },
-                            ) { shelfIndex, shelf ->
-                                val rowState = shelfRowStates.getOrPut(shelf.subcategory) { LazyListState() }
-                                val prevShelfVisible = shelfIndex > 0 &&
-                                    "shelf:${visibleShelves[shelfIndex - 1].subcategory.name}" in visibleHubKeys
-                                val nextShelfVisible = shelfIndex < visibleShelves.lastIndex &&
-                                    "shelf:${visibleShelves[shelfIndex + 1].subcategory.name}" in visibleHubKeys
+                                items = hubRows,
+                                key = { _, row -> row.rowKey },
+                                contentType = { _, row ->
+                                    if (row is VodHubRow.ContinueWatching) "vod_cw_row" else "vod_shelf_row"
+                                },
+                            ) { shelfRowIndex, row ->
+                                val prevRowVisible = shelfRowIndex > 0 && hubRows[shelfRowIndex - 1].rowKey in visibleHubKeys
+                                val nextRowVisible = shelfRowIndex < hubRows.lastIndex && hubRows[shelfRowIndex + 1].rowKey in visibleHubKeys
                                 val upTarget: FocusRequester? = when {
-                                    shelfIndex == 0 -> if (immediateHeroItem != null) {
-                                        heroPlayRequester
-                                    } else {
-                                        filterButtonRequester
-                                    }
-                                    prevShelfVisible -> resolveShelfTargetRequester(visibleShelves[shelfIndex - 1])
+                                    shelfRowIndex == 0 -> if (activeHeroItem != null) heroPlayRequester else filterButtonRequester
+                                    prevRowVisible -> resolveHubRowTargetRequester(hubRows[shelfRowIndex - 1])
                                     else -> null
                                 }
-                                val downTarget: FocusRequester? = if (nextShelfVisible) {
-                                    resolveShelfTargetRequester(visibleShelves[shelfIndex + 1])
+                                val downTarget: FocusRequester? = if (nextRowVisible) {
+                                    resolveHubRowTargetRequester(hubRows[shelfRowIndex + 1])
                                 } else {
                                     null
                                 }
-                                val loadReq = shelfLoadingRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
-                                val seeAllReq = shelfSeeAllRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
+                                val rowState = shelfRowStates.getOrPut(row.rowKey) { LazyListState() }
 
-                                val entryCardMediaKey = (hubEntryTarget as? HubContentEntryTarget.Card)
-                                    ?.takeIf { it.subcategory == shelf.subcategory }
-                                    ?.mediaKey
-                                val isEntryLoadingShelf = hubEntryTarget is HubContentEntryTarget.LoadingShelf &&
-                                    hubEntryTarget.subcategory == shelf.subcategory
+                                when (row) {
+                                    is VodHubRow.ContinueWatching -> {
+                                        VodContinueWatchingHubRow(
+                                            rowKey = row.rowKey,
+                                            items = row.items,
+                                            rowState = rowState,
+                                            isRailFocused = isRailFocused,
+                                            contentFocusRequester = if (shelfRowIndex == 0) contentFocusRequester else null,
+                                            railFocusRequester = railFocusRequester,
+                                            upTarget = upTarget,
+                                            downTarget = downTarget,
+                                            cardRequesterFor = { item ->
+                                                shelfCardRequesters.getOrPut(row.rowKey to item.mediaKey) { FocusRequester() }
+                                            },
+                                            onRowFocusChanged = { hasFocus ->
+                                                if (hasFocus) {
+                                                    focusedHubRowKey = row.rowKey
+                                                    focusedShelfSubcategory = null
+                                                } else if (focusedHubRowKey == row.rowKey) {
+                                                    focusedHubRowKey = null
+                                                }
+                                            },
+                                            onCardFocused = { cardIndex, item ->
+                                                lastStageFocusedMediaKey = item.mediaKey
+                                                glideRowIntoView(row.rowKey, shelfRowIndex, cardIndex, cwWidthPx, cwSlotStridePx)
+                                            },
+                                            onCardClicked = viewModel::onContinueWatchingClicked,
+                                            onQuickActions = { cardReq, item ->
+                                                lastQuickActionRequester = cardReq
+                                                quickActionSubcategory = null
+                                                quickActionContinueWatchingKey = item.mediaKey
+                                                quickActionItem = item.toPosterItem()
+                                            },
+                                        )
+                                    }
 
-                                VodHubShelfRow(
-                                    shelf = shelf,
-                                    shelfIndex = shelfIndex,
-                                    rowState = rowState,
-                                    hasRealDebridToken = uiState.hasRealDebridToken,
-                                    watchedKeys = uiState.watchedKeys,
-                                    unwatchedEpisodeCounts = uiState.unwatchedEpisodeCounts,
-                                    isRailFocused = isRailFocused,
-                                    isActiveShelf = shelf.subcategory == activeShelfForSeeAll,
-                                    anyShelfFocused = focusedShelfSubcategory != null,
-                                    entryCardMediaKey = entryCardMediaKey,
-                                    isEntryLoadingShelf = isEntryLoadingShelf,
-                                    contentFocusRequester = contentFocusRequester,
-                                    railFocusRequester = railFocusRequester,
-                                    upTarget = upTarget,
-                                    downTarget = downTarget,
-                                    loadingRequester = loadReq,
-                                    seeAllRequester = seeAllReq,
-                                    cardRequesterFor = { item ->
-                                        shelfCardRequesters.getOrPut(shelf.subcategory to item.mediaKey) {
-                                            FocusRequester()
+                                    is VodHubRow.CatalogShelf -> {
+                                        val shelf = row.shelf
+                                        val loadReq = shelfLoadingRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
+                                        val seeAllReq = shelfSeeAllRequesters.getOrPut(shelf.subcategory) { FocusRequester() }
+                                        val shelfIndexInVm = uiState.shelves.indexOfFirst { it.subcategory == shelf.subcategory }
+                                            .coerceAtLeast(0)
+                                        val isEntryRow = shelfRowIndex == 0
+
+                                        val chosenEntryKey = if (isEntryRow && shelf.items.isNotEmpty()) {
+                                            resolveShelfFocusMediaKey(
+                                                items = shelf.items,
+                                                visibleKeys = emptyList(),
+                                                lastFocusedKey = shelf.lastFocusedMediaKey,
+                                            )
+                                        } else {
+                                            null
                                         }
-                                    },
-                                    onShelfFocusChanged = { hasFocus ->
-                                        if (hasFocus) {
-                                            focusedShelfSubcategory = shelf.subcategory
-                                        } else if (focusedShelfSubcategory == shelf.subcategory) {
-                                            focusedShelfSubcategory = null
-                                        }
-                                    },
-                                    onCardFocused = { cardIndex, item ->
-                                        lastStageFocusedMediaKey = item.mediaKey
-                                        viewModel.rememberFocusedShelfItem(shelf.subcategory, item)
-                                        glideShelfIntoView(shelf.subcategory, shelfIndex, cardIndex)
-                                    },
-                                    onUtilityFocused = { indexInRow ->
-                                        glideShelfIntoView(shelf.subcategory, shelfIndex, indexInRow)
-                                    },
-                                    onCardClicked = viewModel::onPosterClicked,
-                                    onQuickActions = { cardReq, item ->
-                                        lastQuickActionRequester = cardReq
-                                        viewModel.rememberFocusedShelfItem(shelf.subcategory, item)
-                                        quickActionItem = item
-                                    },
-                                    onRetryShelf = { viewModel.ensureShelvesLoadedAround(shelfIndex) },
-                                    onLoadNextPage = { viewModel.loadNextPageForShelf(shelf.subcategory) },
-                                    onOpenSeeAll = { openSeeAllSafely(shelf.subcategory) },
-                                )
+
+                                        VodHubShelfRow(
+                                            shelf = shelf,
+                                            rowState = rowState,
+                                            hasRealDebridToken = uiState.hasRealDebridToken,
+                                            watchedKeys = uiState.watchedKeys,
+                                            unwatchedEpisodeCounts = uiState.unwatchedEpisodeCounts,
+                                            isRailFocused = isRailFocused,
+                                            isActiveShelf = focusedHubRowKey == row.rowKey,
+                                            anyShelfFocused = focusedHubRowKey != null,
+                                            entryCardMediaKey = chosenEntryKey,
+                                            isEntryLoadingShelf = isEntryRow && shelf.items.isEmpty(),
+                                            contentFocusRequester = contentFocusRequester,
+                                            railFocusRequester = railFocusRequester,
+                                            upTarget = upTarget,
+                                            downTarget = downTarget,
+                                            loadingRequester = loadReq,
+                                            seeAllRequester = seeAllReq,
+                                            cardRequesterFor = { item ->
+                                                shelfCardRequesters.getOrPut(row.rowKey to item.mediaKey) {
+                                                    FocusRequester()
+                                                }
+                                            },
+                                            onShelfFocusChanged = { hasFocus ->
+                                                if (hasFocus) {
+                                                    focusedHubRowKey = row.rowKey
+                                                    focusedShelfSubcategory = shelf.subcategory
+                                                } else if (focusedHubRowKey == row.rowKey) {
+                                                    focusedHubRowKey = null
+                                                    focusedShelfSubcategory = null
+                                                }
+                                            },
+                                            onCardFocused = { cardIndex, item ->
+                                                lastStageFocusedMediaKey = item.mediaKey
+                                                viewModel.rememberFocusedShelfItem(shelf.subcategory, item)
+                                                glideRowIntoView(row.rowKey, shelfRowIndex, cardIndex, posterWidthPx, posterSlotStridePx)
+                                            },
+                                            onUtilityFocused = { indexInRow ->
+                                                glideRowIntoView(row.rowKey, shelfRowIndex, indexInRow, posterWidthPx, posterSlotStridePx)
+                                            },
+                                            onCardClicked = viewModel::onPosterClicked,
+                                            onQuickActions = { cardReq, item ->
+                                                lastQuickActionRequester = cardReq
+                                                viewModel.rememberFocusedShelfItem(shelf.subcategory, item)
+                                                quickActionSubcategory = shelf.subcategory
+                                                quickActionContinueWatchingKey = null
+                                                quickActionItem = item
+                                            },
+                                            onRetryShelf = { viewModel.ensureShelvesLoadedAround(shelfIndexInVm) },
+                                            onLoadNextPage = { viewModel.loadNextPageForShelf(shelf.subcategory) },
+                                            onOpenSeeAll = { openSeeAllSafely(shelf.subcategory) },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
 
-                    // Subtle left-edge vignette beside the slim 50.dp rail (keeps Slot 0 at 66.dp untouched)
+                    // Subtle left-edge vignette beside the slim 50.dp rail
                     Box(
                         modifier = Modifier
                             .align(Alignment.CenterStart)
@@ -1370,12 +1381,36 @@ fun VodBrowseScreen(
                             .focusProperties { canFocus = false }
                             .background(
                                 Brush.horizontalGradient(
-                                    0.00f to CinematicGlass.ObsidianGround.copy(alpha = 0.78f),
-                                    0.68f to CinematicGlass.ObsidianGround.copy(alpha = 0.24f),
+                                    0.00f to CinematicGlass.ObsidianGround.copy(alpha = 0.72f),
+                                    0.68f to CinematicGlass.ObsidianGround.copy(alpha = 0.20f),
                                     1.00f to Color.Transparent,
                                 ),
                             ),
                     )
+                }
+
+                // Quiet low-contrast bottom-right quick-action hint while browsing shelves
+                if (focusedHubRowKey != null && !isOverlayOpen && !isRailFocused && hubRows.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 24.dp, bottom = 14.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color(0xB30D1015))
+                            .border(1.dp, Color(0x1CFFFFFF), RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                            .focusProperties { canFocus = false },
+                    ) {
+                        Text(
+                            text = "Hold OK for options",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                letterSpacing = 0.2.sp,
+                            ),
+                            color = Color.White.copy(alpha = 0.56f),
+                            maxLines = 1,
+                        )
+                    }
                 }
             }
         } else {
@@ -1634,7 +1669,7 @@ fun VodBrowseScreen(
                                     showDebridBadge = uiState.hasRealDebridToken,
                                     isWatched = isWatched,
                                     newEpisodeCount = newEpCount,
-                                    showCaptionBelow = true,
+                                    showCaptionBelow = false,
                                     modifier = Modifier
                                         .focusRequester(posterRequester)
                                         .then(
@@ -1669,6 +1704,8 @@ fun VodBrowseScreen(
                                     onQuickActions = {
                                         lastQuickActionRequester = posterRequester
                                         viewModel.rememberFocusedItem(item)
+                                        quickActionSubcategory = uiState.seeAllSubcategory
+                                        quickActionContinueWatchingKey = null
                                         quickActionItem = item
                                     },
                                 )
@@ -1733,6 +1770,8 @@ fun VodBrowseScreen(
 
         // Single persistent Filter + Search cluster mounted outside the mode switch so
         // `filterButtonRequester` never unmounts during SHELF_HUB <-> GRID transitions.
+        // In SHELF_HUB it scrolls off cleanly with the Hero carousel.
+        val clusterHidden = uiState.browseMode == VodBrowseMode.SHELF_HUB && isScrolledBelowHero
         ObsidianFilterSearchCluster(
             hasActiveFilter = hasActiveFilter,
             hasActiveSearch = hasActiveSearch,
@@ -1751,10 +1790,19 @@ fun VodBrowseScreen(
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .padding(
-                    top = if (uiState.browseMode == VodBrowseMode.SHELF_HUB) 164.dp else 12.dp,
-                    end = if (uiState.browseMode == VodBrowseMode.SHELF_HUB) 24.dp else 24.dp + headerEndPadding,
+                    top = 12.dp,
+                    end = 24.dp + headerEndPadding,
                 )
-                .focusProperties { canFocus = !isOverlayOpen },
+                .graphicsLayer {
+                    if (uiState.browseMode == VodBrowseMode.SHELF_HUB) {
+                        translationY = -heroScrollOffsetPx.toFloat()
+                        alpha = if (clusterHidden) 0f else (1f - (heroScrollOffsetPx / 120f)).coerceIn(0f, 1f)
+                    } else {
+                        translationY = 0f
+                        alpha = 1f
+                    }
+                }
+                .focusProperties { canFocus = !isOverlayOpen && !clusterHidden },
         )
 
         // Slide-over Obsidian Filter Drawer (reuses Phase 16 Settings hairline controls)
@@ -1945,6 +1993,15 @@ fun VodBrowseScreen(
             } else {
                 "Search TV series..."
             },
+            trendingSuggestions = uiState.trendingSearchChips,
+            trendingSectionLabel = if (kind == VodCatalogKind.MOVIES) {
+                "Trending Movies"
+            } else {
+                "Trending TV Series"
+            },
+            onSuggestionSelected = { suggestion ->
+                viewModel.submitSearchQueryImmediate(suggestion)
+            },
             onQueryChange = viewModel::updateSearchQuery,
             onClear = viewModel::clearSearchQuery,
             onDismiss = { isSearchOverlayOpen = false },
@@ -1958,6 +2015,8 @@ fun VodBrowseScreen(
             }
             val isWatched = item.tmdbId > 0L && watchedKey in uiState.watchedKeys
             val isInWatchlist = item.mediaKey in uiState.favoriteKeys
+            val targetSub = quickActionSubcategory
+            val cwKey = quickActionContinueWatchingKey
             VodQuickActionsSheet(
                 target = VodQuickActionTarget(
                     tmdbId = item.tmdbId,
@@ -1970,16 +2029,38 @@ fun VodBrowseScreen(
                     rawRating = item.rawRating,
                     stremioId = item.stremioId,
                     stremioAddonId = item.stremioAddonId,
-                    isResume = item.progressFraction > 0.01f,
+                    continueWatchingMediaKey = cwKey,
+                    isResume = item.progressFraction > 0.01f || cwKey != null,
                 ),
                 isWatched = isWatched,
                 isInWatchlist = isInWatchlist,
+                playNowLabel = "Play Now",
+                detailsLabel = "Details",
+                watchlistAddLabel = "+ Watchlist",
+                seeAllRowLabel = targetSub?.let { "See All ${it.label}" },
+                onSeeAllRow = targetSub?.let { sub ->
+                    { openSeeAllSafely(sub) }
+                },
+                onOpenFilter = {
+                    drawerRestoreTarget = lastQuickActionRequester ?: filterButtonRequester
+                    isFilterDrawerOpen = true
+                },
+                onOpenSearch = {
+                    isSearchOverlayOpen = true
+                },
+                onRemoveFromContinueWatching = cwKey?.let { key ->
+                    { viewModel.removeContinueWatching(key) }
+                },
                 onPlayBestSource = { viewModel.onSpotlightPlayClicked(item) },
                 onChooseSource = { viewModel.onChooseSourceClicked(item) },
                 onOpenDetails = { viewModel.onPosterClicked(item) },
                 onToggleWatched = { viewModel.toggleWatched(item) },
                 onToggleWatchlist = { viewModel.toggleWatchlist(item) },
-                onDismiss = { quickActionItem = null },
+                onDismiss = {
+                    quickActionItem = null
+                    quickActionSubcategory = null
+                    quickActionContinueWatchingKey = null
+                },
             )
         }
 
@@ -1996,10 +2077,496 @@ fun VodBrowseScreen(
     }
 }
 
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun VodTrendingHeroCarousel(
+    kind: VodCatalogKind,
+    heroItems: List<VodPosterItem>,
+    activeIndex: Int,
+    clearLogoUrl: String?,
+    isResolvingDetail: Boolean,
+    playRequester: FocusRequester,
+    infoRequester: FocusRequester,
+    dotsRequester: FocusRequester,
+    contentFocusRequester: FocusRequester?,
+    railFocusRequester: FocusRequester,
+    filterFocusRequester: FocusRequester,
+    downTarget: FocusRequester,
+    onHeroFocusChanged: (Boolean) -> Unit,
+    onStepSlide: (Int) -> Unit,
+    onPlayHero: (VodPosterItem) -> Unit,
+    onInfoHero: (VodPosterItem) -> Unit,
+) {
+    val safeIndex = if (heroItems.isNotEmpty()) activeIndex.coerceIn(0, heroItems.lastIndex) else 0
+    val hero = heroItems.getOrNull(safeIndex)
+    var isDotsFocused by remember { mutableStateOf(false) }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(316.dp)
+            .onFocusChanged { focusState ->
+                onHeroFocusChanged(focusState.hasFocus)
+            },
+    ) {
+        // Full-bleed 1920x1080 hero artwork (FilterQuality.Medium, single keyed layer)
+        val backdropUrl = hero?.backdropUrl ?: hero?.posterUrl
+        key(backdropUrl) {
+            var backdropReady by remember(backdropUrl) { mutableStateOf(false) }
+            val backdropAlpha by animateFloatAsState(
+                targetValue = if (backdropReady) 1f else 0f,
+                animationSpec = tween(durationMillis = 220, easing = CinematicGlass.SmoothDecelEasing),
+                label = "heroCarouselBackdropAlpha",
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinematicGlass.ObsidianGround),
+            ) {
+                val backdropRequest = rememberBrowseBackdropImageRequest(backdropUrl)
+                if (backdropRequest != null) {
+                    AsyncImage(
+                        model = backdropRequest,
+                        contentDescription = hero?.title,
+                        contentScale = ContentScale.Crop,
+                        filterQuality = FilterQuality.Medium,
+                        alignment = Alignment.TopEnd,
+                        onSuccess = { backdropReady = true },
+                        onError = { backdropReady = false },
+                        modifier = Modifier
+                            .fillMaxWidth(0.84f)
+                            .fillMaxHeight()
+                            .align(Alignment.TopEnd)
+                            .graphicsLayer { alpha = backdropAlpha },
+                    )
+                }
+            }
+        }
+
+        // Left horizontal obsidian scrim
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.00f to CinematicGlass.ObsidianGround,
+                        0.22f to CinematicGlass.ObsidianGround.copy(alpha = 0.96f),
+                        0.42f to CinematicGlass.ObsidianGround.copy(alpha = 0.72f),
+                        0.62f to CinematicGlass.ObsidianGround.copy(alpha = 0.24f),
+                        0.82f to Color.Transparent,
+                    ),
+                ),
+        )
+        // Bottom vertical obsidian fade blending cleanly into Row 1
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        0.00f to CinematicGlass.ObsidianGround.copy(alpha = 0.30f),
+                        0.22f to Color.Transparent,
+                        0.58f to CinematicGlass.ObsidianGround.copy(alpha = 0.38f),
+                        0.82f to CinematicGlass.ObsidianGround.copy(alpha = 0.84f),
+                        1.00f to CinematicGlass.ObsidianGround,
+                    ),
+                ),
+        )
+
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .padding(start = VOD_HUB_CONTENT_START_DP.dp, end = 24.dp, bottom = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = if (kind == VodCatalogKind.MOVIES) "MOVIES  •  TRENDING TODAY" else "TV SERIES  •  TRENDING TODAY",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.5.sp,
+                ),
+                color = Color.White.copy(alpha = 0.62f),
+                maxLines = 1,
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.58f)
+                    .height(54.dp),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                if (hero != null) {
+                    SpotlightTitleOrClearLogo(
+                        title = hero.title,
+                        clearLogoUrl = clearLogoUrl,
+                        maxLogoHeightDp = 50,
+                        titleFontSizeSp = 28,
+                    )
+                } else {
+                    Text(
+                        text = kind.screenTitle.uppercase(),
+                        style = MaterialTheme.typography.displayMedium.copy(
+                            fontSize = 26.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.8.sp,
+                        ),
+                        color = Color(0xFFF2F4F7),
+                        maxLines = 1,
+                    )
+                }
+            }
+
+            if (hero != null) {
+                val metadataParts = buildList {
+                    hero.yearLabel?.let(::add)
+                    hero.ratingLabel?.let(::add)
+                    if (hero.genreNames.isNotEmpty()) {
+                        add(hero.genreNames.take(2).joinToString(", "))
+                    }
+                }
+                if (metadataParts.isNotEmpty()) {
+                    Text(
+                        text = metadataParts.joinToString("  •  "),
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 12.5.sp,
+                            letterSpacing = 0.2.sp,
+                        ),
+                        color = Color(0xFFAAB0BC),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (hero.overview.isNotBlank()) {
+                    Text(
+                        text = hero.overview,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                        ),
+                        color = Color(0xDDF2F4F7),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 480.dp),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(2.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (hero != null) {
+                        CinematicPrimaryPillButton(
+                            label = if (isResolvingDetail) "Opening..." else "Play",
+                            icon = Icons.Rounded.PlayArrow,
+                            height = 36.dp,
+                            onClick = { onPlayHero(hero) },
+                            modifier = Modifier
+                                .then(
+                                    if (contentFocusRequester != null) {
+                                        Modifier.focusRequester(contentFocusRequester)
+                                    } else {
+                                        Modifier
+                                    },
+                                )
+                                .focusRequester(playRequester)
+                                .focusProperties {
+                                    left = railFocusRequester
+                                    right = infoRequester
+                                    up = filterFocusRequester
+                                    down = downTarget
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (heroItems.size > 1 &&
+                                        keyEvent.type == KeyEventType.KeyDown &&
+                                        keyEvent.key == Key.DirectionUp
+                                    ) {
+                                        false
+                                    } else {
+                                        false
+                                    }
+                                },
+                        )
+                        CinematicGlassPillButton(
+                            label = "Info",
+                            leadingIcon = Icons.Rounded.Info,
+                            height = 36.dp,
+                            onClick = { onInfoHero(hero) },
+                            modifier = Modifier
+                                .focusRequester(infoRequester)
+                                .focusProperties {
+                                    left = playRequester
+                                    right = if (heroItems.size > 1) dotsRequester else filterFocusRequester
+                                    up = filterFocusRequester
+                                    down = downTarget
+                                },
+                        )
+                    }
+                }
+
+                if (heroItems.size > 1) {
+                    val dotsShape = RoundedCornerShape(12.dp)
+                    Surface(
+                        onClick = { onStepSlide(1) },
+                        modifier = Modifier
+                            .focusRequester(dotsRequester)
+                            .focusProperties {
+                                left = infoRequester
+                                right = filterFocusRequester
+                                up = filterFocusRequester
+                                down = downTarget
+                            }
+                            .onFocusChanged { isDotsFocused = it.isFocused }
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (keyEvent.key) {
+                                    Key.DirectionLeft -> {
+                                        onStepSlide(-1)
+                                        true
+                                    }
+                                    Key.DirectionRight -> {
+                                        onStepSlide(1)
+                                        true
+                                    }
+                                    else -> false
+                                }
+                            },
+                        shape = ClickableSurfaceDefaults.shape(shape = dotsShape),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = Color(0x990D1015),
+                            contentColor = Color.White,
+                            focusedContainerColor = Color(0xCC1B1F27),
+                            focusedContentColor = Color.White,
+                        ),
+                        border = ClickableSurfaceDefaults.border(
+                            border = Border(
+                                border = BorderStroke(1.dp, Color(0x26FFFFFF)),
+                                shape = dotsShape,
+                            ),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = dotsShape,
+                            ),
+                        ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            heroItems.forEachIndexed { idx, _ ->
+                                val isActiveDot = idx == safeIndex
+                                Box(
+                                    modifier = Modifier
+                                        .width(if (isActiveDot) 18.dp else 6.dp)
+                                        .height(6.dp)
+                                        .clip(CircleShape)
+                                        .background(
+                                            when {
+                                                isActiveDot -> ObsidianSettingsTokens.SwitchAmber
+                                                isDotsFocused -> Color.White.copy(alpha = 0.56f)
+                                                else -> Color.White.copy(alpha = 0.34f)
+                                            },
+                                        ),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun VodContinueWatchingHubRow(
+    rowKey: String,
+    items: List<VodContinueWatchingItem>,
+    rowState: LazyListState,
+    isRailFocused: Boolean,
+    contentFocusRequester: FocusRequester?,
+    railFocusRequester: FocusRequester,
+    upTarget: FocusRequester?,
+    downTarget: FocusRequester?,
+    cardRequesterFor: (VodContinueWatchingItem) -> FocusRequester,
+    onRowFocusChanged: (Boolean) -> Unit,
+    onCardFocused: (cardIndex: Int, item: VodContinueWatchingItem) -> Unit,
+    onCardClicked: (VodContinueWatchingItem) -> Unit,
+    onQuickActions: (FocusRequester, VodContinueWatchingItem) -> Unit,
+) {
+    var isRowFocused by remember { mutableStateOf(false) }
+    val isRowActive = isRowFocused && !isRailFocused
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onFocusChanged { focusState ->
+                val hasFocus = focusState.hasFocus
+                if (isRowFocused != hasFocus) {
+                    isRowFocused = hasFocus
+                    onRowFocusChanged(hasFocus)
+                }
+            },
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Continue Watching",
+            style = MaterialTheme.typography.titleMedium.copy(
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                letterSpacing = 0.1.sp,
+            ),
+            color = Color(0xFFF2F4F7).copy(alpha = if (isRowActive) 1.0f else 0.78f),
+            maxLines = 1,
+            modifier = Modifier.padding(start = VOD_HUB_CONTENT_START_DP.dp, end = 24.dp),
+        )
+
+        LazyRow(
+            state = rowState,
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = VOD_HUB_CONTENT_START_DP.dp,
+                end = VOD_HUB_SHELF_END_PADDING_DP.dp,
+                top = 6.dp,
+                bottom = 8.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            lazyListItemsIndexed(
+                items = items,
+                key = { _, item -> "cw:${item.mediaKey}" },
+                contentType = { _, _ -> "vod_cw_card" },
+            ) { cardIndex, item ->
+                val cardRequester = cardRequesterFor(item)
+                ContinueWatchingLandscapeCard(
+                    title = item.title,
+                    caption = item.caption,
+                    backdropUrl = item.backdropUrl,
+                    clearLogoUrl = item.clearLogoUrl,
+                    progressFraction = item.progressFraction,
+                    modifier = Modifier
+                        .focusRequester(cardRequester)
+                        .then(
+                            if (cardIndex == 0 && contentFocusRequester != null) {
+                                Modifier.focusRequester(contentFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .focusProperties {
+                            if (cardIndex == 0) left = railFocusRequester
+                            if (upTarget != null) up = upTarget
+                            if (downTarget != null) down = downTarget
+                        }
+                        .onFocusChanged { focusState ->
+                            if (focusState.isFocused) onCardFocused(cardIndex, item)
+                        },
+                    onClick = { onCardClicked(item) },
+                    onQuickActions = { onQuickActions(cardRequester, item) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VodEmptyBrowseRowsState(
+    kind: VodCatalogKind,
+    allDisabled: Boolean,
+    resetFocusRequester: FocusRequester,
+    contentFocusRequester: FocusRequester?,
+    railFocusRequester: FocusRequester,
+    upFocusRequester: FocusRequester,
+    onResetDefaults: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val openSettingsRequester = remember { FocusRequester() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(start = VOD_HUB_CONTENT_START_DP.dp, end = 24.dp, top = 64.dp, bottom = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .width(500.dp)
+                .clip(CinematicGlass.DialogShape)
+                .background(CinematicGlass.GlassDrawerFill)
+                .border(1.dp, Color(0x26FFFFFF), CinematicGlass.DialogShape)
+                .padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = if (allDisabled) {
+                    "All Browse Rows Hidden"
+                } else {
+                    "No ${kind.screenTitle} Rows Available"
+                },
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = Color(0xFFF2F4F7),
+            )
+            Text(
+                text = if (allDisabled) {
+                    "Enable shelves in Settings → Appearance → Browse Rows or reset to the default layout."
+                } else {
+                    "Enabled shelves returned no items right now. Reset defaults or check Settings."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = CinematicGlass.MutedMeta,
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CinematicPrimaryPillButton(
+                    label = "Reset Defaults",
+                    icon = Icons.Rounded.RestartAlt,
+                    height = 38.dp,
+                    onClick = onResetDefaults,
+                    modifier = Modifier
+                        .then(
+                            if (contentFocusRequester != null) {
+                                Modifier.focusRequester(contentFocusRequester)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .focusRequester(resetFocusRequester)
+                        .focusProperties {
+                            left = railFocusRequester
+                            right = openSettingsRequester
+                            up = upFocusRequester
+                        },
+                )
+                CinematicGlassPillButton(
+                    label = "Browse Rows",
+                    leadingIcon = Icons.Rounded.Settings,
+                    height = 38.dp,
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .focusRequester(openSettingsRequester)
+                        .focusProperties {
+                            left = resetFocusRequester
+                            up = upFocusRequester
+                        },
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun VodHubShelfRow(
     shelf: VodShelfState,
-    shelfIndex: Int,
     rowState: LazyListState,
     hasRealDebridToken: Boolean,
     watchedKeys: Set<String>,
@@ -2033,14 +2600,9 @@ private fun VodHubShelfRow(
         else -> 0.72f
     }
     val posterVeilAlpha = when {
-        isRowActive -> 0.10f
-        !anyShelfFocused && isActiveShelf -> 0.12f
+        isRowActive -> 0.0f
+        !anyShelfFocused && isActiveShelf -> 0.08f
         else -> 0.22f
-    }
-    val captionAlpha = when {
-        isRowActive -> 0.94f
-        !anyShelfFocused && isActiveShelf -> 0.84f
-        else -> 0.68f
     }
 
     LaunchedEffect(rowState, shelf.items.size, shelf.pagination) {
@@ -2075,7 +2637,7 @@ private fun VodHubShelfRow(
                     onShelfFocusChanged(hasFocus)
                 }
             },
-        verticalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Text(
             text = shelf.subcategory.label,
@@ -2095,10 +2657,10 @@ private fun VodHubShelfRow(
             contentPadding = PaddingValues(
                 start = VOD_HUB_CONTENT_START_DP.dp,
                 end = VOD_HUB_SHELF_END_PADDING_DP.dp,
-                top = 8.dp,
+                top = 6.dp,
                 bottom = 8.dp,
             ),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = Arrangement.spacedBy(VOD_POSTER_CARD_SPACING_DP.dp),
         ) {
             if (!shelf.hasLoadedOnce || (shelf.isLoading && shelf.items.isEmpty())) {
                 val isEntryLoader = isEntryLoadingShelf
@@ -2108,7 +2670,8 @@ private fun VodHubShelfRow(
                 ) {
                     VodShelfPlaceholderCard(
                         focusable = true,
-                        cardWidthDp = 142,
+                        cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                        cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                         modifier = Modifier
                             .focusRequester(loadingRequester)
                             .then(
@@ -2135,7 +2698,8 @@ private fun VodHubShelfRow(
                 ) {
                     VodShelfPlaceholderCard(
                         focusable = false,
-                        cardWidthDp = 142,
+                        cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                        cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                     )
                 }
             } else if (shelf.errorMessage != null && shelf.items.isEmpty()) {
@@ -2147,7 +2711,8 @@ private fun VodHubShelfRow(
                     VodSeeAllTile(
                         label = "Retry",
                         subtitle = "Load failed",
-                        cardWidthDp = 142,
+                        cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                        cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                         modifier = Modifier
                             .focusRequester(loadingRequester)
                             .then(
@@ -2187,13 +2752,13 @@ private fun VodHubShelfRow(
 
                     VodGridPosterCard(
                         item = item,
-                        cardWidthDp = 142,
+                        cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                        cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                         showDebridBadge = hasRealDebridToken,
                         isWatched = isWatched,
                         newEpisodeCount = newEpCount,
-                        showCaptionBelow = true,
+                        showCaptionBelow = false,
                         unfocusedVeilAlpha = posterVeilAlpha,
-                        captionAlpha = captionAlpha,
                         modifier = Modifier
                             .focusRequester(cardRequester)
                             .then(
@@ -2227,7 +2792,8 @@ private fun VodHubShelfRow(
                     ) {
                         VodShelfPlaceholderCard(
                             focusable = false,
-                            cardWidthDp = 142,
+                            cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                            cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                         )
                     }
                 }
@@ -2241,7 +2807,8 @@ private fun VodHubShelfRow(
                         VodSeeAllTile(
                             label = "See All",
                             subtitle = shelf.subcategory.label,
-                            cardWidthDp = 142,
+                            cardWidthDp = VOD_POSTER_CARD_WIDTH_DP,
+                            cardHeightDp = VOD_POSTER_CARD_HEIGHT_DP,
                             modifier = Modifier
                                 .focusRequester(seeAllRequester)
                                 .focusProperties {
@@ -2312,6 +2879,7 @@ fun VodGridPosterCard(
     item: VodPosterItem,
     modifier: Modifier = Modifier,
     cardWidthDp: Int = 0,
+    cardHeightDp: Int = 0,
     showDebridBadge: Boolean = false,
     isWatched: Boolean = false,
     newEpisodeCount: Int = 0,
@@ -2323,13 +2891,14 @@ fun VodGridPosterCard(
     onQuickActions: (() -> Unit)? = null,
 ) {
     val fallbackIcon = if (item.mediaType == "tv") Icons.Rounded.Tv else Icons.Rounded.Movie
-    val posterHeight = if (showCaptionBelow) 172.dp else 186.dp
-    val cardModifier = (if (cardWidthDp > 0) {
-        Modifier.size(width = cardWidthDp.dp, height = posterHeight)
-    } else {
-        Modifier
+    val cardModifier = (when {
+        cardWidthDp > 0 && cardHeightDp > 0 -> Modifier.size(width = cardWidthDp.dp, height = cardHeightDp.dp)
+        cardWidthDp > 0 -> Modifier
+            .width(cardWidthDp.dp)
+            .aspectRatio(2f / 3f)
+        else -> Modifier
             .fillMaxWidth()
-            .height(posterHeight)
+            .aspectRatio(2f / 3f)
     }).tvLongPressAndMenu(
         enabled = onQuickActions != null,
         onTrigger = { onQuickActions?.invoke() },
@@ -2581,7 +3150,8 @@ private fun VodErrorCard(
 private fun VodShelfPlaceholderCard(
     focusable: Boolean,
     modifier: Modifier = Modifier,
-    cardWidthDp: Int = 126,
+    cardWidthDp: Int = VOD_POSTER_CARD_WIDTH_DP,
+    cardHeightDp: Int = VOD_POSTER_CARD_HEIGHT_DP,
 ) {
     val transition = rememberInfiniteTransition(label = "vodShelfSkeleton")
     val alpha by transition.animateFloat(
@@ -2601,47 +3171,38 @@ private fun VodShelfPlaceholderCard(
         )
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (focusable) {
-            Surface(
-                onClick = {},
-                modifier = modifier
-                    .size(width = cardWidthDp.dp, height = 172.dp),
-                shape = ClickableSurfaceDefaults.shape(shape = shape),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color.White.copy(alpha = alpha),
-                    contentColor = Color.White,
-                    focusedContainerColor = Color.White.copy(alpha = alpha + 0.05f),
-                    focusedContentColor = Color.White,
+    if (focusable) {
+        Surface(
+            onClick = {},
+            modifier = modifier
+                .size(width = cardWidthDp.dp, height = cardHeightDp.dp),
+            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = Color.White.copy(alpha = alpha),
+                contentColor = Color.White,
+                focusedContainerColor = Color.White.copy(alpha = alpha + 0.05f),
+                focusedContentColor = Color.White,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = baseBorder,
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = shape,
                 ),
-                border = ClickableSurfaceDefaults.border(
-                    border = baseBorder,
-                    focusedBorder = Border(
-                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
-                        shape = shape,
-                    ),
-                ),
-                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-            ) {
-                Box(modifier = Modifier.fillMaxSize())
-            }
-        } else {
-            Box(
-                modifier = modifier
-                    .size(width = cardWidthDp.dp, height = 172.dp)
-                    .clip(shape)
-                    .background(Color.White.copy(alpha = alpha))
-                    .border(0.75.dp, Color(0x16FFFFFF), shape)
-                    .focusProperties { canFocus = false },
-            )
+            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        ) {
+            Box(modifier = Modifier.fillMaxSize())
         }
+    } else {
         Box(
-            modifier = Modifier
-                .width((cardWidthDp * 0.66f).dp)
-                .height(10.dp)
-                .clip(RoundedCornerShape(4.dp))
-                .background(Color.White.copy(alpha = alpha * 0.8f)),
+            modifier = modifier
+                .size(width = cardWidthDp.dp, height = cardHeightDp.dp)
+                .clip(shape)
+                .background(Color.White.copy(alpha = alpha))
+                .border(0.75.dp, Color(0x16FFFFFF), shape)
+                .focusProperties { canFocus = false },
         )
     }
 }
@@ -2652,7 +3213,8 @@ private fun VodSeeAllTile(
     label: String,
     subtitle: String,
     modifier: Modifier = Modifier,
-    cardWidthDp: Int = 126,
+    cardWidthDp: Int = VOD_POSTER_CARD_WIDTH_DP,
+    cardHeightDp: Int = VOD_POSTER_CARD_HEIGHT_DP,
     onClick: () -> Unit,
 ) {
     val shape = CinematicGlass.PosterShape
@@ -2670,7 +3232,7 @@ private fun VodSeeAllTile(
     Surface(
         onClick = onClick,
         modifier = modifier
-            .size(width = cardWidthDp.dp, height = 172.dp)
+            .size(width = cardWidthDp.dp, height = cardHeightDp.dp)
             .appleTvFocusBloom(
                 isFocused = isFocused,
                 cornerRadius = 10.dp,

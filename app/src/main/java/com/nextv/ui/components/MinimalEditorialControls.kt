@@ -57,6 +57,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -105,13 +106,14 @@ fun MinimalUnderlineSearchBar(
     val textFieldFocusRequester = remember { FocusRequester() }
     val clearFocusRequester = remember { FocusRequester() }
     val keyboardController = LocalSoftwareKeyboardController.current
+    val hostView = LocalView.current
 
     if (textFieldValue.text != query) {
         textFieldValue = TextFieldValue(text = query, selection = TextRange(query.length))
     }
 
     fun exitEditingTo(target: FocusRequester?) {
-        keyboardController?.hide()
+        hideTvSoftKeyboard(hostView, keyboardController)
         val moved = if (target != null) {
             runCatching { target.requestFocus() }.getOrElse { false }
         } else {
@@ -124,14 +126,19 @@ fun MinimalUnderlineSearchBar(
     }
 
     BackHandler(enabled = isEditing) {
-        exitEditingTo(searchFocusRequester)
+        if (isTvImeVisible(hostView)) {
+            hideTvSoftKeyboard(hostView, keyboardController)
+        } else {
+            exitEditingTo(searchFocusRequester)
+        }
     }
 
     LaunchedEffect(isEditing) {
         if (isEditing) {
             withFrameNanos { }
             runCatching { textFieldFocusRequester.requestFocus() }
-            keyboardController?.show()
+            withFrameNanos { }
+            showTvSoftKeyboard(hostView, keyboardController)
         }
     }
 
@@ -321,8 +328,16 @@ fun MinimalUnderlineSearchBar(
                                             false
                                         }
                                     }
+                                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                                        showTvSoftKeyboard(hostView, keyboardController)
+                                        true
+                                    }
                                     Key.Back, Key.Escape -> {
-                                        exitEditingTo(searchFocusRequester)
+                                        if (isTvImeVisible(hostView)) {
+                                            hideTvSoftKeyboard(hostView, keyboardController)
+                                        } else {
+                                            exitEditingTo(searchFocusRequester)
+                                        }
                                         true
                                     }
                                     else -> false

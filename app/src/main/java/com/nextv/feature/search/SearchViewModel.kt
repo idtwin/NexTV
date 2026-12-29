@@ -6,6 +6,7 @@ import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.network.SafeNetworkError
 import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.StremioCatalogOption
+import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
@@ -24,10 +25,12 @@ import com.nextv.feature.livetv.LiveTvFilterState
 import com.nextv.feature.livetv.LiveTvProfileOption
 import com.nextv.feature.livetv.LiveTvSortOption
 import com.nextv.feature.livetv.LiveTvUiState
+import com.nextv.feature.vod.VodCatalogKind
 import com.nextv.feature.vod.VodCatalogSource
 import com.nextv.feature.vod.VodFilterState
 import com.nextv.feature.vod.VodPosterItem
 import com.nextv.feature.vod.VodSortOption
+import com.nextv.feature.vod.deriveTrendingSearchChips
 import com.nextv.feature.vod.formatFileSizeBytes
 import com.nextv.feature.vod.toVodPosterItem
 import com.nextv.player.PlaybackRequest
@@ -85,6 +88,7 @@ data class SearchUiState(
     val vodMatches: List<VodPosterItem> = emptyList(),
     val browseMovies: List<VodPosterItem> = emptyList(),
     val browseSeries: List<VodPosterItem> = emptyList(),
+    val trendingSearchChips: List<String> = emptyList(),
     val vodFilter: VodFilterState = VodFilterState(),
     val stremioCatalogs: List<StremioCatalogOption> = emptyList(),
     val watchedKeys: Set<String> = emptySet(),
@@ -117,6 +121,7 @@ class SearchViewModel internal constructor(
     iptvSourceDao: IptvSourceDao? = null,
     private val epgProgramDao: EpgProgramDao? = null,
     private val epgQueryHelper: EpgQueryHelper? = null,
+    private val warmTabStateStore: WarmTabStateStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -131,6 +136,7 @@ class SearchViewModel internal constructor(
         addonRepository: AddonRepository,
         vaultRepository: VaultRepository,
         watchTrackingRepository: WatchTrackingRepository,
+        warmTabStateStore: WarmTabStateStore,
     ) : this(
         channelDao = channelDao,
         tmdbApiClient = tmdbApiClient,
@@ -143,6 +149,7 @@ class SearchViewModel internal constructor(
         iptvSourceDao = iptvSourceDao,
         epgProgramDao = epgProgramDao,
         epgQueryHelper = epgQueryHelper,
+        warmTabStateStore = warmTabStateStore,
     )
 
     private val _uiState = MutableStateFlow(SearchUiState())
@@ -156,8 +163,10 @@ class SearchViewModel internal constructor(
     private var tmdbSearchJob: Job? = null
     private var vodBrowseJob: Job? = null
     private var torrentLoadJob: Job? = null
+    private var trendingChipsJob: Job? = null
 
     init {
+        refreshTrendingChipsFromCache()
         viewModelScope.launch {
             vaultRepository.secrets.collect { secrets ->
                 val nextTmdb = secrets.tmdbApiKey.trim()
@@ -175,6 +184,7 @@ class SearchViewModel internal constructor(
                 }
 
                 if (tmdbChanged && nextTmdb.isNotEmpty()) {
+                    loadTrendingChipsIfNeeded(nextTmdb)
                     val tab = _uiState.value.selectedFilter
                     if (tab == SearchFilterTab.MOVIES || tab == SearchFilterTab.SERIES) {
                         loadBrowseCatalogForTab(tab)
@@ -596,10 +606,15 @@ class SearchViewModel internal constructor(
                     .take(MAX_BROWSE_RESULTS)
                     .map { it.toVodPosterItem(forcedMediaType = if (isSeries) "tv" else "movie") }
                 _uiState.update { current ->
+                    val nextMovies = if (isSeries) current.browseMovies else items
+                    val nextSeries = if (isSeries) items else current.browseSeries
+                    val chips = current.trendingSearchChips.ifEmpty {
+                        deriveTrendingSearchChips((nextSeries + nextMovies).map { it.title })
+                    }
                     if (isSeries) {
-                        current.copy(isBrowsingVod = false, browseSeries = items)
+                        current.copy(isBrowsingVod = false, browseSeries = items, trendingSearchChips = chips)
                     } else {
-                        current.copy(isBrowsingVod = false, browseMovies = items)
+                        current.copy(isBrowsingVod = false, browseMovies = items, trendingSearchChips = chips)
                     }
                 }
             } catch (ce: CancellationException) {
@@ -611,6 +626,46 @@ class SearchViewModel internal constructor(
                         vodSearchError = SafeNetworkError.summarize(t),
                     )
                 }
+            }
+        }
+    }
+
+    private fun refreshTrendingChipsFromCache() {
+        val store = warmTabStateStore ?: return
+        val seriesTitles = store.getVodHub(VodCatalogKind.SERIES)?.shelves
+            ?.firstOrNull { it.items.isNotEmpty() }?.items?.map { it.title }.orEmpty()
+        val movieTitles = store.getVodHub(VodCatalogKind.MOVIES)?.shelves
+            ?.firstOrNull { it.items.isNotEmpty() }?.items?.map { it.title }.orEmpty()
+        val homeTitles = store.getHomeCatalog()?.items?.map { it.title }.orEmpty()
+        val chips = deriveTrendingSearchChips(seriesTitles + movieTitles + homeTitles)
+        if (chips.isNotEmpty()) {
+            _uiState.update { it.copy(trendingSearchChips = chips) }
+        }
+    }
+
+    private fun loadTrendingChipsIfNeeded(apiKey: String) {
+        refreshTrendingChipsFromCache()
+        if (_uiState.value.trendingSearchChips.isNotEmpty()) return
+        if (trendingChipsJob?.isActive == true) return
+        trendingChipsJob = viewModelScope.launch {
+            try {
+                val (tvTitles, movieTitles) = supervisorScope {
+                    val tvDeferred = async { runCatching { tmdbApiClient.getTrendingTv(apiKey, page = 1) }.getOrNull() }
+                    val movieDeferred = async { runCatching { tmdbApiClient.getTrendingMovies(apiKey, page = 1) }.getOrNull() }
+                    val tv = tvDeferred.await()?.results?.map { it.displayTitle }.orEmpty()
+                    val mv = movieDeferred.await()?.results?.map { it.displayTitle }.orEmpty()
+                    tv to mv
+                }
+                val chips = deriveTrendingSearchChips(tvTitles.take(4) + movieTitles.take(4))
+                if (chips.isNotEmpty()) {
+                    _uiState.update { current ->
+                        if (current.trendingSearchChips.isEmpty()) current.copy(trendingSearchChips = chips) else current
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Offline fallback: leave chips empty quietly
             }
         }
     }

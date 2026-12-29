@@ -99,6 +99,7 @@ private enum class SettingsModal {
     BACKUP_EPG_URLS,
     MANAGE_ADDONS,
     WEB_QR_COMPANION,
+    BROWSE_ROWS,
     ADVANCED_PLAYBACK,
     ADVANCED_DIAGNOSTICS,
     EDIT_DEBRID,
@@ -346,6 +347,10 @@ fun SettingsScreen(
                         categoryFocusRequester = activeCategoryRequester,
                         entryFocusRequester = paneEntryFocusRequester,
                         onHelperChange = { helperText = it },
+                        onOpenBrowseRows = { trigger ->
+                            lastOverlayTriggerRequester = trigger
+                            activeModal = SettingsModal.BROWSE_ROWS
+                        },
                         onAspectRatioSelected = viewModel::setDefaultAspectRatio,
                         onSubtitleColorSelected = viewModel::setSubtitleColor,
                         onSubtitleEdgeStyleSelected = viewModel::setSubtitleEdgeStyle,
@@ -768,6 +773,13 @@ fun SettingsScreen(
             focusSection = pendingPairingFocus,
             onStartServer = viewModel::startPairingSession,
             onStopServer = viewModel::stopPairingSession,
+            onDismiss = { activeModal = null },
+        )
+
+        SettingsModal.BROWSE_ROWS -> BrowseRowsDialog(
+            config = uiState.playbackPrefs.vodBrowseRows,
+            onUpdateConfig = viewModel::updateVodBrowseRows,
+            onResetDefaults = viewModel::resetVodBrowseRows,
             onDismiss = { activeModal = null },
         )
 
@@ -1331,6 +1343,7 @@ private fun AppearancePane(
     categoryFocusRequester: FocusRequester,
     entryFocusRequester: FocusRequester,
     onHelperChange: (String) -> Unit,
+    onOpenBrowseRows: (FocusRequester) -> Unit,
     onAspectRatioSelected: (VideoAspectRatioMode) -> Unit,
     onSubtitleColorSelected: (SubtitleColorPreset) -> Unit,
     onSubtitleEdgeStyleSelected: (SubtitleEdgeStyle) -> Unit,
@@ -1388,7 +1401,21 @@ private fun AppearancePane(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
     ) {
         item {
-            SettingsSectionHeader(title = "VIDEO & SUBTITLES", topPadding = 0.dp)
+            SettingsSectionHeader(title = "BROWSE", topPadding = 0.dp)
+        }
+        item {
+            SettingsHairlineActionRow(
+                title = "Browse Rows",
+                statusText = "${prefs.vodBrowseRows.enabledCount} of 4 enabled",
+                focusRequester = entryFocusRequester,
+                leftFocusRequester = categoryFocusRequester,
+                showBottomDivider = false,
+                onClick = { onOpenBrowseRows(entryFocusRequester) },
+                onFocused = { onHelperChange("Toggle Trending Today, Continue Watching, Streaming Providers, and Genres & Categories.") },
+            )
+        }
+        item {
+            SettingsSectionHeader(title = "VIDEO & SUBTITLES", topPadding = 22.dp)
         }
         item {
             SettingsHairlineSelectRow(
@@ -1401,7 +1428,6 @@ private fun AppearancePane(
                 options = aspectOptions,
                 selectedValue = prefs.defaultAspectRatio,
                 onSelect = onAspectRatioSelected,
-                focusRequester = entryFocusRequester,
                 leftFocusRequester = categoryFocusRequester,
                 onFocused = { onHelperChange("Starting screen fit when launching playback.") },
             )

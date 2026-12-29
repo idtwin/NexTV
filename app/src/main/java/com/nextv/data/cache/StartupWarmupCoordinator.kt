@@ -1,6 +1,7 @@
 package com.nextv.data.cache
 
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.core.crypto.VodBrowseRowsConfig
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.EpgProgramDao
@@ -98,6 +99,7 @@ class StartupWarmupCoordinator @Inject constructor(
         snapshotCache.pruneUnusedAndStale()
         val fingerprint = fingerprintProvider.currentFingerprint()
         val secrets = vaultRepository.currentSecrets()
+        val browseRows = vaultRepository.playbackPrefs.first().vodBrowseRows
         warmTabStateStore.invalidateIfFingerprintChanged(fingerprint)
 
         snapshotCache.readHomeCatalog(fingerprint)?.let { cached ->
@@ -118,11 +120,13 @@ class StartupWarmupCoordinator @Inject constructor(
             kind = VodCatalogKind.MOVIES,
             fingerprint = fingerprint,
             hasTmdbKey = secrets.hasTmdbApiKey,
+            browseRows = browseRows,
         )
         preloadVodKind(
             kind = VodCatalogKind.SERIES,
             fingerprint = fingerprint,
             hasTmdbKey = secrets.hasTmdbApiKey,
+            browseRows = browseRows,
         )
     }
 
@@ -130,6 +134,7 @@ class StartupWarmupCoordinator @Inject constructor(
         kind: VodCatalogKind,
         fingerprint: String,
         hasTmdbKey: Boolean,
+        browseRows: VodBrowseRowsConfig,
     ) {
         if (warmTabStateStore.getVodHub(kind, fingerprint) != null) return
         val disk = snapshotCache.readVodHub(kind, fingerprint) ?: return
@@ -144,7 +149,9 @@ class StartupWarmupCoordinator @Inject constructor(
         if (bySub.isEmpty()) return
 
         val fetchedAtMap = HashMap<VodSubcategory, Long>()
-        val shelves = VodSubcategory.forKind(kind).map { sub ->
+        val targetSubcategories = VodSubcategory.shelvesFor(kind, browseRows)
+        if (targetSubcategories.isEmpty()) return
+        val shelves = targetSubcategories.map { sub ->
             val cachedShelf = bySub[sub]
             if (cachedShelf != null) {
                 val items = cachedShelf.items.map { it.toVodPosterItem() }

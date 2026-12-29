@@ -168,6 +168,13 @@ fun VodQuickActionsSheet(
     isEpisodeInWatchlist: Boolean = false,
     onToggleEpisodeWatchlist: (() -> Unit)? = null,
     onRemoveFromContinueWatching: (() -> Unit)? = null,
+    playNowLabel: String? = null,
+    detailsLabel: String = "Open Details",
+    watchlistAddLabel: String? = null,
+    seeAllRowLabel: String? = null,
+    onSeeAllRow: (() -> Unit)? = null,
+    onOpenFilter: (() -> Unit)? = null,
+    onOpenSearch: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val isTvEpisodeTarget = target.mediaType == "tv" &&
@@ -176,20 +183,56 @@ fun VodQuickActionsSheet(
     val options = buildList {
         add(
             ObsidianActionSheetOption(
-                label = if (target.isResume) "Resume Best Source" else "Play Best Source",
+                label = playNowLabel ?: if (target.isResume) "Resume Best Source" else "Play Best Source",
                 onClick = onPlayBestSource,
             ),
         )
+        if (target.tmdbId > 0L) {
+            add(
+                ObsidianActionSheetOption(
+                    label = if (isInWatchlist) {
+                        if (isTvEpisodeTarget) "Remove Series from Watchlist" else "Remove from Watchlist"
+                    } else {
+                        watchlistAddLabel ?: if (isTvEpisodeTarget) "Add Series to Watchlist" else "Add to Watchlist"
+                    },
+                    onClick = onToggleWatchlist,
+                ),
+            )
+        }
+        add(
+            ObsidianActionSheetOption(
+                label = detailsLabel,
+                onClick = onOpenDetails,
+            ),
+        )
+        if (!seeAllRowLabel.isNullOrBlank() && onSeeAllRow != null) {
+            add(
+                ObsidianActionSheetOption(
+                    label = seeAllRowLabel,
+                    onClick = onSeeAllRow,
+                ),
+            )
+        }
+        if (onOpenFilter != null) {
+            add(
+                ObsidianActionSheetOption(
+                    label = "Filter",
+                    onClick = onOpenFilter,
+                ),
+            )
+        }
+        if (onOpenSearch != null) {
+            add(
+                ObsidianActionSheetOption(
+                    label = "Search",
+                    onClick = onOpenSearch,
+                ),
+            )
+        }
         add(
             ObsidianActionSheetOption(
                 label = "Choose Source...",
                 onClick = onChooseSource,
-            ),
-        )
-        add(
-            ObsidianActionSheetOption(
-                label = "Open Details",
-                onClick = onOpenDetails,
             ),
         )
         if (target.tmdbId > 0L) {
@@ -197,16 +240,6 @@ fun VodQuickActionsSheet(
                 ObsidianActionSheetOption(
                     label = if (isWatched) "Mark Unwatched" else "Mark Watched",
                     onClick = onToggleWatched,
-                ),
-            )
-            add(
-                ObsidianActionSheetOption(
-                    label = if (isInWatchlist) {
-                        if (isTvEpisodeTarget) "Remove Series from Watchlist" else "Remove from Watchlist"
-                    } else {
-                        if (isTvEpisodeTarget) "Add Series to Watchlist" else "Add to Watchlist"
-                    },
-                    onClick = onToggleWatchlist,
                 ),
             )
             if (isTvEpisodeTarget && onToggleEpisodeWatchlist != null) {

@@ -22,7 +22,7 @@ enum class SettingsCategory(
     ),
     APPEARANCE(
         label = "Appearance",
-        defaultHelper = "Adjust default aspect ratio and everyday subtitle look.",
+        defaultHelper = "Customize Movies & TV Series browse rows, aspect ratio, and subtitle look.",
     ),
     BACKUP_UPDATES(
         label = "Backup & Updates",

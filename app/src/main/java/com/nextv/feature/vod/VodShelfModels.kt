@@ -1,5 +1,7 @@
 package com.nextv.feature.vod
 
+import com.nextv.core.crypto.VodBrowseRowsConfig
+
 /**
  * Display mode for Movies and TV Series browse screens:
  * - [SHELF_HUB]: Default HBO-style stacked vertical list of independent horizontal category shelves.
@@ -13,6 +15,178 @@ enum class VodBrowseMode {
 const val VOD_SHELF_INITIAL_PREFETCH_COUNT = 3
 const val VOD_SHELF_LOOKAHEAD_ROWS = 2
 const val VOD_SHELF_ROW_PREFETCH_THRESHOLD = 5
+const val VOD_HERO_AUTO_ADVANCE_MS = 8_000L
+const val VOD_HERO_CAROUSEL_MAX_ITEMS = 6
+const val VOD_POSTER_CARD_WIDTH_DP = 146
+const val VOD_POSTER_CARD_HEIGHT_DP = 219
+const val VOD_POSTER_CARD_SPACING_DP = 16
+const val VOD_HUB_FIRST_ROW_TOP_PIVOT_DP = 16
+const val VOD_TRENDING_SEARCH_CHIPS_MAX = 8
+
+/**
+ * Compact 16:9 Continue Watching card model displayed inside Movies / TV Series Row #2.
+ */
+data class VodContinueWatchingItem(
+    val mediaKey: String,
+    val tmdbId: Long,
+    val mediaType: String,
+    val title: String,
+    val caption: String,
+    val posterUrl: String?,
+    val backdropUrl: String?,
+    val clearLogoUrl: String? = null,
+    val progressFraction: Float,
+    val seasonNumber: Int? = null,
+    val episodeNumber: Int? = null,
+    val positionMs: Long = 0L,
+) {
+    fun toPosterItem(): VodPosterItem = VodPosterItem(
+        tmdbId = tmdbId,
+        mediaType = mediaType,
+        title = title,
+        posterUrl = posterUrl,
+        backdropUrl = backdropUrl ?: posterUrl,
+        yearLabel = null,
+        ratingLabel = null,
+        progressFraction = progressFraction,
+        explicitMediaKey = mediaKey,
+    )
+}
+
+/**
+ * Unified row model rendered beneath Item 0 (Trending Hero Carousel) inside [VodBrowseMode.SHELF_HUB].
+ */
+sealed interface VodHubRow {
+    val rowKey: String
+
+    data class ContinueWatching(
+        val items: List<VodContinueWatchingItem>,
+    ) : VodHubRow {
+        override val rowKey: String = "cw_row"
+    }
+
+    data class CatalogShelf(
+        val shelf: VodShelfState,
+    ) : VodHubRow {
+        override val rowKey: String = "shelf:${shelf.subcategory.name}"
+    }
+}
+
+/**
+ * Builds the exact ordered list of visible VOD browse rows according to [config]:
+ * 1. Trending Today (if enabled and visible)
+ * 2. Continue Watching (if enabled and non-empty for the active media kind)
+ * 3. Streaming Providers (if enabled) and Genres & Categories (if enabled)
+ */
+fun buildOrderedVodHubRows(
+    kind: VodCatalogKind,
+    config: VodBrowseRowsConfig,
+    shelves: List<VodShelfState>,
+    continueWatchingItems: List<VodContinueWatchingItem>,
+): List<VodHubRow> = buildList {
+    val trendingSub = VodSubcategory.defaultFor(kind)
+    val visible = visibleHubShelves(shelves)
+    val trendingShelf = visible.firstOrNull { it.subcategory == trendingSub }
+    if (config.showTrendingToday && trendingShelf != null) {
+        add(VodHubRow.CatalogShelf(trendingShelf))
+    }
+    if (config.showContinueWatching && continueWatchingItems.isNotEmpty()) {
+        add(VodHubRow.ContinueWatching(continueWatchingItems))
+    }
+    visible.forEach { shelf ->
+        if (shelf.subcategory == trendingSub) return@forEach
+        val include = when (shelf.subcategory.shelfGroup) {
+            VodShelfGroup.TRENDING -> false
+            VodShelfGroup.STREAMING_PROVIDER -> config.showStreamingProviders
+            VodShelfGroup.GENRE_CATEGORY -> config.showGenresAndCategories
+        }
+        if (include) {
+            add(VodHubRow.CatalogShelf(shelf))
+        }
+    }
+}
+
+/**
+ * Auto-advance guard for the scrollable Trending Hero Carousel (`8s` cadence).
+ */
+fun shouldAutoAdvanceHeroCarousel(
+    itemCount: Int,
+    isTabActive: Boolean,
+    isRailFocused: Boolean,
+    isHeroFocused: Boolean,
+    isScrolledBelowHero: Boolean,
+    isOverlayOpen: Boolean,
+): Boolean = itemCount > 1 &&
+    isTabActive &&
+    !isRailFocused &&
+    !isHeroFocused &&
+    !isScrolledBelowHero &&
+    !isOverlayOpen
+
+/**
+ * Circular index step helper for Trending Hero Carousel auto-advance and `LEFT`/`RIGHT` manual stepping.
+ */
+fun nextHeroCarouselIndex(
+    currentIndex: Int,
+    itemCount: Int,
+    delta: Int,
+): Int {
+    if (itemCount <= 0) return 0
+    val safeCurrent = currentIndex.coerceIn(0, itemCount - 1)
+    return ((safeCurrent + delta) % itemCount + itemCount) % itemCount
+}
+
+/**
+ * Computes the vertical scroll delta for HBO-style `50 / 100 / 50` browsing:
+ * - For Row 1 (`shelfRowIndex == 0`): docks top edge near [firstRowTopPivotPx] so the Hero scrolls completely off-screen.
+ * - For Row 2+ (`shelfRowIndex >= 1`): vertically centers the active row inside [viewportHeightPx] so ~50% of the previous row
+ *   remains visible above, 100% of the active row sits crisp in the middle, and ~50% of the next row peeks below.
+ */
+fun computeCenteredShelfVerticalDelta(
+    shelfRowIndex: Int,
+    itemOffsetPx: Float,
+    itemSizePx: Float,
+    viewportHeightPx: Float,
+    beforeContentPaddingPx: Float,
+    firstRowTopPivotPx: Float,
+): Float {
+    val targetTopPx = if (shelfRowIndex <= 0 || viewportHeightPx <= 0f || itemSizePx <= 0f) {
+        firstRowTopPivotPx
+    } else {
+        ((viewportHeightPx - itemSizePx) / 2f).coerceAtLeast(firstRowTopPivotPx)
+    }
+    return computeVerticalShelfPivotDelta(
+        itemOffsetPx = itemOffsetPx,
+        beforeContentPaddingPx = beforeContentPaddingPx,
+        targetPivotPx = targetTopPx,
+    )
+}
+
+/**
+ * Derives deduped, trimmed, capped quick-search suggestion chips from live Trending titles.
+ */
+fun deriveTrendingSearchChips(
+    titles: List<String>,
+    maxCount: Int = VOD_TRENDING_SEARCH_CHIPS_MAX,
+): List<String> {
+    if (maxCount <= 0 || titles.isEmpty()) return emptyList()
+    val seen = HashSet<String>(maxCount * 2)
+    val result = ArrayList<String>(maxCount)
+    for (raw in titles) {
+        val clean = raw.trim()
+        if (clean.length < 2) continue
+        if (seen.add(clean.lowercase())) {
+            result.add(clean)
+            if (result.size >= maxCount) break
+        }
+    }
+    return result
+}
+
+fun shouldShowTrendingSearchChips(
+    query: String,
+    chips: List<String>,
+): Boolean = query.isBlank() && chips.isNotEmpty()
 
 const val VOD_FAST_SHELF_TTL_MS = 30L * 60L * 1_000L
 const val VOD_SLOW_SHELF_TTL_MS = 6L * 60L * 60L * 1_000L
@@ -180,10 +354,9 @@ fun resolveShelfFocusMediaKey(
  */
 fun visibleHubShelves(shelves: List<VodShelfState>): List<VodShelfState> {
     if (shelves.isEmpty()) return emptyList()
-    val filtered = shelves.filter { shelf ->
+    return shelves.filter { shelf ->
         !shelf.hasLoadedOnce || shelf.isLoading || shelf.items.isNotEmpty() || shelf.errorMessage != null
     }
-    return if (filtered.isNotEmpty()) filtered else listOf(shelves.first())
 }
 
 enum class HorizontalShelfScrollMode {
