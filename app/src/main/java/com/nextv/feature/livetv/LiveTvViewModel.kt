@@ -70,6 +70,23 @@ data class LiveTvPersistedBrowseState(
 )
 
 /**
+ * Pure-Kotlin policy for the collapsible Live TV Categories menu.
+ * Categories stay hidden by default to give the Mini PiP and channel list full horizontal width.
+ */
+object LiveTvCategoriesPolicy {
+    const val DEFAULT_CATEGORIES_OPEN: Boolean = false
+
+    fun formatCategoriesPillLabel(
+        selectedCategoryId: Long,
+        selectedCategoryName: String?,
+    ): String {
+        if (selectedCategoryId == LiveTvUiState.ALL_CATEGORY_ID) return "Categories"
+        val clean = selectedCategoryName?.trim().orEmpty()
+        return clean.ifEmpty { "Categories" }
+    }
+}
+
+/**
  * Deterministic focus restoration target for `LiveTvScreen`:
  * prioritizes the active Mini PiP channel (if visible in the active category), then the
  * category's last focused channel, then the global last focused channel, and finally the
@@ -195,10 +212,20 @@ class LiveTvViewModel internal constructor(
     }
 
     private val initialBrowseState = warmTabStateStore?.getLiveTvBrowseState() ?: LiveTvPersistedBrowseState()
-    private val browseMemory = MutableStateFlow(initialBrowseState)
+    private val localBrowseMemory = MutableStateFlow(initialBrowseState)
+    private val browseMemory: StateFlow<LiveTvPersistedBrowseState> =
+        warmTabStateStore?.liveTvBrowseStateFlow ?: localBrowseMemory
     private val interactiveFilter = MutableStateFlow(
         LiveTvInteractiveFilter(categoryId = initialBrowseState.selectedCategoryId),
     )
+
+    private fun updateBrowseMemory(updated: LiveTvPersistedBrowseState) {
+        if (warmTabStateStore != null) {
+            warmTabStateStore.saveLiveTvBrowseState(updated)
+        } else {
+            localBrowseMemory.value = updated
+        }
+    }
     private val profileOverride = MutableStateFlow<String?>(null)
     private var hasLocalProfileOverride = false
 
@@ -352,8 +379,7 @@ class LiveTvViewModel internal constructor(
             selectedCategoryId = categoryId,
             lastFocusedChannelId = nextLastChannelId,
         )
-        browseMemory.value = updatedMemory
-        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+        updateBrowseMemory(updatedMemory)
         interactiveFilter.value = interactiveFilter.value.copy(categoryId = categoryId)
     }
 
@@ -375,8 +401,7 @@ class LiveTvViewModel internal constructor(
             lastFocusedChannelId = channelId,
             categoryPositions = currentMemory.categoryPositions + (categoryId to nextPos),
         )
-        browseMemory.value = updatedMemory
-        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+        updateBrowseMemory(updatedMemory)
     }
 
     fun rememberCategoryScroll(
@@ -395,8 +420,7 @@ class LiveTvViewModel internal constructor(
         val updatedMemory = currentMemory.copy(
             categoryPositions = currentMemory.categoryPositions + (categoryId to nextPos),
         )
-        browseMemory.value = updatedMemory
-        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+        updateBrowseMemory(updatedMemory)
     }
 
     fun resolveReturnChannelId(
@@ -424,8 +448,7 @@ class LiveTvViewModel internal constructor(
         hasLocalProfileOverride = true
         profileOverride.value = filter.profileId
         val updatedMemory = browseMemory.value.copy(selectedCategoryId = filter.categoryId)
-        browseMemory.value = updatedMemory
-        warmTabStateStore?.saveLiveTvBrowseState(updatedMemory)
+        updateBrowseMemory(updatedMemory)
         interactiveFilter.value = interactiveFilter.value.copy(
             categoryId = filter.categoryId,
             favoritesOnly = filter.favoritesOnly,
@@ -495,17 +518,33 @@ class LiveTvViewModel internal constructor(
         }
     }
 
-    fun hideChannel(channelId: Long) {
-        val currentMemory = browseMemory.value
-        val cleanedPositions = currentMemory.categoryPositions.mapValues { (_, pos) ->
-            if (pos.lastFocusedChannelId == channelId) pos.copy(lastFocusedChannelId = null) else pos
+    fun hideChannel(
+        channelId: Long,
+        preferredNextChannelId: Long? = null,
+    ) {
+        if (warmTabStateStore != null) {
+            warmTabStateStore.updateLiveTvFocusAfterChannelHidden(
+                hiddenChannelId = channelId,
+                nextChannelId = preferredNextChannelId,
+            )
+        } else {
+            val currentMemory = localBrowseMemory.value
+            val cleanedPositions = currentMemory.categoryPositions.mapValues { (_, pos) ->
+                if (pos.lastFocusedChannelId == channelId) {
+                    pos.copy(lastFocusedChannelId = preferredNextChannelId)
+                } else {
+                    pos
+                }
+            }
+            localBrowseMemory.value = currentMemory.copy(
+                lastFocusedChannelId = if (currentMemory.lastFocusedChannelId == channelId) {
+                    preferredNextChannelId
+                } else {
+                    currentMemory.lastFocusedChannelId
+                },
+                categoryPositions = cleanedPositions,
+            )
         }
-        val cleanedMemory = currentMemory.copy(
-            lastFocusedChannelId = currentMemory.lastFocusedChannelId?.takeUnless { it == channelId },
-            categoryPositions = cleanedPositions,
-        )
-        browseMemory.value = cleanedMemory
-        warmTabStateStore?.saveLiveTvBrowseState(cleanedMemory)
         viewModelScope.launch {
             if (livePiPController?.state?.value?.channelId == channelId) {
                 livePiPController.stopAndRelease()

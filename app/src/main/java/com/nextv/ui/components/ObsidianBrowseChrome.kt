@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarViewWeek
+import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -91,18 +93,24 @@ fun ObsidianFilterSearchCluster(
     searchFocusRequester: FocusRequester,
     leftFocusRequester: FocusRequester,
     extraFilterFocusRequester: FocusRequester? = null,
+    categoriesFocusRequester: FocusRequester? = null,
+    extraCategoriesFocusRequester: FocusRequester? = null,
+    categoriesLabel: String = "Categories",
+    hasActiveCategory: Boolean = false,
     gridFocusRequester: FocusRequester? = null,
     azFocusRequester: FocusRequester? = null,
     upFocusRequester: FocusRequester? = FocusRequester.Cancel,
     downFocusRequester: FocusRequester? = null,
     rightFocusRequester: FocusRequester? = null,
     buttonHeight: Dp = 36.dp,
+    onOpenCategories: (() -> Unit)? = null,
     onOpenGrid: (() -> Unit)? = null,
     onOpenAzJump: (() -> Unit)? = null,
     onOpenFilter: () -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    var isCategoriesFocused by remember { mutableStateOf(false) }
     var isGridFocused by remember { mutableStateOf(false) }
     var isAzFocused by remember { mutableStateOf(false) }
     var isFilterFocused by remember { mutableStateOf(false) }
@@ -114,6 +122,97 @@ fun ObsidianFilterSearchCluster(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (categoriesFocusRequester != null && onOpenCategories != null) {
+            Surface(
+                onClick = onOpenCategories,
+                modifier = Modifier
+                    .appleTvFocusBloom(
+                        isFocused = isCategoriesFocused,
+                        cornerRadius = 10.dp,
+                        focusedScale = 1.0f,
+                        maxAlpha = 0.24f,
+                        spread = 8.dp,
+                    )
+                    .height(buttonHeight)
+                    .focusRequester(categoriesFocusRequester)
+                    .then(
+                        if (extraCategoriesFocusRequester != null) {
+                            Modifier.focusRequester(extraCategoriesFocusRequester)
+                        } else {
+                            Modifier
+                        },
+                    )
+                    .focusProperties {
+                        left = leftFocusRequester
+                        right = gridFocusRequester?.takeIf { onOpenGrid != null }
+                            ?: azFocusRequester?.takeIf { onOpenAzJump != null }
+                            ?: filterFocusRequester
+                        if (upFocusRequester != null) up = upFocusRequester
+                        if (downFocusRequester != null) down = downFocusRequester
+                    }
+                    .onFocusChanged { isCategoriesFocused = it.isFocused },
+                shape = ClickableSurfaceDefaults.shape(shape = buttonShape),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                colors = ClickableSurfaceDefaults.colors(
+                    containerColor = if (hasActiveCategory) {
+                        CinematicGlass.GlassButtonSelectedFill
+                    } else {
+                        CinematicGlass.GlassButtonFill
+                    },
+                    contentColor = Color(0xFFF2F4F7),
+                    focusedContainerColor = CinematicGlass.GlassButtonFocusedFill,
+                    focusedContentColor = Color.White,
+                ),
+                border = ClickableSurfaceDefaults.border(
+                    border = Border(
+                        border = BorderStroke(
+                            CinematicGlass.PillBorderWidth,
+                            CinematicGlass.TopLitGlassBorderBrush,
+                        ),
+                        shape = buttonShape,
+                    ),
+                    focusedBorder = Border(
+                        border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                        shape = buttonShape,
+                    ),
+                ),
+                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Category,
+                        contentDescription = "Categories",
+                        modifier = Modifier.size(15.dp),
+                    )
+                    Text(
+                        text = categoriesLabel,
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontSize = 13.sp,
+                            letterSpacing = 0.1.sp,
+                        ),
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 156.dp),
+                    )
+                    if (hasActiveCategory) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(ObsidianSettingsTokens.SwitchAmber),
+                        )
+                    }
+                }
+            }
+        }
+
         if (gridFocusRequester != null && onOpenGrid != null) {
             Surface(
                 onClick = onOpenGrid,
@@ -128,7 +227,7 @@ fun ObsidianFilterSearchCluster(
                     .height(buttonHeight)
                     .focusRequester(gridFocusRequester)
                     .focusProperties {
-                        left = leftFocusRequester
+                        left = categoriesFocusRequester?.takeIf { onOpenCategories != null } ?: leftFocusRequester
                         right = azFocusRequester?.takeIf { onOpenAzJump != null } ?: filterFocusRequester
                         if (upFocusRequester != null) up = upFocusRequester
                         if (downFocusRequester != null) down = downFocusRequester
@@ -196,7 +295,9 @@ fun ObsidianFilterSearchCluster(
                     .height(buttonHeight)
                     .focusRequester(azFocusRequester)
                     .focusProperties {
-                        left = gridFocusRequester?.takeIf { onOpenGrid != null } ?: leftFocusRequester
+                        left = gridFocusRequester?.takeIf { onOpenGrid != null }
+                            ?: categoriesFocusRequester?.takeIf { onOpenCategories != null }
+                            ?: leftFocusRequester
                         right = filterFocusRequester
                         if (upFocusRequester != null) up = upFocusRequester
                         if (downFocusRequester != null) down = downFocusRequester
@@ -266,6 +367,7 @@ fun ObsidianFilterSearchCluster(
                 .focusProperties {
                     left = azFocusRequester?.takeIf { onOpenAzJump != null }
                         ?: gridFocusRequester?.takeIf { onOpenGrid != null }
+                        ?: categoriesFocusRequester?.takeIf { onOpenCategories != null }
                         ?: leftFocusRequester
                     right = searchFocusRequester
                     if (upFocusRequester != null) up = upFocusRequester
@@ -409,10 +511,15 @@ fun ObsidianBrowseHeaderBar(
     searchFocusRequester: FocusRequester,
     leftFocusRequester: FocusRequester,
     extraFilterFocusRequester: FocusRequester? = null,
+    categoriesFocusRequester: FocusRequester? = null,
+    extraCategoriesFocusRequester: FocusRequester? = null,
+    categoriesLabel: String = "Categories",
+    hasActiveCategory: Boolean = false,
     gridFocusRequester: FocusRequester? = null,
     azFocusRequester: FocusRequester? = null,
     downFocusRequester: FocusRequester? = null,
     rightFocusRequester: FocusRequester? = null,
+    onOpenCategories: (() -> Unit)? = null,
     onOpenGrid: (() -> Unit)? = null,
     onOpenAzJump: (() -> Unit)? = null,
     onOpenFilter: () -> Unit,
@@ -463,12 +570,17 @@ fun ObsidianBrowseHeaderBar(
             searchFocusRequester = searchFocusRequester,
             leftFocusRequester = leftFocusRequester,
             extraFilterFocusRequester = extraFilterFocusRequester,
+            categoriesFocusRequester = categoriesFocusRequester,
+            extraCategoriesFocusRequester = extraCategoriesFocusRequester,
+            categoriesLabel = categoriesLabel,
+            hasActiveCategory = hasActiveCategory,
             gridFocusRequester = gridFocusRequester,
             azFocusRequester = azFocusRequester,
             upFocusRequester = FocusRequester.Cancel,
             downFocusRequester = downFocusRequester,
             rightFocusRequester = rightFocusRequester,
             buttonHeight = 36.dp,
+            onOpenCategories = onOpenCategories,
             onOpenGrid = onOpenGrid,
             onOpenAzJump = onOpenAzJump,
             onOpenFilter = onOpenFilter,

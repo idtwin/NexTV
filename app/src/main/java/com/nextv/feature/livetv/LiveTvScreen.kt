@@ -1,9 +1,13 @@
 package com.nextv.feature.livetv
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -54,9 +59,13 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -78,6 +87,7 @@ import com.nextv.ui.components.AssignEpgGuideDialog
 import com.nextv.ui.components.ChannelQuickActionTarget
 import com.nextv.ui.components.ChannelQuickActionsSheet
 import com.nextv.ui.components.LocalIsRailFocused
+import com.nextv.ui.components.LocalIsTabActive
 import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.LocalTopStatusBarEndClearance
 import com.nextv.ui.components.MinimalFilterMenuOption
@@ -148,13 +158,15 @@ fun LiveTvScreen(
     }
 
     val coroutineScope = rememberCoroutineScope()
+    var isCategoriesOverlayOpen by remember { mutableStateOf(LiveTvCategoriesPolicy.DEFAULT_CATEGORIES_OPEN) }
+    var wasCategoriesOverlayOpen by remember { mutableStateOf(false) }
+    var pendingCategorySelectionId by remember { mutableStateOf<Long?>(null) }
     var isFilterDrawerOpen by remember { mutableStateOf(false) }
     var wasFilterDrawerOpen by remember { mutableStateOf(false) }
     var isSearchOverlayOpen by remember { mutableStateOf(false) }
     var wasSearchOverlayOpen by remember { mutableStateOf(false) }
     var drawerRestoreTarget by remember { mutableStateOf<FocusRequester?>(null) }
     var categoryPinTarget by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
-    var focusedCategoryItem by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
     var lastCategoryPinRequester by remember { mutableStateOf<FocusRequester?>(null) }
     var wasCategoryPinOpen by remember { mutableStateOf(false) }
     var focusedChannelRow by remember { mutableStateOf<LiveTvChannelRowUi?>(null) }
@@ -167,6 +179,7 @@ fun LiveTvScreen(
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var pendingRemovalFocus by remember { mutableStateOf<Triple<Long, Long?, Boolean>?>(null) }
 
+    val categoriesButtonRequester = remember { FocusRequester() }
     val gridButtonRequester = remember { FocusRequester() }
     val filterButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
@@ -225,13 +238,16 @@ fun LiveTvScreen(
     val activeCategoryName = remember(uiState.categories, uiState.selectedCategoryId) {
         uiState.categories.firstOrNull { it.id == uiState.selectedCategoryId }?.name ?: "All Channels"
     }
-    val activeFilterChips = remember(uiState.filterState, activeProfileName, activeCategoryName, uiState.searchQuery) {
+    val categoriesPillLabel = remember(uiState.selectedCategoryId, activeCategoryName) {
+        LiveTvCategoriesPolicy.formatCategoriesPillLabel(
+            selectedCategoryId = uiState.selectedCategoryId,
+            selectedCategoryName = activeCategoryName,
+        )
+    }
+    val activeFilterChips = remember(uiState.filterState, activeProfileName, uiState.searchQuery) {
         buildList {
             if (uiState.filterState.profileId != null && !activeProfileName.isNullOrBlank()) {
                 add(activeProfileName)
-            }
-            if (uiState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID) {
-                add(activeCategoryName)
             }
             if (uiState.filterState.favoritesOnly) add("Favorites")
             if (uiState.filterState.hasLiveEpgOnly) add("Live EPG")
@@ -244,9 +260,6 @@ fun LiveTvScreen(
     }
 
     val initialCategoryPos = remember { uiState.categoryPositions[uiState.selectedCategoryId] }
-    val categoryListState = rememberLazyListState()
-    val categoryRequesters = remember { mutableMapOf<Long, FocusRequester>() }
-    val activeCategoryRequester = categoryRequesters.getOrPut(uiState.selectedCategoryId) { FocusRequester() }
     val channelListState = rememberLazyListState(
         initialFirstVisibleItemIndex = initialCategoryPos?.firstVisibleItemIndex ?: 0,
         initialFirstVisibleItemScrollOffset = initialCategoryPos?.firstVisibleItemScrollOffset ?: 0,
@@ -277,8 +290,16 @@ fun LiveTvScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val playbackReturnTick = LocalPlaybackReturnTick.current
     val isRailFocused = LocalIsRailFocused.current
+    val isTabActive = LocalIsTabActive.current
     var returnRestoreTrigger by remember { mutableIntStateOf(0) }
     var lastRestoredCategoryId by remember { mutableStateOf(uiState.selectedCategoryId) }
+    var wasTabActive by remember { mutableStateOf(isTabActive) }
+    LaunchedEffect(isTabActive) {
+        if (!wasTabActive && isTabActive) {
+            returnRestoreTrigger++
+        }
+        wasTabActive = isTabActive
+    }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -338,19 +359,8 @@ fun LiveTvScreen(
     }
 
     val hasChannelEntry = uiState.channels.isNotEmpty() && targetChannelId != null
-    val entryCategoryId by remember(categoryListState, uiState.categories, uiState.selectedCategoryId) {
-        derivedStateOf {
-            val visibleKeys = categoryListState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
-            when {
-                uiState.categories.any { it.id == uiState.selectedCategoryId } &&
-                    (visibleKeys.isEmpty() || uiState.selectedCategoryId in visibleKeys) -> uiState.selectedCategoryId
-                visibleKeys.isNotEmpty() -> visibleKeys.first()
-                else -> uiState.categories.firstOrNull()?.id
-            }
-        }
-    }
-    val entryOnHeader = !hasChannelEntry && (uiState.searchQuery.isNotBlank() || entryCategoryId == null)
-    val isInWindowOverlayOpen = isFilterDrawerOpen || isSearchOverlayOpen
+    val entryOnHeader = !hasChannelEntry
+    val isInWindowOverlayOpen = isCategoriesOverlayOpen || isFilterDrawerOpen || isSearchOverlayOpen
     val isAnyOverlayOpen = isInWindowOverlayOpen ||
         categoryPinTarget != null ||
         channelQuickActionTarget != null ||
@@ -365,7 +375,7 @@ fun LiveTvScreen(
             val candidates = listOfNotNull(
                 lastChannelActionRequester,
                 targetChannelRequester,
-                activeCategoryRequester,
+                categoriesButtonRequester,
             )
             for (target in candidates) {
                 if (runCatching { target.requestFocus() }.getOrElse { false }) break
@@ -377,9 +387,59 @@ fun LiveTvScreen(
 
     val latestChannels by rememberUpdatedState(uiState.channels)
     val latestFocusedRow by rememberUpdatedState(focusedChannelRow)
-    val latestFocusedCategory by rememberUpdatedState(focusedCategoryItem)
     val latestTargetChannelRequester by rememberUpdatedState(targetChannelRequester)
     val latestIsRailFocused by rememberUpdatedState(isRailFocused)
+
+    LaunchedEffect(
+        isCategoriesOverlayOpen,
+        pendingCategorySelectionId,
+        uiState.selectedCategoryId,
+        uiState.channels,
+        isTabActive,
+    ) {
+        if (wasCategoriesOverlayOpen && !isCategoriesOverlayOpen && isTabActive) {
+            val pendingCat = pendingCategorySelectionId
+            if (pendingCat != null && uiState.selectedCategoryId != pendingCat) {
+                return@LaunchedEffect
+            }
+            pendingCategorySelectionId = null
+            wasCategoriesOverlayOpen = false
+            val savedPos = uiState.categoryPositions[uiState.selectedCategoryId]
+            val targetId = LiveTvReturnFocusPolicy.resolveChannelId(
+                visibleChannels = uiState.channels,
+                activePipChannelId = if (isPipVisible) livePiPState.channelId else null,
+                categoryLastChannelId = savedPos?.lastFocusedChannelId,
+                globalLastChannelId = uiState.lastFocusedChannelId,
+            )
+            if (uiState.channels.isNotEmpty() && targetId != null) {
+                val targetIdx = uiState.channels.indexOfFirst { it.channel.id == targetId }.coerceAtLeast(0)
+                if (savedPos != null) {
+                    runCatching {
+                        channelListState.scrollToItem(
+                            savedPos.firstVisibleItemIndex.coerceIn(0, uiState.channels.lastIndex),
+                            savedPos.firstVisibleItemScrollOffset,
+                        )
+                    }
+                } else {
+                    runCatching { channelListState.scrollToItem(targetIdx) }
+                }
+                val req = channelRowRequesters.getOrPut(targetId) { FocusRequester() }
+                for (attempt in 0 until 6) {
+                    withFrameNanos { }
+                    if (isCategoriesOverlayOpen || latestIsRailFocused) return@LaunchedEffect
+                    val focused = runCatching { req.requestFocus() }.getOrElse { false }
+                    if (focused && latestFocusedRow?.channel?.id == targetId) break
+                }
+            } else {
+                for (attempt in 0 until 4) {
+                    withFrameNanos { }
+                    if (runCatching { categoriesButtonRequester.requestFocus() }.getOrElse { false }) break
+                }
+            }
+        } else if (isCategoriesOverlayOpen) {
+            wasCategoriesOverlayOpen = true
+        }
+    }
 
     LaunchedEffect(uiState.selectedCategoryId, uiState.channels.isNotEmpty()) {
         if (lastRestoredCategoryId != uiState.selectedCategoryId && uiState.channels.isNotEmpty()) {
@@ -401,8 +461,8 @@ fun LiveTvScreen(
         }
     }
 
-    LaunchedEffect(playbackReturnTick, returnRestoreTrigger, uiState.channels.isNotEmpty()) {
-        if (isAnyOverlayOpen || latestIsRailFocused || uiState.channels.isEmpty()) return@LaunchedEffect
+    LaunchedEffect(playbackReturnTick, returnRestoreTrigger, uiState.channels.isNotEmpty(), isTabActive) {
+        if (!isTabActive || isAnyOverlayOpen || latestIsRailFocused || uiState.channels.isEmpty()) return@LaunchedEffect
         val targetId = preferredChannelId ?: return@LaunchedEffect
         val targetIdx = uiState.channels.indexOfFirst { it.channel.id == targetId }
         if (targetIdx < 0) return@LaunchedEffect
@@ -435,34 +495,34 @@ fun LiveTvScreen(
     LaunchedEffect(pendingRemovalFocus, isAnyOverlayOpen, pendingRemovedStillPresent) {
         val pending = pendingRemovalFocus ?: return@LaunchedEffect
         if (isAnyOverlayOpen || pendingRemovedStillPresent) return@LaunchedEffect
-        val (_, survivingId, fallbackToCategory) = pending
+        val (_, survivingId, fallbackToHeader) = pending
         for (attempt in 0 until 6) {
             withFrameNanos { }
             val target = when {
-                !fallbackToCategory && survivingId != null ->
-                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: activeCategoryRequester
-                else -> activeCategoryRequester
+                !fallbackToHeader && survivingId != null ->
+                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: categoriesButtonRequester
+                else -> categoriesButtonRequester
             }
             val requested = runCatching { target.requestFocus() }.getOrElse { false }
-            val focusLanded = if (!fallbackToCategory && survivingId != null) {
+            val focusLanded = if (!fallbackToHeader && survivingId != null) {
                 latestFocusedRow?.channel?.id == survivingId
             } else {
-                latestFocusedCategory?.id == uiState.selectedCategoryId
+                requested
             }
             if (requested && focusLanded) break
         }
-        val landedAfterFrames = if (!fallbackToCategory && survivingId != null) {
+        val landedAfterFrames = if (!fallbackToHeader && survivingId != null) {
             latestFocusedRow?.channel?.id == survivingId
         } else {
-            latestFocusedCategory?.id == uiState.selectedCategoryId
+            true
         }
         if (!landedAfterFrames) {
             delay(60L)
             withFrameNanos { }
             val retryTarget = when {
-                !fallbackToCategory && survivingId != null && latestChannels.any { it.channel.id == survivingId } ->
-                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: activeCategoryRequester
-                else -> activeCategoryRequester
+                !fallbackToHeader && survivingId != null && latestChannels.any { it.channel.id == survivingId } ->
+                    channelRowRequesters[survivingId] ?: latestTargetChannelRequester ?: categoriesButtonRequester
+                else -> categoriesButtonRequester
             }
             runCatching { retryTarget.requestFocus() }
         }
@@ -482,7 +542,6 @@ fun LiveTvScreen(
                         }
                         Key.Menu -> {
                             val activeRow = focusedChannelRow
-                            val focusedRealCat = focusedCategoryItem?.takeIf { it.id > 0L }
                             when {
                                 activeRow != null -> {
                                     lastChannelActionRequester = channelRowRequesters[activeRow.channel.id]
@@ -490,10 +549,6 @@ fun LiveTvScreen(
                                         channel = activeRow.channel,
                                         playbackRequest = activeRow.playbackRequest,
                                     )
-                                }
-                                focusedRealCat != null -> {
-                                    lastCategoryPinRequester = categoryRequesters[focusedRealCat.id]
-                                    categoryPinTarget = focusedRealCat
                                 }
                                 else -> {
                                     drawerRestoreTarget = filterButtonRequester
@@ -521,7 +576,11 @@ fun LiveTvScreen(
                 activeFilterChips = activeFilterChips,
                 hasActiveFilter = hasActiveFilter,
                 hasActiveSearch = hasActiveSearch,
-                filterFocusRequester = if (entryOnHeader) contentFocusRequester else filterButtonRequester,
+                categoriesFocusRequester = categoriesButtonRequester,
+                extraCategoriesFocusRequester = if (entryOnHeader) contentFocusRequester else null,
+                categoriesLabel = categoriesPillLabel,
+                hasActiveCategory = uiState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID,
+                filterFocusRequester = filterButtonRequester,
                 searchFocusRequester = searchButtonRequester,
                 leftFocusRequester = railFocusRequester,
                 gridFocusRequester = gridButtonRequester,
@@ -529,7 +588,11 @@ fun LiveTvScreen(
                 downFocusRequester = when {
                     isPipVisible -> pipPreviewRequester
                     uiState.channels.isEmpty() -> clearFiltersRequester
-                    else -> targetChannelRequester ?: activeCategoryRequester
+                    else -> targetChannelRequester
+                },
+                onOpenCategories = {
+                    pendingCategorySelectionId = null
+                    isCategoriesOverlayOpen = true
                 },
                 onOpenGrid = {
                     viewModel.rememberCategoryScroll(
@@ -556,8 +619,8 @@ fun LiveTvScreen(
                     player = livePiPPlayer,
                     previewRequester = pipPreviewRequester,
                     leftRequester = railFocusRequester,
-                    upRequester = gridButtonRequester,
-                    downRequester = targetChannelRequester ?: activeCategoryRequester,
+                    upRequester = categoriesButtonRequester,
+                    downRequester = targetChannelRequester ?: clearFiltersRequester,
                     channelNumber = activePipDisplayNumber,
                     onExpandFullscreen = {
                         livePiPState.activeRequest?.let(launchLiveFullscreen)
@@ -565,307 +628,256 @@ fun LiveTvScreen(
                 )
             }
 
-            Row(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                LazyColumn(
-                    state = categoryListState,
-                    modifier = Modifier
-                        .width(204.dp)
-                        .fillMaxHeight(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                ) {
-                    itemsIndexed(
-                        items = uiState.categories,
-                        key = { _, category -> category.id },
-                    ) { index, category ->
-                        val requester = categoryRequesters.getOrPut(category.id) { FocusRequester() }
-                        val isSelected = category.id == uiState.selectedCategoryId
-                        val isEntryCategory = !hasChannelEntry && !entryOnHeader && category.id == entryCategoryId
-                        val isLast = index == uiState.categories.lastIndex
-
-                        CategoryFilterCard(
-                            category = category,
-                            isSelected = isSelected,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .focusRequester(requester)
-                                .then(
-                                    if (isEntryCategory) {
-                                        Modifier.focusRequester(contentFocusRequester)
-                                    } else {
-                                        Modifier
-                                    },
-                                )
-                                .focusProperties {
-                                    left = railFocusRequester
-                                    if (index == 0) {
-                                        up = if (isPipVisible) pipPreviewRequester else gridButtonRequester
-                                    }
-                                    right = when {
-                                        uiState.channels.isNotEmpty() && targetChannelRequester != null ->
-                                            targetChannelRequester
-                                        else -> clearFiltersRequester
-                                    }
-                                    if (isLast) {
-                                        down = FocusRequester.Cancel
-                                    }
-                                }
-                                .onFocusChanged { focusState ->
-                                    if (focusState.isFocused) {
-                                        focusedCategoryItem = category
-                                    } else if (focusedCategoryItem?.id == category.id) {
-                                        focusedCategoryItem = null
-                                    }
-                                }
-                                .tvLongPressAndMenu(
-                                    enabled = category.id > 0L,
-                                    onTrigger = {
-                                        lastCategoryPinRequester = requester
-                                        categoryPinTarget = category
-                                    },
-                                ),
-                            onClick = {
-                                viewModel.rememberCategoryScroll(
-                                    categoryId = uiState.selectedCategoryId,
-                                    firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
-                                    firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
-                                )
-                                if (!isSelected) {
-                                    viewModel.selectCategory(category.id)
-                                }
+                if (uiState.channels.isEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                    ) {
+                        Text(
+                            text = when {
+                                hasAnyFilterOrSearch -> "No matching channels"
+                                uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID ->
+                                    "No favorite channels yet"
+                                else -> "No channels in this category"
                             },
+                            style = MaterialTheme.typography.titleMedium,
+                            color = NexTVTextPrimary,
                         )
+                        Text(
+                            text = if (hasAnyFilterOrSearch) {
+                                "Try adjusting your search query, profile, or category filters."
+                            } else {
+                                "Select the star icon on any channel row to pin it to Favorites."
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = NexTVTextSecondary,
+                        )
+                        if (hasAnyFilterOrSearch) {
+                            CinematicPrimaryPillButton(
+                                label = "Clear Filters",
+                                icon = Icons.Rounded.RestartAlt,
+                                onClick = viewModel::resetFilters,
+                                height = 38.dp,
+                                modifier = Modifier
+                                    .focusRequester(clearFiltersRequester)
+                                    .focusProperties {
+                                        left = railFocusRequester
+                                        up = categoriesButtonRequester
+                                    },
+                            )
+                        }
                     }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                ) {
-                    if (uiState.channels.isEmpty()) {
-                        Column(
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterVertically),
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                                .weight(1f)
+                                .fillMaxHeight(),
                         ) {
-                            Text(
-                                text = when {
-                                    hasAnyFilterOrSearch -> "No matching channels"
-                                    uiState.selectedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID ->
-                                        "No favorite channels yet"
-                                    else -> "No channels in this category"
-                                },
-                                style = MaterialTheme.typography.titleMedium,
-                                color = NexTVTextPrimary,
-                            )
-                            Text(
-                                text = if (hasAnyFilterOrSearch) {
-                                    "Try adjusting your search query, profile, or category filters."
-                                } else {
-                                    "Select the star icon on any channel row to pin it to Favorites."
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = NexTVTextSecondary,
-                            )
-                            if (hasAnyFilterOrSearch) {
-                                CinematicPrimaryPillButton(
-                                    label = "Clear Filters",
-                                    icon = Icons.Rounded.RestartAlt,
-                                    onClick = viewModel::resetFilters,
-                                    height = 38.dp,
-                                    modifier = Modifier
-                                        .focusRequester(clearFiltersRequester)
-                                        .focusProperties {
-                                            left = activeCategoryRequester
-                                            up = filterButtonRequester
+                            LazyColumn(
+                                state = channelListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusGroup()
+                                    .then(
+                                        if (targetChannelRequester != null) {
+                                            Modifier.focusRestorer(targetChannelRequester)
+                                        } else {
+                                            Modifier
                                         },
-                                )
+                                    ),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = uiState.channels,
+                                    key = { _, row -> row.channel.id },
+                                ) { index, row ->
+                                    val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
+                                    val isEntryChannelRow = hasChannelEntry && row.channel.id == targetChannelId
+                                    val isPlayingInPip = isPipVisible && livePiPState.channelId == row.channel.id
+                                    ChannelBrowserRow(
+                                        row = row,
+                                        isPlayingInPip = isPlayingInPip,
+                                        leftFocusRequester = railFocusRequester,
+                                        alphaRailFocusRequester = if (hasAlphaRail) alphaRailEntryRequester else null,
+                                        rowModifier = Modifier
+                                            .focusRequester(rowRequester)
+                                            .then(
+                                                if (isEntryChannelRow) {
+                                                    Modifier.focusRequester(contentFocusRequester)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .then(
+                                                if (index == 0) {
+                                                    Modifier.focusProperties {
+                                                        up = if (isPipVisible) pipPreviewRequester else categoriesButtonRequester
+                                                    }
+                                                } else {
+                                                    Modifier
+                                                },
+                                            )
+                                            .onFocusChanged { focusState ->
+                                                if (focusState.isFocused) {
+                                                    lastFocusedChannelId = row.channel.id
+                                                    focusedChannelRow = row
+                                                    viewModel.rememberFocusedChannel(
+                                                        categoryId = uiState.selectedCategoryId,
+                                                        channelId = row.channel.id,
+                                                        firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                                                        firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                                                    )
+                                                } else if (focusedChannelRow?.channel?.id == row.channel.id) {
+                                                    focusedChannelRow = null
+                                                }
+                                            }
+                                            .tvLongPressAndMenu(
+                                                enabled = true,
+                                                onTrigger = {
+                                                    lastChannelActionRequester = rowRequester
+                                                    channelQuickActionTarget = ChannelQuickActionTarget(
+                                                        channel = row.channel,
+                                                        playbackRequest = row.playbackRequest,
+                                                    )
+                                                },
+                                            ),
+                                        onPlay = {
+                                            lastFocusedChannelId = row.channel.id
+                                            viewModel.rememberFocusedChannel(
+                                                categoryId = uiState.selectedCategoryId,
+                                                channelId = row.channel.id,
+                                                firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                                                firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                                            )
+                                            val targetReq = if (isPlayingInPip) {
+                                                livePiPState.activeRequest ?: row.playbackRequest
+                                            } else {
+                                                row.playbackRequest
+                                            }
+                                            launchLiveFullscreen(targetReq)
+                                        },
+                                        onToggleFavorite = {
+                                            viewModel.toggleFavorite(
+                                                channelId = row.channel.id,
+                                                isCurrentlyFavorite = row.channel.isFavorite,
+                                            )
+                                        },
+                                        onQuickActions = {
+                                            lastChannelActionRequester = rowRequester
+                                            channelQuickActionTarget = ChannelQuickActionTarget(
+                                                channel = row.channel,
+                                                playbackRequest = row.playbackRequest,
+                                            )
+                                        },
+                                    )
+                                }
+                            }
+
+                            if (showTopJumpHint) {
+                                Row(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(top = 6.dp, end = 12.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color(0xE0101216))
+                                        .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
+                                        .padding(horizontal = 9.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.KeyboardArrowUp,
+                                        contentDescription = null,
+                                        tint = NexTVAmber,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                    Text(
+                                        text = "Right → Filter & A–Z",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFFD5DAE2),
+                                        maxLines = 1,
+                                    )
+                                }
                             }
                         }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxSize(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight(),
-                            ) {
-                                LazyColumn(
-                                    state = channelListState,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .focusGroup()
-                                        .then(
-                                            if (targetChannelRequester != null) {
-                                                Modifier.focusRestorer(targetChannelRequester)
-                                            } else {
-                                                Modifier
-                                            },
-                                        ),
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    itemsIndexed(
-                                        items = uiState.channels,
-                                        key = { _, row -> row.channel.id },
-                                    ) { index, row ->
-                                        val rowRequester = channelRowRequesters.getOrPut(row.channel.id) { FocusRequester() }
-                                        val isEntryChannelRow = hasChannelEntry && row.channel.id == targetChannelId
-                                        val isPlayingInPip = isPipVisible && livePiPState.channelId == row.channel.id
-                                        ChannelBrowserRow(
-                                            row = row,
-                                            isPlayingInPip = isPlayingInPip,
-                                            categoryFocusRequester = activeCategoryRequester,
-                                            alphaRailFocusRequester = if (hasAlphaRail) alphaRailEntryRequester else null,
-                                            rowModifier = Modifier
-                                                .focusRequester(rowRequester)
-                                                .then(
-                                                    if (isEntryChannelRow) {
-                                                        Modifier.focusRequester(contentFocusRequester)
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                )
-                                                .then(
-                                                    if (index == 0) {
-                                                        Modifier.focusProperties {
-                                                            up = if (isPipVisible) pipPreviewRequester else gridButtonRequester
-                                                        }
-                                                    } else {
-                                                        Modifier
-                                                    },
-                                                )
-                                                .onFocusChanged { focusState ->
-                                                    if (focusState.isFocused) {
-                                                        lastFocusedChannelId = row.channel.id
-                                                        focusedChannelRow = row
-                                                        viewModel.rememberFocusedChannel(
-                                                            categoryId = uiState.selectedCategoryId,
-                                                            channelId = row.channel.id,
-                                                            firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
-                                                            firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
-                                                        )
-                                                    } else if (focusedChannelRow?.channel?.id == row.channel.id) {
-                                                        focusedChannelRow = null
-                                                    }
-                                                }
-                                                .tvLongPressAndMenu(
-                                                    enabled = true,
-                                                    onTrigger = {
-                                                        lastChannelActionRequester = rowRequester
-                                                        channelQuickActionTarget = ChannelQuickActionTarget(
-                                                            channel = row.channel,
-                                                            playbackRequest = row.playbackRequest,
-                                                        )
-                                                    },
-                                                ),
-                                            onPlay = {
-                                                lastFocusedChannelId = row.channel.id
-                                                viewModel.rememberFocusedChannel(
-                                                    categoryId = uiState.selectedCategoryId,
-                                                    channelId = row.channel.id,
-                                                    firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
-                                                    firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
-                                                )
-                                                val targetReq = if (isPlayingInPip) {
-                                                    livePiPState.activeRequest ?: row.playbackRequest
-                                                } else {
-                                                    row.playbackRequest
-                                                }
-                                                launchLiveFullscreen(targetReq)
-                                            },
-                                            onToggleFavorite = {
-                                                viewModel.toggleFavorite(
-                                                    channelId = row.channel.id,
-                                                    isCurrentlyFavorite = row.channel.isFavorite,
-                                                )
-                                            },
-                                            onQuickActions = {
-                                                lastChannelActionRequester = rowRequester
-                                                channelQuickActionTarget = ChannelQuickActionTarget(
-                                                    channel = row.channel,
-                                                    playbackRequest = row.playbackRequest,
-                                                )
-                                            },
-                                        )
-                                    }
-                                }
 
-                                if (showTopJumpHint) {
-                                    Row(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(top = 6.dp, end = 12.dp)
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(Color(0xE0101216))
-                                            .border(0.75.dp, Color(0x28FFFFFF), RoundedCornerShape(999.dp))
-                                            .padding(horizontal = 9.dp, vertical = 3.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                                            contentDescription = null,
-                                            tint = NexTVAmber,
-                                            modifier = Modifier.size(13.dp),
-                                        )
-                                        Text(
-                                            text = "Right → Filter & A–Z",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color(0xFFD5DAE2),
-                                            maxLines = 1,
-                                        )
+                        if (hasAlphaRail) {
+                            ChannelFastJumpRail(
+                                alphaIndex = alphaIndex,
+                                activeBucket = activeAlphaBucket,
+                                entryRequester = alphaRailEntryRequester,
+                                topJumpRequester = alphaRailTopJumpRequester,
+                                upFocusRequester = if (isPipVisible) pipPreviewRequester else searchButtonRequester,
+                                onJumpToTopAndFilter = {
+                                    coroutineScope.launch {
+                                        runCatching { channelListState.animateScrollToItem(0) }
+                                        withFrameNanos { }
+                                        runCatching { categoriesButtonRequester.requestFocus() }
                                     }
-                                }
-                            }
-
-                            if (hasAlphaRail) {
-                                ChannelFastJumpRail(
-                                    alphaIndex = alphaIndex,
-                                    activeBucket = activeAlphaBucket,
-                                    entryRequester = alphaRailEntryRequester,
-                                    topJumpRequester = alphaRailTopJumpRequester,
-                                    upFocusRequester = if (isPipVisible) pipPreviewRequester else searchButtonRequester,
-                                    onJumpToTopAndFilter = {
-                                        coroutineScope.launch {
-                                            runCatching { channelListState.animateScrollToItem(0) }
-                                            withFrameNanos { }
-                                            runCatching { filterButtonRequester.requestFocus() }
-                                        }
-                                    },
-                                    onJumpToBucket = { bucketIndex ->
-                                        uiState.channels.getOrNull(bucketIndex)?.channel?.id?.let { id ->
-                                            pendingAlphaJumpChannelId = id
-                                        }
-                                    },
-                                    onExitToChannelList = { bucketFirstIndex ->
-                                        val fallbackId = bucketFirstIndex
-                                            ?.let { uiState.channels.getOrNull(it)?.channel?.id }
-                                            ?: targetChannelId
-                                            ?: uiState.channels.firstOrNull()?.channel?.id
-                                        if (fallbackId != null) {
-                                            pendingAlphaJumpChannelId = fallbackId
-                                        } else {
-                                            runCatching { activeCategoryRequester.requestFocus() }
-                                        }
-                                    },
-                                )
-                            }
+                                },
+                                onJumpToBucket = { bucketIndex ->
+                                    uiState.channels.getOrNull(bucketIndex)?.channel?.id?.let { id ->
+                                        pendingAlphaJumpChannelId = id
+                                    }
+                                },
+                                onExitToChannelList = { bucketFirstIndex ->
+                                    val fallbackId = bucketFirstIndex
+                                        ?.let { uiState.channels.getOrNull(it)?.channel?.id }
+                                        ?: targetChannelId
+                                        ?: uiState.channels.firstOrNull()?.channel?.id
+                                    if (fallbackId != null) {
+                                        pendingAlphaJumpChannelId = fallbackId
+                                    } else {
+                                        runCatching { categoriesButtonRequester.requestFocus() }
+                                    }
+                                },
+                            )
                         }
                     }
                 }
             }
+        }
+
+        if (isCategoriesOverlayOpen) {
+            LiveTvCategoriesOverlayDialog(
+                categories = uiState.categories,
+                selectedCategoryId = uiState.selectedCategoryId,
+                onSelectCategory = { category ->
+                    viewModel.rememberCategoryScroll(
+                        categoryId = uiState.selectedCategoryId,
+                        firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                        firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                    )
+                    if (category.id != uiState.selectedCategoryId) {
+                        pendingCategorySelectionId = category.id
+                        viewModel.selectCategory(category.id)
+                    } else {
+                        pendingCategorySelectionId = null
+                    }
+                    isCategoriesOverlayOpen = false
+                },
+                onRequestPinCategory = { category, requester ->
+                    lastCategoryPinRequester = requester
+                    categoryPinTarget = category
+                },
+                onDismiss = {
+                    pendingCategorySelectionId = null
+                    isCategoriesOverlayOpen = false
+                },
+            )
         }
 
         val profileOptions = remember(uiState.profileOptions) {
@@ -1053,7 +1065,7 @@ fun LiveTvScreen(
                     lastFocusedChannelId = survivingId
                     pendingRemovalFocus = Triple(ch.id, survivingId, survivingId == null)
                     focusedChannelRow = null
-                    viewModel.hideChannel(ch.id)
+                    viewModel.hideChannel(ch.id, preferredNextChannelId = survivingId)
                     toastMessage = "Removed \"${ch.effectiveName}\""
                 },
                 onDismiss = { channelQuickActionTarget = null },
@@ -1090,6 +1102,165 @@ fun LiveTvScreen(
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
+private fun LiveTvCategoriesOverlayDialog(
+    categories: List<LiveTvCategoryItem>,
+    selectedCategoryId: Long,
+    onSelectCategory: (LiveTvCategoryItem) -> Unit,
+    onRequestPinCategory: (LiveTvCategoryItem, FocusRequester) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val listState = rememberLazyListState()
+    val rowRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+    var slideEntered by remember { mutableStateOf(false) }
+    val offsetX by animateDpAsState(
+        targetValue = if (slideEntered) 0.dp else (-300).dp,
+        animationSpec = tween(durationMillis = 160, easing = CinematicGlass.SmoothDecelEasing),
+        label = "categoriesOverlaySlide",
+    )
+
+    LaunchedEffect(Unit) {
+        slideEntered = true
+        val selectedIndex = categories.indexOfFirst { it.id == selectedCategoryId }.coerceAtLeast(0)
+        if (categories.isNotEmpty()) {
+            runCatching { listState.scrollToItem(selectedIndex) }
+        }
+        val initialId = categories.getOrNull(selectedIndex)?.id ?: return@LaunchedEffect
+        val targetRequester = rowRequesters.getOrPut(initialId) { FocusRequester() }
+        for (attempt in 0 until 6) {
+            withFrameNanos { }
+            if (runCatching { targetRequester.requestFocus() }.getOrElse { false }) break
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        BackHandler(enabled = true) { onDismiss() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.54f))
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown &&
+                        (keyEvent.key == Key.Back || keyEvent.key == Key.Escape || keyEvent.key == Key.DirectionRight)
+                    ) {
+                        onDismiss()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusProperties { canFocus = false }
+                .pointerInput(Unit) {
+                    detectTapGestures { onDismiss() }
+                },
+        ) {
+            Row(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .offset(x = offsetX)
+                    .width(292.dp)
+                    .fillMaxHeight()
+                    .background(Color(0xF5101216))
+                    .focusProperties { canFocus = false }
+                    .pointerInput(Unit) {
+                        detectTapGestures { }
+                    },
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        Text(
+                            text = "Categories",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = Color(0xFFF2F4F7),
+                            maxLines = 1,
+                        )
+                        Text(
+                            text = "${categories.size} groups · OK to select",
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            color = CinematicGlass.MutedMeta,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(Color(0x1FFFFFFF)),
+                    )
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                    ) {
+                        itemsIndexed(
+                            items = categories,
+                            key = { _, category -> category.id },
+                        ) { index, category ->
+                            val requester = rowRequesters.getOrPut(category.id) { FocusRequester() }
+                            val isSelected = category.id == selectedCategoryId
+                            val isFirst = index == 0
+                            val isLast = index == categories.lastIndex
+
+                            CategoryFilterCard(
+                                category = category,
+                                isSelected = isSelected,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(46.dp)
+                                    .focusRequester(requester)
+                                    .focusProperties {
+                                        left = FocusRequester.Cancel
+                                        right = FocusRequester.Cancel
+                                        if (isFirst) up = FocusRequester.Cancel
+                                        if (isLast) down = FocusRequester.Cancel
+                                    }
+                                    .tvLongPressAndMenu(
+                                        enabled = category.id > 0L,
+                                        onTrigger = { onRequestPinCategory(category, requester) },
+                                    ),
+                                onClick = { onSelectCategory(category) },
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .fillMaxHeight()
+                        .background(Color(0x1FFFFFFF)),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
 private fun CategoryFilterCard(
     category: LiveTvCategoryItem,
     isSelected: Boolean,
@@ -1105,7 +1276,7 @@ private fun CategoryFilterCard(
             .appleTvFocusBloom(
                 isFocused = isFocused,
                 cornerRadius = 10.dp,
-                focusedScale = 1.02f,
+                focusedScale = 1.0f,
                 maxAlpha = 0.20f,
                 spread = 7.dp,
             )
@@ -1185,7 +1356,7 @@ private fun CategoryFilterCard(
 private fun ChannelBrowserRow(
     row: LiveTvChannelRowUi,
     isPlayingInPip: Boolean = false,
-    categoryFocusRequester: FocusRequester,
+    leftFocusRequester: FocusRequester,
     alphaRailFocusRequester: FocusRequester? = null,
     rowModifier: Modifier = Modifier,
     onPlay: () -> Unit,
@@ -1213,7 +1384,7 @@ private fun ChannelBrowserRow(
                     spread = 7.dp,
                 )
                 .height(68.dp)
-                .focusProperties { left = categoryFocusRequester }
+                .focusProperties { left = leftFocusRequester }
                 .onFocusChanged { isRowFocused = it.isFocused },
             shape = ClickableSurfaceDefaults.shape(shape = rowShape),
             colors = ClickableSurfaceDefaults.colors(

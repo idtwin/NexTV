@@ -206,11 +206,14 @@ class StartupSnapshotCache internal constructor(
         for (file in files) {
             if (!file.isFile) continue
             val name = file.name
+            val key = name.removeSuffix(".json")
             val shouldDelete = when {
                 name.endsWith(".tmp") -> true
                 !name.endsWith(".json") -> true
-                name.removeSuffix(".json") !in validKeys -> true
-                maxRetentionMs > 0L && (nowMs - file.lastModified()) > maxRetentionMs -> true
+                key !in validKeys -> true
+                key !in EXEMPT_FROM_RETENTION_KEYS &&
+                    maxRetentionMs > 0L &&
+                    (nowMs - file.lastModified()) > maxRetentionMs -> true
                 else -> false
             }
             if (shouldDelete) {
@@ -272,11 +275,16 @@ class StartupSnapshotCache internal constructor(
         const val KEY_VOD_HUB_MOVIES = "vod_hub_movies"
         const val KEY_VOD_HUB_SERIES = "vod_hub_series"
         const val KEY_IPTV_SYNC_META = "iptv_sync_meta"
+        const val KEY_CHANNEL_HEALTH = "channel_health"
         val VALID_KEYS: Set<String> = setOf(
             KEY_HOME_CATALOG,
             KEY_VOD_HUB_MOVIES,
             KEY_VOD_HUB_SERIES,
             KEY_IPTV_SYNC_META,
+            KEY_CHANNEL_HEALTH,
+        )
+        val EXEMPT_FROM_RETENTION_KEYS: Set<String> = setOf(
+            KEY_CHANNEL_HEALTH,
         )
         const val MAX_RETENTION_MS = 7L * 24L * 60L * 60L * 1_000L
     }

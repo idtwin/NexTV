@@ -84,6 +84,7 @@ import kotlinx.coroutines.delay
 fun PlayerScreen(
     request: PlaybackRequest,
     onExit: () -> Unit,
+    onChannelHiddenExit: () -> Unit = onExit,
     onOpenTvGuide: () -> Unit = {},
     retainLiveAsMiniPipOnExit: Boolean = false,
     onRegisterBackHandler: ((() -> Unit)?) -> Unit = {},
@@ -206,10 +207,14 @@ fun PlayerScreen(
         viewModel.startPlayback(request)
     }
 
-    LaunchedEffect(uiState.shouldExit) {
+    LaunchedEffect(uiState.shouldExit, uiState.didHideCurrentChannel) {
         if (uiState.shouldExit) {
-            viewModel.exitPlayback()
-            onExit()
+            if (uiState.didHideCurrentChannel) {
+                onChannelHiddenExit()
+            } else {
+                viewModel.exitPlayback()
+                onExit()
+            }
         }
     }
 
@@ -1064,10 +1069,14 @@ fun PlayerScreen(
                 title = uiState.title,
                 errorMessage = msg,
                 canRetry = uiState.streamUrl.isNotBlank(),
+                isLive = uiState.isLive,
+                canHideChannel = uiState.isLive && uiState.currentLiveChannel != null,
+                consecutiveFailureCount = uiState.liveConsecutiveFailureCount,
                 failoverRemainingCount = uiState.failoverRemainingCount,
                 isResolvingFailover = uiState.isResolvingFailover,
                 primaryRequester = errorPrimaryRequester,
                 onRetry = viewModel::retryPlayback,
+                onHideChannel = viewModel::hideCurrentLiveChannel,
                 onTryNextSource = viewModel::tryNextSource,
                 onExit = {
                     val retainedAsPip = retainLiveAsMiniPipOnExit &&

@@ -33,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -63,6 +64,7 @@ import com.nextv.ui.navigation.NexTVNavItem
 import com.nextv.ui.navigation.NexTVNavItems
 import com.nextv.ui.navigation.NexTVRoute
 import com.nextv.ui.theme.CinematicGlass
+import kotlinx.coroutines.delay
 
 val NAVIGATION_RAIL_COLLAPSED_WIDTH = 50.dp
 val NAVIGATION_RAIL_EXPANDED_WIDTH = 180.dp
@@ -86,6 +88,54 @@ fun computeRailItemHighlightProximity(
 }
 
 /**
+ * Pure-Kotlin helper guaranteeing the `#E5A93C` active-route dot renders strictly
+ * when the sidebar is collapsed (`!isExpanded`).
+ */
+fun shouldShowCollapsedRailActiveDot(
+    isSelected: Boolean,
+    isExpanded: Boolean,
+): Boolean = isSelected && !isExpanded
+
+enum class RailNavigationTrigger {
+    FOCUS_STEP,
+    ACTIVATE_OK,
+    MOVE_RIGHT,
+}
+
+enum class RailSwitchAction {
+    NO_OP,
+    SCHEDULE_DEBOUNCED_SWITCH,
+    COMMIT_AND_COLLAPSE,
+    COLLAPSE_ONLY,
+}
+
+/**
+ * Pure-Kotlin policy governing debounced auto-switching while browsing the rail
+ * and immediate commit/collapse on `OK` or `DPAD_RIGHT`.
+ */
+fun resolveRailSwitchAction(
+    highlightedRoute: NexTVRoute,
+    activeRoute: NexTVRoute,
+    trigger: RailNavigationTrigger,
+    hasSecondaryOverlay: Boolean = false,
+    autoSwitchDebounceMs: Long = ShellStartupRoutePolicy.RAIL_AUTO_SWITCH_DEBOUNCE_MS,
+): RailSwitchAction = when (trigger) {
+    RailNavigationTrigger.FOCUS_STEP -> if (highlightedRoute != activeRoute && autoSwitchDebounceMs > 0L) {
+        RailSwitchAction.SCHEDULE_DEBOUNCED_SWITCH
+    } else {
+        RailSwitchAction.NO_OP
+    }
+    RailNavigationTrigger.ACTIVATE_OK -> RailSwitchAction.COMMIT_AND_COLLAPSE
+    RailNavigationTrigger.MOVE_RIGHT -> if (highlightedRoute != activeRoute) {
+        RailSwitchAction.COMMIT_AND_COLLAPSE
+    } else if (hasSecondaryOverlay) {
+        RailSwitchAction.COLLAPSE_ONLY
+    } else {
+        RailSwitchAction.COLLAPSE_ONLY
+    }
+}
+
+/**
  * Flush-edge whisper-quiet vertical navigation rail. Unfocused, it sits as a slim 50.dp
  * transparent edge vignette with calmed 18.dp icons and a tiny amber active indicator.
  * When focused, it floats open into a slimmer 180.dp layered obsidian glass drawer with a
@@ -99,21 +149,55 @@ fun NavigationRail(
     onSelectRoute: (NexTVRoute) -> Unit = {},
     onMoveFocusToContent: () -> Unit,
     onActivateRoute: (NexTVRoute) -> Unit = onSelectRoute,
+    onCommitAndMoveRight: (NexTVRoute) -> Unit = { route ->
+        onActivateRoute(route)
+        onMoveFocusToContent()
+    },
+    autoSwitchDebounceMs: Long = ShellStartupRoutePolicy.RAIL_AUTO_SWITCH_DEBOUNCE_MS,
+    hasSecondaryOverlay: Boolean = false,
     commitOnFocus: Boolean = false,
     focusEnabled: Boolean = true,
     onRailFocusChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var isRailFocused by remember { mutableStateOf(false) }
+    var railEntrySettled by remember { mutableStateOf(false) }
+    var pendingEntryRedirectTick by remember { mutableIntStateOf(0) }
     val currentActiveRoute by rememberUpdatedState(activeRoute)
+    val currentOnSelectRoute by rememberUpdatedState(onSelectRoute)
     var redirectingToActive by remember { mutableStateOf(false) }
     val activeIndex = remember(activeRoute) {
         NexTVNavItems.indexOfFirst { it.route == activeRoute }.coerceAtLeast(0)
     }
+    val currentActiveIndex by rememberUpdatedState(activeIndex)
     var focusedIndex by remember { mutableIntStateOf(activeIndex) }
+    var pendingAutoSwitchRoute by remember { mutableStateOf<NexTVRoute?>(null) }
+    var autoSwitchSerial by remember { mutableIntStateOf(0) }
+
     LaunchedEffect(activeIndex, isRailFocused) {
         if (!isRailFocused) {
             focusedIndex = activeIndex
+        }
+    }
+
+    LaunchedEffect(pendingEntryRedirectTick) {
+        if (pendingEntryRedirectTick > 0 && isRailFocused && !railEntrySettled) {
+            val targetRoute = currentActiveRoute
+            val targetIndex = currentActiveIndex
+            focusedIndex = targetIndex
+            runCatching { railFocusRequesters.getValue(targetRoute).requestFocus() }
+        }
+    }
+
+    LaunchedEffect(isRailFocused, pendingAutoSwitchRoute, autoSwitchSerial, autoSwitchDebounceMs) {
+        val targetRoute = pendingAutoSwitchRoute ?: return@LaunchedEffect
+        if (!isRailFocused || autoSwitchDebounceMs <= 0L) return@LaunchedEffect
+        delay(autoSwitchDebounceMs)
+        if (isRailFocused && pendingAutoSwitchRoute == targetRoute) {
+            pendingAutoSwitchRoute = null
+            if (targetRoute != currentActiveRoute) {
+                currentOnSelectRoute(targetRoute)
+            }
         }
     }
 
@@ -222,6 +306,11 @@ fun NavigationRail(
                 val hasFocus = focusState.hasFocus
                 if (isRailFocused != hasFocus) {
                     isRailFocused = hasFocus
+                    if (!hasFocus) {
+                        pendingAutoSwitchRoute = null
+                        railEntrySettled = false
+                        focusedIndex = currentActiveIndex
+                    }
                     onRailFocusChanged(hasFocus)
                 }
             }
@@ -364,11 +453,13 @@ fun NavigationRail(
                                 onEnter = {
                                     if (!isRailFocused && !redirectingToActive) {
                                         val targetRequester = railFocusRequesters.getValue(currentActiveRoute)
-                                        if (requestedFocusDirection != androidx.compose.ui.focus.FocusDirection.Enter) {
+                                        if (requestedFocusDirection != FocusDirection.Enter) {
                                             redirectingToActive = true
-                                            cancelFocusChange()
                                             try {
-                                                runCatching { targetRequester.requestFocus() }
+                                                val accepted = runCatching { targetRequester.requestFocus() }.getOrElse { false }
+                                                if (!accepted) {
+                                                    cancelFocusChange()
+                                                }
                                             } finally {
                                                 redirectingToActive = false
                                             }
@@ -387,23 +478,73 @@ fun NavigationRail(
                                 item = item,
                                 itemIndex = index,
                                 isSelected = isSelected,
-                                isFocusedItem = isRailFocused && focusedIndex == index,
+                                isExpanded = isRailFocused,
                                 expandProgress = expandProgress,
                                 animatedActiveIndexState = animatedActiveIndexState,
                                 labelSlidePx = labelSlidePx,
                                 focusEnabled = focusEnabled,
                                 focusRequester = requester,
                                 onFocused = {
+                                    if (!railEntrySettled && index != currentActiveIndex) {
+                                        focusedIndex = currentActiveIndex
+                                        pendingAutoSwitchRoute = null
+                                        val redirected = runCatching {
+                                            railFocusRequesters.getValue(currentActiveRoute).requestFocus()
+                                        }.getOrElse { false }
+                                        if (!redirected) {
+                                            pendingEntryRedirectTick++
+                                        }
+                                        return@RailNavButton
+                                    }
+                                    railEntrySettled = true
                                     focusedIndex = index
                                     if (commitOnFocus) {
+                                        pendingAutoSwitchRoute = null
                                         onSelectRoute(item.route)
+                                    } else {
+                                        when (
+                                            resolveRailSwitchAction(
+                                                highlightedRoute = item.route,
+                                                activeRoute = currentActiveRoute,
+                                                trigger = RailNavigationTrigger.FOCUS_STEP,
+                                                hasSecondaryOverlay = hasSecondaryOverlay,
+                                                autoSwitchDebounceMs = autoSwitchDebounceMs,
+                                            )
+                                        ) {
+                                            RailSwitchAction.SCHEDULE_DEBOUNCED_SWITCH -> {
+                                                pendingAutoSwitchRoute = item.route
+                                                autoSwitchSerial++
+                                            }
+                                            else -> {
+                                                pendingAutoSwitchRoute = null
+                                            }
+                                        }
                                     }
                                 },
                                 onActivate = {
+                                    pendingAutoSwitchRoute = null
                                     onActivateRoute(item.route)
                                     onMoveFocusToContent()
                                 },
-                                onMoveRight = onMoveFocusToContent,
+                                onMoveRight = {
+                                    pendingAutoSwitchRoute = null
+                                    when (
+                                        resolveRailSwitchAction(
+                                            highlightedRoute = item.route,
+                                            activeRoute = currentActiveRoute,
+                                            trigger = RailNavigationTrigger.MOVE_RIGHT,
+                                            hasSecondaryOverlay = hasSecondaryOverlay,
+                                            autoSwitchDebounceMs = autoSwitchDebounceMs,
+                                        )
+                                    ) {
+                                        RailSwitchAction.COMMIT_AND_COLLAPSE -> {
+                                            onCommitAndMoveRight(item.route)
+                                        }
+                                        else -> {
+                                            onMoveFocusToContent()
+                                        }
+                                    }
+                                },
                             )
                         }
                     }
@@ -453,7 +594,7 @@ private fun RailNavButton(
     item: NexTVNavItem,
     itemIndex: Int,
     isSelected: Boolean,
-    isFocusedItem: Boolean,
+    isExpanded: Boolean,
     expandProgress: Float,
     animatedActiveIndexState: State<Float>,
     labelSlidePx: Float,
@@ -464,7 +605,10 @@ private fun RailNavButton(
     onMoveRight: () -> Unit,
 ) {
     val collapsedDotAlpha = (1f - expandProgress * 2.5f).coerceIn(0f, 1f)
-    val showExpandedActiveDot = isSelected && !isFocusedItem && expandProgress > 0.25f
+    val showCollapsedDot = shouldShowCollapsedRailActiveDot(
+        isSelected = isSelected,
+        isExpanded = isExpanded,
+    ) && collapsedDotAlpha > 0.01f
     val staggerDelay = itemIndex * 0.035f
     val labelProgress = ((expandProgress - 0.12f - staggerDelay) / 0.62f).coerceIn(0f, 1f)
     val highlightProximity = computeRailItemHighlightProximity(animatedActiveIndexState.value, itemIndex)
@@ -476,23 +620,13 @@ private fun RailNavButton(
             .height(RAIL_ITEM_HEIGHT),
         contentAlignment = Alignment.CenterStart,
     ) {
-        if (isSelected && collapsedDotAlpha > 0.01f) {
+        if (showCollapsedDot) {
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 5.dp)
                     .size(4.dp)
                     .graphicsLayer { alpha = collapsedDotAlpha }
-                    .clip(CircleShape)
-                    .background(ObsidianSettingsTokens.SwitchAmber),
-            )
-        } else if (showExpandedActiveDot) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 10.dp)
-                    .size(4.dp)
-                    .graphicsLayer { alpha = ((expandProgress - 0.25f) / 0.75f).coerceIn(0f, 1f) }
                     .clip(CircleShape)
                     .background(ObsidianSettingsTokens.SwitchAmber),
             )

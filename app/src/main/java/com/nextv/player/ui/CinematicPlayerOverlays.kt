@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -65,6 +66,8 @@ import com.nextv.core.crypto.SubtitleColorPreset
 import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.LiveErrorPrimaryAction
+import com.nextv.data.iptv.buildLiveErrorOverlayModel
 import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.player.AudioDelayProcessor
 import com.nextv.player.AudioTrackUi
@@ -78,6 +81,7 @@ import com.nextv.player.SubtitleTrackUi
 import com.nextv.player.TrackPickerTab
 import com.nextv.player.formatDurationMs
 import com.nextv.ui.components.NexTVAsyncImage
+import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVLiveRed
 
@@ -1082,8 +1086,23 @@ internal fun CinematicErrorOverlay(
     onRetry: () -> Unit,
     onTryNextSource: () -> Unit,
     onExit: () -> Unit,
+    isLive: Boolean = false,
+    canHideChannel: Boolean = false,
+    consecutiveFailureCount: Int = 0,
+    onHideChannel: (() -> Unit)? = null,
 ) {
     val hasFailover = failoverRemainingCount > 0 && !isResolvingFailover
+    val showHideButton = isLive && canHideChannel && onHideChannel != null
+    val errorModel = buildLiveErrorOverlayModel(
+        isLive = isLive,
+        canHideChannel = showHideButton,
+        canRetry = canRetry,
+        rawErrorMessage = errorMessage,
+        consecutiveFailures = consecutiveFailureCount,
+    )
+    val primaryIsHide = !hasFailover && errorModel.primaryAction == LiveErrorPrimaryAction.HIDE_CHANNEL
+    val primaryIsRetry = !hasFailover && !primaryIsHide && canRetry
+    val primaryIsBack = !hasFailover && !primaryIsHide && !canRetry
 
     Box(
         modifier = Modifier
@@ -1092,9 +1111,9 @@ internal fun CinematicErrorOverlay(
         contentAlignment = Alignment.Center,
     ) {
         GlassModalSurface(
-            modifier = Modifier.width(580.dp),
+            modifier = Modifier.width(600.dp),
             shape = CinematicGlassTokens.CardShape,
-            borderColor = NexTVLiveRed.copy(alpha = 0.65f),
+            borderColor = Color(0x38FFFFFF),
         ) {
             Column(
                 modifier = Modifier
@@ -1109,11 +1128,11 @@ internal fun CinematicErrorOverlay(
                     Icon(
                         imageVector = Icons.Rounded.ErrorOutline,
                         contentDescription = null,
-                        tint = NexTVLiveRed,
-                        modifier = Modifier.size(28.dp),
+                        tint = if (primaryIsHide) NexTVAmber else NexTVLiveRed,
+                        modifier = Modifier.size(26.dp),
                     )
                     Text(
-                        text = "Playback Error",
+                        text = errorModel.headline,
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = CinematicGlassTokens.GlassTextPrimary,
@@ -1129,35 +1148,54 @@ internal fun CinematicErrorOverlay(
                 )
 
                 Text(
-                    text = errorMessage,
+                    text = errorModel.message,
                     style = MaterialTheme.typography.bodyLarge,
                     color = CinematicGlassTokens.GlassTextSecondary,
                 )
 
+                errorModel.secondaryDetail?.let { detail ->
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = CinematicGlassTokens.GlassTextMuted,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 4.dp),
+                        .padding(top = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
                 ) {
-                    GlassPillButton(
+                    ErrorObsidianPillButton(
                         label = "Back",
                         icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentColor = CinematicGlassTokens.GlassTextSecondary,
-                        modifier = if (!hasFailover && !canRetry) Modifier.focusRequester(primaryRequester) else Modifier,
+                        isPrimary = primaryIsBack,
+                        modifier = if (primaryIsBack) Modifier.focusRequester(primaryRequester) else Modifier,
                         onClick = onExit,
                     )
                     if (canRetry) {
-                        GlassPillButton(
+                        ErrorObsidianPillButton(
                             label = "Retry",
                             icon = Icons.Rounded.Refresh,
-                            isPrimary = !hasFailover,
-                            modifier = if (!hasFailover) Modifier.focusRequester(primaryRequester) else Modifier,
+                            isPrimary = primaryIsRetry,
+                            modifier = if (primaryIsRetry) Modifier.focusRequester(primaryRequester) else Modifier,
                             onClick = onRetry,
                         )
                     }
+                    if (showHideButton && onHideChannel != null) {
+                        ErrorObsidianPillButton(
+                            label = "Hide Channel",
+                            icon = Icons.Rounded.VisibilityOff,
+                            isPrimary = primaryIsHide,
+                            modifier = if (primaryIsHide) Modifier.focusRequester(primaryRequester) else Modifier,
+                            onClick = onHideChannel,
+                        )
+                    }
                     if (hasFailover) {
-                        GlassPillButton(
+                        ErrorObsidianPillButton(
                             label = "Try Next Source ($failoverRemainingCount)",
                             icon = Icons.Rounded.SkipNext,
                             isPrimary = true,
@@ -1167,6 +1205,68 @@ internal fun CinematicErrorOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ErrorObsidianPillButton(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    isPrimary: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(40.dp),
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (isPrimary) Color.White else Color(0xCC0D1015),
+            contentColor = if (isPrimary) Color(0xFF08090C) else Color(0xFFF2F4F7),
+            focusedContainerColor = if (isPrimary) Color.White else Color(0x36FFFFFF),
+            focusedContentColor = if (isPrimary) Color(0xFF08090C) else Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(
+                border = BorderStroke(
+                    width = CinematicGlass.PillBorderWidth,
+                    color = if (isPrimary) Color.White else Color(0x2EFFFFFF),
+                ),
+                shape = shape,
+            ),
+            focusedBorder = Border(
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = shape,
+            ),
+        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxHeight()
+                .padding(horizontal = 15.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 13.sp,
+                    letterSpacing = 0.1.sp,
+                ),
+                fontWeight = if (isPrimary) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

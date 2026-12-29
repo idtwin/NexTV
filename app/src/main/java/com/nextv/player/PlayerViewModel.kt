@@ -25,6 +25,7 @@ import com.nextv.data.addons.SmartStreamEntry
 import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioStream
 import com.nextv.data.addons.StremioSubtitleUtils
+import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.ChannelDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
@@ -33,7 +34,9 @@ import com.nextv.data.debrid.DebridCandidate
 import com.nextv.data.debrid.RealDebridError
 import com.nextv.data.debrid.RealDebridResolutionException
 import com.nextv.data.debrid.RealDebridResolver
+import com.nextv.data.iptv.ChannelHealthTracker
 import com.nextv.data.iptv.EpgQueryHelper
+import com.nextv.data.iptv.isGenuineLiveStreamFailure
 import com.nextv.data.metadata.SkipSegment
 import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.data.metadata.SkipSegmentsClient
@@ -43,6 +46,7 @@ import com.nextv.feature.vod.formatFileSizeBytes
 import com.nextv.player.ui.CurtainLoadStage
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -54,6 +58,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import javax.inject.Inject
 
@@ -150,6 +155,8 @@ data class PlayerUiState(
     val reconnectingMaxAttempts: Int = LiveReconnectPolicy.DEFAULT_MAX_RETRIES,
     val pendingResumePositionMs: Long? = null,
     val errorMessage: String? = null,
+    val liveConsecutiveFailureCount: Int = 0,
+    val didHideCurrentChannel: Boolean = false,
     val isResolvingFailover: Boolean = false,
     val failoverRemainingCount: Int = 0,
     val nextEpisodeHint: NextEpisodeHint? = null,
@@ -177,6 +184,8 @@ class PlayerViewModel @Inject constructor(
     private val skipSegmentsClient: SkipSegmentsClient,
     private val tmdbApiClient: TmdbApiClient,
     private val watchTrackingRepository: WatchTrackingRepository,
+    private val channelHealthTracker: ChannelHealthTracker,
+    private val warmTabStateStore: WarmTabStateStore,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -229,11 +238,18 @@ class PlayerViewModel @Inject constructor(
 
     private val playerListener = object : Player.Listener {
         override fun onRenderedFirstFrame() {
+            val liveChannelId = _uiState.value.takeIf { it.isLive }?.currentLiveChannel?.id
             _uiState.update {
                 it.copy(
                     hasRenderedFirstFrame = true,
                     isBuffering = false,
+                    liveConsecutiveFailureCount = if (it.isLive) 0 else it.liveConsecutiveFailureCount,
                 )
+            }
+            if (liveChannelId != null) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    channelHealthTracker.recordSuccess(liveChannelId)
+                }
             }
         }
 
@@ -242,6 +258,7 @@ class PlayerViewModel @Inject constructor(
             val isBuffering = playbackState == Player.STATE_BUFFERING
             if (playbackState == Player.STATE_READY) {
                 liveReconnectPolicy.reset()
+                val liveChannelId = _uiState.value.takeIf { it.isLive }?.currentLiveChannel?.id
                 _uiState.update {
                     it.copy(
                         isBuffering = false,
@@ -249,7 +266,13 @@ class PlayerViewModel @Inject constructor(
                         isPaused = !(exo?.playWhenReady ?: true),
                         reconnectingAttempt = null,
                         errorMessage = null,
+                        liveConsecutiveFailureCount = if (it.isLive) 0 else it.liveConsecutiveFailureCount,
                     )
+                }
+                if (liveChannelId != null) {
+                    viewModelScope.launch(Dispatchers.IO) {
+                        channelHealthTracker.recordSuccess(liveChannelId)
+                    }
                 }
                 refreshTracksAndMetadata()
                 syncTimingFromPlayer(exo)
@@ -542,6 +565,8 @@ class PlayerViewModel @Inject constructor(
                 reconnectingAttempt = null,
                 pendingResumePositionMs = null,
                 errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
+                liveConsecutiveFailureCount = 0,
+                didHideCurrentChannel = false,
                 isResolvingFailover = false,
                 failoverRemainingCount = 0,
                 nextEpisodeHint = null,
@@ -1638,6 +1663,36 @@ class PlayerViewModel @Inject constructor(
         startPollingLoop()
     }
 
+    fun hideCurrentLiveChannel() {
+        val state = _uiState.value
+        if (!state.isLive) return
+        val channel = state.currentLiveChannel ?: return
+        val currentList = state.liveChannels
+        val idx = currentList.indexOfFirst { it.id == channel.id }
+        val nextChannelId = if (idx >= 0) {
+            currentList.getOrNull(idx + 1)?.id ?: currentList.getOrNull(idx - 1)?.id
+        } else {
+            currentList.firstOrNull { it.id != channel.id }?.id
+        }
+        warmTabStateStore.updateLiveTvFocusAfterChannelHidden(
+            hiddenChannelId = channel.id,
+            nextChannelId = nextChannelId,
+        )
+        exitPlayback()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                runCatching { channelDao.setHidden(channelId = channel.id, isHidden = true) }
+                runCatching { channelHealthTracker.clearChannel(channel.id) }
+            }
+            _uiState.update {
+                it.copy(
+                    didHideCurrentChannel = true,
+                    shouldExit = true,
+                )
+            }
+        }
+    }
+
     fun tryNextSource() {
         val state = _uiState.value
         if (state.isLive || state.isResolvingFailover) return
@@ -1827,17 +1882,43 @@ class PlayerViewModel @Inject constructor(
 
                 is LiveReconnectPolicy.ReconnectDecision.GiveUp -> {
                     val httpCode = LiveReconnectPolicy.extractHttpResponseCode(error)
+                    val summary = if (LiveReconnectPolicy.isPermanentHttpError(httpCode)) {
+                        "Stream unavailable (HTTP $httpCode)."
+                    } else {
+                        SafeNetworkError.summarize(error)
+                    }
+                    val failedChannelId = state.currentLiveChannel?.id
+                    val shouldRecordHealth = failedChannelId != null &&
+                        !wasReleasedByLifecycle &&
+                        activeRequest != null &&
+                        isGenuineLiveStreamFailure(error)
                     _uiState.update {
                         it.copy(
                             isBuffering = false,
                             isPlaying = false,
                             reconnectingAttempt = null,
-                            errorMessage = if (LiveReconnectPolicy.isPermanentHttpError(httpCode)) {
-                                "Stream unavailable (HTTP $httpCode)."
-                            } else {
-                                SafeNetworkError.summarize(error)
-                            },
+                            errorMessage = summary,
                         )
+                    }
+                    if (shouldRecordHealth && failedChannelId != null) {
+                        viewModelScope.launch {
+                            val updated = withContext(Dispatchers.IO) {
+                                channelHealthTracker.recordFailure(
+                                    channelId = failedChannelId,
+                                    errorReason = summary,
+                                )
+                            }
+                            _uiState.update { latest ->
+                                if (latest.isLive &&
+                                    latest.currentLiveChannel?.id == failedChannelId &&
+                                    latest.errorMessage != null
+                                ) {
+                                    latest.copy(liveConsecutiveFailureCount = updated.consecutiveFailures)
+                                } else {
+                                    latest
+                                }
+                            }
+                        }
                     }
                 }
             }

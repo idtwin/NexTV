@@ -12,6 +12,10 @@ import com.nextv.feature.vod.VodFilterState
 import com.nextv.feature.vod.VodPosterItem
 import com.nextv.feature.vod.VodShelfState
 import com.nextv.feature.vod.VodSubcategory
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -82,8 +86,8 @@ class WarmTabStateStore @Inject constructor() {
     @Volatile
     private var liveTvUiState: LiveTvUiState? = null
 
-    @Volatile
-    private var liveTvBrowseState: LiveTvPersistedBrowseState = LiveTvPersistedBrowseState()
+    private val _liveTvBrowseState = MutableStateFlow(LiveTvPersistedBrowseState())
+    val liveTvBrowseStateFlow: StateFlow<LiveTvPersistedBrowseState> = _liveTvBrowseState.asStateFlow()
 
     @Volatile
     private var epgUiState: EpgUiState? = null
@@ -203,10 +207,38 @@ class WarmTabStateStore @Inject constructor() {
         liveTvUiState = state
     }
 
-    fun getLiveTvBrowseState(): LiveTvPersistedBrowseState = liveTvBrowseState
+    fun getLiveTvBrowseState(): LiveTvPersistedBrowseState = _liveTvBrowseState.value
 
     fun saveLiveTvBrowseState(state: LiveTvPersistedBrowseState) {
-        liveTvBrowseState = state
+        _liveTvBrowseState.value = state
+    }
+
+    /**
+     * Updates persisted Live TV focus memory when a channel is hidden (e.g. from the player error
+     * overlay) so returning to Live TV lands cleanly on [nextChannelId] rather than a removed row.
+     */
+    fun updateLiveTvFocusAfterChannelHidden(
+        hiddenChannelId: Long,
+        nextChannelId: Long?,
+    ) {
+        _liveTvBrowseState.update { current ->
+            val cleanedPositions = current.categoryPositions.mapValues { (_, pos) ->
+                if (pos.lastFocusedChannelId == hiddenChannelId) {
+                    pos.copy(lastFocusedChannelId = nextChannelId)
+                } else {
+                    pos
+                }
+            }
+            val updatedLast = if (current.lastFocusedChannelId == hiddenChannelId) {
+                nextChannelId
+            } else {
+                current.lastFocusedChannelId
+            }
+            current.copy(
+                lastFocusedChannelId = updatedLast,
+                categoryPositions = cleanedPositions,
+            )
+        }
     }
 
     fun getEpgUiState(): EpgUiState? = epgUiState

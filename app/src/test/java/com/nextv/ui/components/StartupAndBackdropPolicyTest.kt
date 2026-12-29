@@ -1,21 +1,107 @@
 package com.nextv.ui.components
 
 import com.nextv.ui.navigation.NexTVRoute
+import com.nextv.ui.navigation.RetainedTabHostState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class StartupAndBackdropPolicyTest {
 
     @Test
-    fun shellStartupRoutePolicy_alwaysDefaultsToHomeAndDoesNotNavigateOnRailFocus() {
+    fun shellStartupRoutePolicy_defaultsToHomeAndUses160msDebouncedAutoSwitch() {
         assertEquals(NexTVRoute.Home, ShellStartupRoutePolicy.DEFAULT_START_ROUTE)
         assertNotEquals(NexTVRoute.LiveTv, ShellStartupRoutePolicy.DEFAULT_START_ROUTE)
         assertEquals(NexTVRoute.Home, ShellStartupRoutePolicy.resolveInitialTopLevelRoute(null))
         assertEquals(NexTVRoute.VodMovies, ShellStartupRoutePolicy.resolveInitialTopLevelRoute(NexTVRoute.VodMovies))
+        assertEquals(160L, ShellStartupRoutePolicy.RAIL_AUTO_SWITCH_DEBOUNCE_MS)
+        assertTrue(ShellStartupRoutePolicy.shouldAutoSwitchOnRailFocus())
         assertFalse(ShellStartupRoutePolicy.shouldCommitRouteOnRailFocus())
+    }
+
+    @Test
+    fun railActiveDot_rendersStrictlyWhenCollapsed() {
+        assertTrue(shouldShowCollapsedRailActiveDot(isSelected = true, isExpanded = false))
+        assertFalse(shouldShowCollapsedRailActiveDot(isSelected = false, isExpanded = false))
+        assertFalse(shouldShowCollapsedRailActiveDot(isSelected = true, isExpanded = true))
+        assertFalse(shouldShowCollapsedRailActiveDot(isSelected = false, isExpanded = true))
+    }
+
+    @Test
+    fun railSwitchAction_debouncesOnFocusStepAndCommitsImmediatelyOnOkOrRight() {
+        assertEquals(
+            RailSwitchAction.SCHEDULE_DEBOUNCED_SWITCH,
+            resolveRailSwitchAction(
+                highlightedRoute = NexTVRoute.VodMovies,
+                activeRoute = NexTVRoute.Home,
+                trigger = RailNavigationTrigger.FOCUS_STEP,
+            ),
+        )
+        assertEquals(
+            RailSwitchAction.NO_OP,
+            resolveRailSwitchAction(
+                highlightedRoute = NexTVRoute.Home,
+                activeRoute = NexTVRoute.Home,
+                trigger = RailNavigationTrigger.FOCUS_STEP,
+            ),
+        )
+        assertEquals(
+            RailSwitchAction.COMMIT_AND_COLLAPSE,
+            resolveRailSwitchAction(
+                highlightedRoute = NexTVRoute.VodMovies,
+                activeRoute = NexTVRoute.Home,
+                trigger = RailNavigationTrigger.ACTIVATE_OK,
+            ),
+        )
+        assertEquals(
+            RailSwitchAction.COMMIT_AND_COLLAPSE,
+            resolveRailSwitchAction(
+                highlightedRoute = NexTVRoute.VodSeries,
+                activeRoute = NexTVRoute.Home,
+                trigger = RailNavigationTrigger.MOVE_RIGHT,
+            ),
+        )
+        assertEquals(
+            RailSwitchAction.COLLAPSE_ONLY,
+            resolveRailSwitchAction(
+                highlightedRoute = NexTVRoute.Home,
+                activeRoute = NexTVRoute.Home,
+                trigger = RailNavigationTrigger.MOVE_RIGHT,
+            ),
+        )
+    }
+
+    @Test
+    fun retainedTabHostState_mountsLazilyAndIsolatesInactiveTabsAndOverlays() {
+        val state = RetainedTabHostState(ShellStartupRoutePolicy.DEFAULT_START_ROUTE)
+        assertEquals(NexTVRoute.Home, state.activeTopLevelRoute)
+        assertEquals(listOf(NexTVRoute.Home), state.visitedRoutes)
+        assertTrue(state.isTabActive(NexTVRoute.Home, hasSecondaryOverlay = false))
+        assertFalse(state.isTabVisited(NexTVRoute.LiveTv))
+
+        // Visit Live TV lazily without discarding Home
+        state.selectTopLevel(NexTVRoute.LiveTv)
+        assertEquals(NexTVRoute.LiveTv, state.activeTopLevelRoute)
+        assertEquals(listOf(NexTVRoute.Home, NexTVRoute.LiveTv), state.visitedRoutes)
+        assertTrue(state.isTabActive(NexTVRoute.LiveTv, hasSecondaryOverlay = false))
+        assertFalse(state.isTabActive(NexTVRoute.Home, hasSecondaryOverlay = false))
+
+        // Opening a secondary overlay (Epg Grid / VodDetail) deactivates underlying tab
+        assertFalse(state.isTabActive(NexTVRoute.LiveTv, hasSecondaryOverlay = true))
+        assertFalse(state.isTabActive(NexTVRoute.Home, hasSecondaryOverlay = true))
+
+        // Revisiting Home does not duplicate entry
+        state.selectTopLevel(NexTVRoute.Home)
+        assertEquals(NexTVRoute.Home, state.activeTopLevelRoute)
+        assertEquals(listOf(NexTVRoute.Home, NexTVRoute.LiveTv), state.visitedRoutes)
+
+        // Secondary routes never enter top-level tab list
+        state.selectTopLevel(NexTVRoute.Epg)
+        assertEquals(NexTVRoute.Home, state.activeTopLevelRoute)
+        assertFalse(state.isTabVisited(NexTVRoute.Epg))
     }
 
     @Test

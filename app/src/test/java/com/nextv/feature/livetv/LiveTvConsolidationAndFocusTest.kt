@@ -22,6 +22,7 @@ import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Test
@@ -202,5 +203,63 @@ class LiveTvConsolidationAndFocusTest {
         }
         assertNull(afterHide.lastFocusedChannelId)
         assertNull(afterHide.categoryPositions[catA]?.lastFocusedChannelId)
+    }
+
+    @Test
+    fun categoriesPolicy_defaultsCollapsedAndFormatsConciseLabel() {
+        assertFalse(LiveTvCategoriesPolicy.DEFAULT_CATEGORIES_OPEN)
+        assertEquals(
+            "Categories",
+            LiveTvCategoriesPolicy.formatCategoriesPillLabel(LiveTvUiState.ALL_CATEGORY_ID, "All Channels"),
+        )
+        assertEquals(
+            "Sports",
+            LiveTvCategoriesPolicy.formatCategoriesPillLabel(10L, " Sports "),
+        )
+        assertEquals(
+            "Categories",
+            LiveTvCategoriesPolicy.formatCategoriesPillLabel(10L, "   "),
+        )
+    }
+
+    @Test
+    fun hidingFlaggedChannelViaWarmStore_updatesHiddenPersistenceAndAdvancesReturnFocus() = runBlocking {
+        val sourceId = database.iptvSourceDao().insert(
+            IptvSourceEntity(name = "Mock", type = "XTREAM", serverUrl = "https://mock.invalid", createdAtEpoch = 1L),
+        )
+        val catA = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "news", name = "News", type = "LIVE", sortOrder = 0),
+        )
+        val ids = database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(sourceId = sourceId, categoryId = catA, externalId = "c1", name = "Dead 1", streamUrl = "https://x.invalid/1.m3u8"),
+                ChannelEntity(sourceId = sourceId, categoryId = catA, externalId = "c2", name = "Alive 2", streamUrl = "https://x.invalid/2.m3u8"),
+            ),
+        )
+        val warmStore = WarmTabStateStore()
+        val vm = LiveTvViewModel(
+            channelDao = database.channelDao(),
+            categoryDao = database.categoryDao(),
+            epgProgramDao = database.epgProgramDao(),
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { 1_700_000_000_000L },
+            warmTabStateStore = warmStore,
+        )
+        vm.selectCategory(catA)
+        vm.rememberFocusedChannel(categoryId = catA, channelId = ids[0], firstVisibleItemIndex = 0, firstVisibleItemScrollOffset = 0)
+        withTimeout(5_000L) {
+            vm.uiState.first { it.channels.size == 2 && it.lastFocusedChannelId == ids[0] }
+        }
+
+        // Simulate PlayerViewModel hiding Dead 1 and advancing focus to Alive 2
+        warmStore.updateLiveTvFocusAfterChannelHidden(hiddenChannelId = ids[0], nextChannelId = ids[1])
+        database.channelDao().setHidden(ids[0], true)
+
+        val updated = withTimeout(5_000L) {
+            vm.uiState.first { it.channels.size == 1 && it.lastFocusedChannelId == ids[1] }
+        }
+        assertEquals(listOf("Alive 2"), updated.channels.map { it.channel.name })
+        assertEquals(ids[1], updated.categoryPositions[catA]?.lastFocusedChannelId)
+        assertEquals(listOf("Dead 1"), database.channelDao().getHiddenChannelsOnce().map { it.name })
     }
 }
