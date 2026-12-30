@@ -1,5 +1,6 @@
 package com.nextv.player
 
+import android.os.SystemClock
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -32,6 +33,7 @@ data class LivePiPState(
     val isPlaying: Boolean = false,
     val decodedStreamBadge: String? = null,
     val errorMessage: String? = null,
+    val enteredEpgPipAtMs: Long = 0L,
 ) {
     val isActive: Boolean
         get() = mode != LivePiPMode.NONE && channelId != null
@@ -50,6 +52,7 @@ data class LivePiPState(
 class LivePiPController internal constructor(
     private val backend: LivePlayerBackend,
     private val playerController: NexTVPlayerController?,
+    private val clockMs: () -> Long = SystemClock::elapsedRealtime,
 ) {
     @Inject
     constructor(
@@ -57,13 +60,16 @@ class LivePiPController internal constructor(
     ) : this(
         backend = playerController,
         playerController = playerController,
+        clockMs = SystemClock::elapsedRealtime,
     )
 
     internal constructor(
         backend: LivePlayerBackend,
+        clockMs: () -> Long = System::currentTimeMillis,
     ) : this(
         backend = backend,
         playerController = null,
+        clockMs = clockMs,
     )
 
     private val _state = MutableStateFlow(LivePiPState())
@@ -191,6 +197,7 @@ class LivePiPController internal constructor(
                     logoUrl = normalized.logoUrl,
                     currentProgramTitle = normalized.currentProgramTitle,
                     errorMessage = null,
+                    enteredEpgPipAtMs = 0L,
                 )
             } else {
                 LivePiPState(
@@ -205,6 +212,7 @@ class LivePiPController internal constructor(
                     isPlaying = false,
                     decodedStreamBadge = null,
                     errorMessage = null,
+                    enteredEpgPipAtMs = 0L,
                 )
             }
         }
@@ -235,6 +243,7 @@ class LivePiPController internal constructor(
             isPlaying = exo?.isPlaying == true,
             decodedStreamBadge = preservedBadge,
             errorMessage = null,
+            enteredEpgPipAtMs = 0L,
         )
     }
 
@@ -300,6 +309,7 @@ class LivePiPController internal constructor(
             isPlaying = exo?.isPlaying == true,
             decodedStreamBadge = resolvedBadge,
             errorMessage = null,
+            enteredEpgPipAtMs = clockMs(),
         )
     }
 
@@ -337,6 +347,7 @@ class LivePiPController internal constructor(
             isPlaying = false,
             decodedStreamBadge = null,
             errorMessage = if (cleanUrl.isBlank()) "Stream URL is empty for this channel." else null,
+            enteredEpgPipAtMs = 0L,
         )
         if (cleanUrl.isNotBlank() && playerController != null) {
             val mediaItem = playerController.buildMediaItem(streamUrl = cleanUrl)

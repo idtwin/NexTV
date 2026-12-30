@@ -53,14 +53,12 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.ui.theme.CinematicGlass
 
-private val RailGroundFocused = Color(0xA8101216)
-private val RailHairline = Color(0x1FFFFFFF)
-private val RailDivider = Color(0x18FFFFFF)
-private val RailObsidianDark = Color(0xFF08090C)
+private val RailObsidianDark = Color(0xFF08090B)
 private val RailActiveAmber = Color(0xFFE5A93C)
 private val RailActiveAmberFill = Color(0x1AE5A93C)
-private val RailTextMuted = Color(0x7AF2F4F7)
-private val RailIconMuted = Color(0x99F2F4F7)
+private val RailTextMuted = Color.White.copy(alpha = 0.35f)
+private val RailIconMuted = Color.White.copy(alpha = 0.35f)
+private val RailDivider = Color.White.copy(alpha = 0.08f)
 
 /**
  * Slim vertical obsidian fast-jump rail placed along the right edge of Live TV and EPG lists.
@@ -83,9 +81,7 @@ fun ChannelFastJumpRail(
 ) {
     val populated = remember(alphaIndex) { alphaIndex.enabledBuckets }
     val railListState = rememberLazyListState()
-    val railShape = RoundedCornerShape(10.dp)
     val itemShape = RoundedCornerShape(5.dp)
-    var isRailFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeBucket, populated) {
         if (activeBucket == null) return@LaunchedEffect
@@ -102,15 +98,8 @@ fun ChannelFastJumpRail(
         modifier = modifier
             .width(24.dp)
             .fillMaxHeight()
-            .clip(railShape)
-            .background(if (isRailFocused) RailGroundFocused else Color.Transparent)
-            .border(
-                width = 0.75.dp,
-                color = if (isRailFocused) RailHairline else Color.Transparent,
-                shape = railShape,
-            )
+            .background(Color.Transparent)
             .padding(vertical = 4.dp, horizontal = 2.dp)
-            .onFocusChanged { isRailFocused = it.hasFocus }
             .focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(2.dp),

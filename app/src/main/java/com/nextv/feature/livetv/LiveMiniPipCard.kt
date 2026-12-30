@@ -50,6 +50,7 @@ import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.appleTvFocusBloom
 
 private val PipAmberAccent = Color(0xFFE5A93C)
+private val PipObsidianDark = Color(0xFF0B0C0E)
 
 /**
  * Compact button-free left-anchored mini PiP preview strip rendered cleanly below
@@ -84,14 +85,14 @@ fun LiveMiniPipStrip(
             .clip(containerShape)
             .background(
                 Brush.horizontalGradient(
-                    0.0f to Color(0xFF0D0F14),
-                    0.55f to Color(0xFF101216),
-                    1.0f to Color(0xFF0B0D11),
+                    0.0f to Color(0xFF141519),
+                    0.55f to Color(0xFF111215),
+                    1.0f to Color(0xFF0E0F12),
                 ),
             )
             .border(
-                CinematicGlass.TopLitGlassStrokeWidth,
-                CinematicGlass.TopLitGlassBorderBrush,
+                1.dp,
+                Color.White.copy(alpha = 0.08f),
                 containerShape,
             )
             .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -169,7 +170,28 @@ fun LiveMiniPipStrip(
                             .align(Alignment.Center)
                             .size(22.dp),
                         strokeWidth = 2.dp,
-                        color = Color.White,
+                        color = PipAmberAccent,
+                    )
+                }
+
+                // Compact amber LIVE pill in top-left of the video frame
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                        .clip(RoundedCornerShape(5.dp))
+                        .background(PipAmberAccent)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "LIVE",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.6.sp,
+                        ),
+                        color = PipObsidianDark,
+                        maxLines = 1,
                     )
                 }
             }

@@ -76,13 +76,13 @@ import com.nextv.data.iptv.CategoryPrefixExtractor
 import com.nextv.ui.theme.CinematicGlass
 import kotlinx.coroutines.launch
 
-private val GroupObsidianBg = Color(0xFF08090C)
-private val GroupPanelBg = Color(0xF7101216)
-private val GroupPillBg = Color(0xCC0D1015)
-private val GroupBorderSubtle = Color(0x22FFFFFF)
+private val GroupObsidianBg = Color(0xFF08090B)
+private val GroupPanelBg = Color(0xF7111215)
+private val GroupPillBg = Color(0xFF141519)
+private val GroupBorderSubtle = Color.White.copy(alpha = 0.08f)
 private val GroupAmber = Color(0xFFE5A93C)
-private val GroupTextPrimary = Color(0xFFF2F4F7)
-private val GroupTextMuted = Color(0x8CF2F4F7)
+private val GroupTextPrimary = Color(0xFFF4F5F7)
+private val GroupTextMuted = Color(0xFF8E939E)
 
 /**
  * Minimal True Obsidian Glass dialog for showing/hiding Live TV groups (categories) with
@@ -676,13 +676,13 @@ private fun ManageGroupToggleRow(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color(0x660D1015),
+            containerColor = Color(0xFF111215),
             contentColor = if (isVisible) GroupTextPrimary else GroupTextMuted,
-            focusedContainerColor = Color(0xFF1A1E26),
+            focusedContainerColor = Color(0xFF17181C),
             focusedContentColor = GroupTextPrimary,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, Color(0x14FFFFFF)), shape = shape),
+            border = Border(border = BorderStroke(1.dp, GroupBorderSubtle), shape = shape),
             focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = shape),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
@@ -731,7 +731,7 @@ private fun ManageGroupToggleRow(
                     .width(34.dp)
                     .height(18.dp)
                     .clip(CircleShape)
-                    .background(if (isVisible) GroupAmber else Color(0xFF232730))
+                    .background(if (isVisible) GroupAmber else Color(0xFF2A2C32))
                     .padding(2.dp),
                 contentAlignment = if (isVisible) Alignment.CenterEnd else Alignment.CenterStart,
             ) {
