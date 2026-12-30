@@ -21,7 +21,9 @@ import com.google.crypto.tink.RegistryConfiguration
 import com.google.crypto.tink.StreamingAead
 import com.google.crypto.tink.streamingaead.StreamingAeadConfig
 import com.nextv.data.backup.VigilBackupManager
+import com.nextv.data.cache.LiveLineupOrganizerStore
 import com.nextv.data.db.NexTVDatabase
+import kotlinx.serialization.json.Json
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.IptvSourceEntity
@@ -56,6 +58,8 @@ class LocalPairingServerTest {
     private lateinit var server: LocalPairingServer
     private lateinit var m3uStoreDir: File
     private lateinit var localM3uStore: LocalM3uPlaylistStore
+    private lateinit var organizerFile: File
+    private lateinit var organizerStore: LiveLineupOrganizerStore
 
     @Before
     fun setUp() {
@@ -97,6 +101,11 @@ class LocalPairingServerTest {
         )
 
         val backupManager = VigilBackupManager(fakeRepo, database)
+        organizerFile = File(context.cacheDir, "pairing_organizer_test_${System.nanoTime()}.json")
+        organizerStore = LiveLineupOrganizerStore(
+            storeFile = organizerFile,
+            json = Json { ignoreUnknownKeys = true },
+        )
         server = LocalPairingServer(
             vaultRepository = fakeRepo,
             lanAddressResolver = LanAddressResolver,
@@ -106,6 +115,7 @@ class LocalPairingServerTest {
             channelDao = database.channelDao(),
             backupManager = backupManager,
             localM3uPlaylistStore = localM3uStore,
+            liveLineupOrganizerStore = organizerStore,
         )
     }
 
@@ -113,6 +123,7 @@ class LocalPairingServerTest {
     fun tearDown() {
         server.stop()
         database.close()
+        organizerFile.delete()
     }
 
     @Test
@@ -608,6 +619,124 @@ class LocalPairingServerTest {
         } finally {
             server.stop()
             m3uStoreDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun lineupOrganizer_customGroupsCrudReorderAndExportImportWorkEndToEnd() = runBlocking {
+        val sourceId = database.iptvSourceDao().insert(
+            IptvSourceEntity(
+                profileId = "prof-existing",
+                name = "Main Xtream",
+                type = "XTREAM",
+                serverUrl = "https://existing.example.invalid:8080",
+                status = "CONNECTED",
+                createdAtEpoch = 100L,
+            ),
+        )
+        val catUsNews = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "c1", name = "US | News", type = "LIVE", sortOrder = 0),
+        )
+        val catUsSports = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "c2", name = "US | Sports", type = "LIVE", sortOrder = 1),
+        )
+        val catUkMovies = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "c3", name = "UK | Movies", type = "LIVE", sortOrder = 2),
+        )
+        val ch1 = database.channelDao().insert(
+            ChannelEntity(sourceId = sourceId, categoryId = catUsNews, externalId = "ch1", name = "US News 1", streamUrl = "https://secret.invalid/1.ts", isFavorite = true),
+        )
+        val ch2 = database.channelDao().insert(
+            ChannelEntity(sourceId = sourceId, categoryId = catUsSports, externalId = "ch2", name = "US Sports 1", streamUrl = "https://secret.invalid/2.ts"),
+        )
+
+        val session = server.start(scope = this, bindHost = "127.0.0.1")
+        try {
+            val base = session.baseUrl
+
+            // Unauthenticated -> 401
+            assertEquals(401, httpGet("$base/api/iptv/custom-groups").first)
+            assertEquals(401, httpGet("$base/api/iptv/lineup/export").first)
+            assertEquals(401, httpPostJson("$base/api/iptv/lineup/import", "{}").first)
+            assertEquals(401, httpPostJson("$base/api/iptv/editor/categories/reorder", "{}").first)
+
+            val auth = httpPostJsonFull("$base/api/auth/login", """{"pin":"${session.pin}"}""")
+            val cookie = auth.setCookie.substringBefore(';')
+
+            // Categories expose auto-detected prefix chips & groupKey
+            val catsRes = httpGet("$base/api/iptv/editor/categories?profileId=prof-existing", cookie = cookie)
+            assertEquals(200, catsRes.first)
+            assertTrue(catsRes.second.contains("\"prefix\":\"US\""))
+            assertTrue(catsRes.second.contains("\"groupKey\":\"cat:$catUsSports\""))
+
+            // Reorder category up
+            val reorderRes = httpPostJson(
+                "$base/api/iptv/editor/categories/reorder",
+                """{"groupKey":"cat:$catUsSports","direction":"up","visibleGroupKeys":["cat:$catUsNews","cat:$catUsSports","cat:$catUkMovies"]}""",
+                cookie = cookie,
+            )
+            assertEquals(200, reorderRes.first)
+            assertEquals(listOf("cat:$catUsSports", "cat:$catUsNews", "cat:$catUkMovies"), organizerStore.currentState().groupOrder)
+
+            // Custom group CRUD + channel assignment (never leaks streamUrl)
+            val createRes = httpPostJson(
+                "$base/api/iptv/custom-groups/create",
+                """{"name":"My Sports","channelIds":[$ch2]}""",
+                cookie = cookie,
+            )
+            assertEquals(200, createRes.first)
+            assertFalse(createRes.second.contains("secret.invalid"))
+            val createdId = organizerStore.currentState().customGroups.first().id
+
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/iptv/custom-groups/channels",
+                    """{"id":"$createdId","action":"add","channelId":$ch1}""",
+                    cookie = cookie,
+                ).first,
+            )
+            assertEquals(listOf(ch2, ch1), organizerStore.getCustomGroup(createdId)?.channelIds)
+
+            assertEquals(
+                200,
+                httpPostJson(
+                    "$base/api/iptv/custom-groups/rename",
+                    """{"id":"$createdId","name":"Weekend Picks"}""",
+                    cookie = cookie,
+                ).first,
+            )
+            assertEquals("Weekend Picks", organizerStore.getCustomGroup(createdId)?.name)
+
+            // Hide UK | Movies and pin US | News before export
+            database.categoryDao().setHidden(catUkMovies, true)
+            fakeRepo.updatePlaybackPrefs { it.copy(pinnedLiveCategories = listOf("US | News")) }
+
+            // Export lineup JSON
+            val exportRes = httpGet("$base/api/iptv/lineup/export", cookie = cookie)
+            assertEquals(200, exportRes.first)
+            assertTrue(exportRes.second.contains("Weekend Picks"))
+            assertTrue(exportRes.second.contains("UK | Movies"))
+            assertFalse(exportRes.second.contains("secret.invalid"))
+
+            // Wipe state and re-import lineup JSON
+            organizerStore.deleteCustomGroup(createdId)
+            database.categoryDao().setHidden(catUkMovies, false)
+            fakeRepo.updatePlaybackPrefs { it.copy(pinnedLiveCategories = emptyList()) }
+            database.channelDao().setFavorite(ch1, false)
+
+            // Bad JSON -> 400
+            assertEquals(400, httpPostJson("$base/api/iptv/lineup/import", "{invalid", cookie = cookie).first)
+
+            val importRes = httpPostJson("$base/api/iptv/lineup/import", exportRes.second, cookie = cookie)
+            assertEquals(200, importRes.first)
+            assertTrue(importRes.second.contains("\"customGroupsRestored\":1"))
+            assertEquals("Weekend Picks", organizerStore.getCustomGroup(createdId)?.name)
+            assertTrue(database.categoryDao().getBySourceOnce(sourceId).first { it.id == catUkMovies }.isHidden)
+            assertEquals(listOf("US | News"), fakeRepo.playbackPrefs.first().pinnedLiveCategories)
+            assertTrue(database.channelDao().getById(ch1)!!.isFavorite)
+        } finally {
+            server.stop()
         }
     }
 

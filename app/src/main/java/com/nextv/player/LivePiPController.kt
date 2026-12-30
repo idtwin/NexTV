@@ -150,8 +150,9 @@ class LivePiPController internal constructor(
     fun canReuseActiveStream(request: PlaybackRequest.LiveChannel): Boolean {
         val current = _state.value
         val cleanUrl = request.streamUrl.trim()
-        return backend.hasActivePlayer() &&
+        return backend.isActivePlayerHealthyForReuse() &&
             current.isActive &&
+            current.errorMessage == null &&
             current.channelId == request.channelId &&
             current.streamUrl == cleanUrl &&
             cleanUrl.isNotEmpty()
@@ -177,10 +178,12 @@ class LivePiPController internal constructor(
         _activePlayer.value = null
         val current = _state.value
         if (current.isEpgPipActive) {
-            val isSameStream = current.channelId == normalized.channelId &&
+            val isSameHealthyStream = current.channelId == normalized.channelId &&
                 current.streamUrl == cleanUrl &&
-                cleanUrl.isNotEmpty()
-            _state.value = if (isSameStream) {
+                cleanUrl.isNotEmpty() &&
+                current.errorMessage == null &&
+                backend.isActivePlayerHealthyForReuse()
+            _state.value = if (isSameHealthyStream) {
                 current.copy(
                     mode = LivePiPMode.FULLSCREEN,
                     activeRequest = normalized,
@@ -190,8 +193,17 @@ class LivePiPController internal constructor(
                     errorMessage = null,
                 )
             } else {
-                current.copy(
+                LivePiPState(
                     mode = LivePiPMode.FULLSCREEN,
+                    activeRequest = normalized,
+                    channelId = null,
+                    channelName = normalized.channelName,
+                    logoUrl = normalized.logoUrl,
+                    streamUrl = "",
+                    currentProgramTitle = normalized.currentProgramTitle,
+                    isBuffering = false,
+                    isPlaying = false,
+                    decodedStreamBadge = null,
                     errorMessage = null,
                 )
             }
@@ -202,6 +214,12 @@ class LivePiPController internal constructor(
     fun enterFullscreen(request: PlaybackRequest.LiveChannel) {
         val cleanUrl = request.streamUrl.trim()
         val normalized = request.copy(streamUrl = cleanUrl)
+        val previous = _state.value
+        val preservedBadge = if (previous.channelId == normalized.channelId && previous.streamUrl == cleanUrl) {
+            previous.decodedStreamBadge
+        } else {
+            null
+        }
         val exo = playerController?.getActivePlayer()
         // Never expose the shared ExoPlayer to the Mini PiP ContentFrame while in fullscreen.
         _activePlayer.value = null
@@ -215,6 +233,7 @@ class LivePiPController internal constructor(
             currentProgramTitle = normalized.currentProgramTitle,
             isBuffering = exo?.playbackState == Player.STATE_BUFFERING,
             isPlaying = exo?.isPlaying == true,
+            decodedStreamBadge = preservedBadge,
             errorMessage = null,
         )
     }
@@ -338,6 +357,12 @@ class LivePiPController internal constructor(
 
     fun onVodPlaybackStarting() {
         if (_state.value.isActive || backend.hasActivePlayer()) {
+            stopAndRelease()
+        }
+    }
+
+    fun stopAndReleaseIfEpgPip() {
+        if (_state.value.mode == LivePiPMode.EPG_PIP) {
             stopAndRelease()
         }
     }

@@ -28,6 +28,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -81,7 +82,13 @@ fun LiveMiniPipStrip(
             .fillMaxWidth()
             .height(149.dp)
             .clip(containerShape)
-            .background(Color(0xFF101216))
+            .background(
+                Brush.horizontalGradient(
+                    0.0f to Color(0xFF0D0F14),
+                    0.55f to Color(0xFF101216),
+                    1.0f to Color(0xFF0B0D11),
+                ),
+            )
             .border(
                 CinematicGlass.TopLitGlassStrokeWidth,
                 CinematicGlass.TopLitGlassBorderBrush,

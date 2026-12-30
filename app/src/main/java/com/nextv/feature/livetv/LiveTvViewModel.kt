@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.nextv.core.crypto.VaultRepository
+import com.nextv.data.cache.LiveLineupOrganizerState
+import com.nextv.data.cache.LiveLineupOrganizerStore
 import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.CategoryDao
@@ -57,6 +59,8 @@ data class LiveTvCategoryItem(
     val isPinned: Boolean = false,
     val isHidden: Boolean = false,
     val sourceId: Long = 0L,
+    val isCustomGroup: Boolean = false,
+    val customGroupId: String? = null,
 )
 
 data class LiveTvChannelRowUi(
@@ -71,6 +75,7 @@ data class LiveTvChannelRowUi(
     val nextProgramTitle: String? = null,
     val nextProgramTimeRange: String? = null,
     val timelineCells: List<EpgProgramCell> = emptyList(),
+    val currentProgramIconUrl: String? = null,
 )
 
 data class LiveTvCategoryPosition(
@@ -232,6 +237,8 @@ private data class LiveTvMetaSnapshot(
     val favoriteCount: Int = 0,
     val categoryChannelCounts: Map<Long, Int> = emptyMap(),
     val recentChannels: List<ChannelEntity> = emptyList(),
+    val customGroupChannelsBySyntheticId: Map<Long, List<ChannelEntity>> = emptyMap(),
+    val customGroupIdBySyntheticId: Map<Long, String> = emptyMap(),
     val visibleCategories: List<LiveTvCategoryItem> = emptyList(),
     val manageableCategories: List<LiveTvCategoryItem> = emptyList(),
     val hiddenCategoryCount: Int = 0,
@@ -286,6 +293,7 @@ class LiveTvViewModel internal constructor(
     private val livePiPController: LivePiPController? = null,
     private val warmTabStateStore: WarmTabStateStore? = null,
     private val recentLiveChannelsStore: RecentLiveChannelsStore? = null,
+    private val liveLineupOrganizerStore: LiveLineupOrganizerStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -301,6 +309,7 @@ class LiveTvViewModel internal constructor(
         livePiPController: LivePiPController,
         warmTabStateStore: WarmTabStateStore,
         recentLiveChannelsStore: RecentLiveChannelsStore,
+        liveLineupOrganizerStore: LiveLineupOrganizerStore,
     ) : this(
         channelDao = channelDao,
         categoryDao = categoryDao,
@@ -314,6 +323,7 @@ class LiveTvViewModel internal constructor(
         livePiPController = livePiPController,
         warmTabStateStore = warmTabStateStore,
         recentLiveChannelsStore = recentLiveChannelsStore,
+        liveLineupOrganizerStore = liveLineupOrganizerStore,
     )
 
     init {
@@ -353,6 +363,10 @@ class LiveTvViewModel internal constructor(
 
     fun stopPip() {
         livePiPController?.stopAndRelease()
+    }
+
+    fun stopPipIfEpgMode() {
+        livePiPController?.stopAndReleaseIfEpgPip()
     }
 
     private val initialBrowseState = warmTabStateStore?.getLiveTvBrowseState() ?: LiveTvPersistedBrowseState()
@@ -454,14 +468,18 @@ class LiveTvViewModel internal constructor(
         }
 
         val recentIdsFlow = recentLiveChannelsStore?.recentChannelIdsFlow ?: flowOf(emptyList())
+        val organizerFlow = liveLineupOrganizerStore?.state ?: flowOf(LiveLineupOrganizerState())
+        val sidecarFlow = combine(recentIdsFlow, organizerFlow) { recentIds, organizer ->
+            recentIds to organizer
+        }
 
         combine(
             profileCountFlow,
             allCountFlow,
             favCountFlow,
             catCountsFlow,
-            recentIdsFlow,
-        ) { profileCount, allCount, favCount, catCounts, recentIds ->
+            sidecarFlow,
+        ) { profileCount, allCount, favCount, catCounts, (recentIds, organizer) ->
             val countsById = catCounts.associate { it.categoryId to it.channelCount }
             val allowedSourceSet = if (inputs.activeScope.useSourceFilter == 1) {
                 if (inputs.activeScope.isEmptyMatch) emptySet() else inputs.activeScope.sourceIds.toSet()
@@ -491,7 +509,55 @@ class LiveTvViewModel internal constructor(
                     ch
                 }
             }
+
+            // Batch hydrate custom groups via ChannelDao.getByIds(...) preserving exact custom order
+            val allCustomChannelIds = organizer.customGroups
+                .asSequence()
+                .flatMap { it.channelIds.asSequence() }
+                .filter { it > 0L }
+                .distinct()
+                .toList()
+            val hydratedCustomById = if (allCustomChannelIds.isEmpty() || inputs.activeScope.isEmptyMatch) {
+                emptyMap()
+            } else {
+                withContext(Dispatchers.IO) {
+                    val fetched = ArrayList<ChannelEntity>()
+                    allCustomChannelIds.chunked(500).forEach { chunk ->
+                        fetched.addAll(channelDao.getByIds(chunk))
+                    }
+                    fetched.filter { allowedSourceSet == null || it.sourceId in allowedSourceSet }
+                        .associateBy { it.id }
+                }
+            }
+            val orderIndexByKey = organizer.groupOrder
+                .mapIndexed { idx, key -> key to idx }
+                .toMap()
+            val customGroupChannelsBySyntheticId = LinkedHashMap<Long, List<ChannelEntity>>()
+            val customGroupIdBySyntheticId = LinkedHashMap<Long, String>()
+            val customGroupItems = organizer.customGroups
+                .mapIndexed { idx, group ->
+                    val key = LiveLineupOrganizerStore.customGroupKey(group.id)
+                    val syntheticId = LiveLineupOrganizerStore.syntheticCategoryIdForCustomGroup(group.id)
+                    val channelsInGroup = group.channelIds.mapNotNull { hydratedCustomById[it] }
+                    customGroupChannelsBySyntheticId[syntheticId] = channelsInGroup
+                    customGroupIdBySyntheticId[syntheticId] = group.id
+                    val item = LiveTvCategoryItem(
+                        id = syntheticId,
+                        name = group.name,
+                        channelCount = channelsInGroup.size,
+                        isPinned = false,
+                        isHidden = false,
+                        sourceId = 0L,
+                        isCustomGroup = true,
+                        customGroupId = group.id,
+                    )
+                    Triple(orderIndexByKey[key] ?: Int.MAX_VALUE, idx, item)
+                }
+                .sortedWith(compareBy<Triple<Int, Int, LiveTvCategoryItem>> { it.first }.thenBy { it.second })
+                .map { it.third }
+
             val pinnedLower = inputs.pinnedCategories.mapTo(HashSet()) { it.trim().lowercase() }
+            val sourceIndexByCatId = scopedCats.mapIndexed { idx, c -> c.id to idx }.toMap()
 
             val visibleReal = scopedCats
                 .filterNot { it.isHidden }
@@ -508,7 +574,8 @@ class LiveTvViewModel internal constructor(
                 }
                 .sortedWith(
                     compareByDescending<LiveTvCategoryItem> { it.isPinned }
-                        .thenBy { scopedCats.indexOfFirst { c -> c.id == it.id } },
+                        .thenBy { orderIndexByKey[LiveLineupOrganizerStore.categoryGroupKey(it.id)] ?: Int.MAX_VALUE }
+                        .thenBy { sourceIndexByCatId[it.id] ?: Int.MAX_VALUE },
                 )
 
             val manageable = scopedCats
@@ -525,6 +592,7 @@ class LiveTvViewModel internal constructor(
                 .sortedWith(
                     compareBy<LiveTvCategoryItem> { it.isHidden }
                         .thenByDescending { it.isPinned }
+                        .thenBy { orderIndexByKey[LiveLineupOrganizerStore.categoryGroupKey(it.id)] ?: Int.MAX_VALUE }
                         .thenBy { it.name.lowercase() },
                 )
 
@@ -534,6 +602,7 @@ class LiveTvViewModel internal constructor(
                 if (recentChannels.isNotEmpty()) {
                     add(LiveTvCategoryItem(LiveTvUiState.RECENT_CATEGORY_ID, "Recent", recentChannels.size))
                 }
+                addAll(customGroupItems)
                 addAll(visibleReal)
             }
 
@@ -548,6 +617,8 @@ class LiveTvViewModel internal constructor(
                 favoriteCount = favCount,
                 categoryChannelCounts = countsById,
                 recentChannels = recentChannels,
+                customGroupChannelsBySyntheticId = customGroupChannelsBySyntheticId,
+                customGroupIdBySyntheticId = customGroupIdBySyntheticId,
                 visibleCategories = visibleCategories,
                 manageableCategories = manageable,
                 hiddenCategoryCount = scopedCats.count { it.isHidden },
@@ -580,16 +651,23 @@ class LiveTvViewModel internal constructor(
         // while browsing a single auto-selected group still finds matches across all 20k+ channels.
         val isGlobalSearch = cleanQuery.isNotEmpty()
         val isRecentGroup = !isGlobalSearch && alphaLetter == null && resolvedCategoryId == LiveTvUiState.RECENT_CATEGORY_ID
+        val customGroupChannels = if (!isGlobalSearch && alphaLetter == null) {
+            meta.customGroupChannelsBySyntheticId[resolvedCategoryId]
+        } else {
+            null
+        }
+        val isCustomGroup = customGroupChannels != null
         val effectiveFavoritesOnly = if (isGlobalSearch) {
             filterInputs.favoritesOnly
         } else {
             filterInputs.favoritesOnly || resolvedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID
         }
-        val categoryScopeId = if (isGlobalSearch || isRecentGroup) null else resolvedCategoryId.takeIf { it > 0L }
+        val categoryScopeId = if (isGlobalSearch || isRecentGroup || isCustomGroup) null else resolvedCategoryId.takeIf { it > 0L }
 
         val cap = when {
             isGlobalSearch -> MAX_SEARCH_RESULTS
             isRecentGroup -> RecentLiveChannelsStore.MAX_RECENT_CHANNELS
+            isCustomGroup -> Int.MAX_VALUE
             alphaLetter != null -> MAX_ALL_CHANNELS_DISPLAY
             effectiveFavoritesOnly -> MAX_FAVORITES_DISPLAY
             categoryScopeId != null -> MAX_CATEGORY_CHANNELS_DISPLAY
@@ -599,13 +677,14 @@ class LiveTvViewModel internal constructor(
         val totalExpected = when {
             isGlobalSearch -> -1
             isRecentGroup -> meta.recentChannels.size
+            isCustomGroup -> customGroupChannels.size
             alphaLetter != null -> -1
             effectiveFavoritesOnly -> meta.favoriteCount
             categoryScopeId != null -> meta.categoryChannelCounts[categoryScopeId] ?: meta.profileChannelCount
             else -> meta.profileChannelCount
         }
 
-        val needSqlAlphaBuckets = !isGlobalSearch && !isRecentGroup && (alphaLetter != null || totalExpected > cap)
+        val needSqlAlphaBuckets = !isGlobalSearch && !isRecentGroup && !isCustomGroup && (alphaLetter != null || totalExpected > cap)
         val alphaBucketsFlow = if (meta.sqlScope.isEmptyMatch || !needSqlAlphaBuckets) {
             flowOf(emptyList())
         } else {
@@ -629,6 +708,7 @@ class LiveTvViewModel internal constructor(
         } else {
             when {
                 isRecentGroup -> flowOf(meta.recentChannels)
+                customGroupChannels != null -> flowOf(customGroupChannels)
                 isGlobalSearch -> channelDao.searchVisibleChannels(
                     useSourceFilter = meta.sqlScope.useSourceFilter,
                     sourceIds = meta.sqlScope.sourceIds,
@@ -673,13 +753,13 @@ class LiveTvViewModel internal constructor(
 
         combine(queryFlow, alphaBucketsFlow) { rawChannels, sqlBuckets ->
             val deduped = rawChannels.distinctBy { it.id }
-            val sortedChannels = if (isRecentGroup && filterInputs.sortOption == LiveTvSortOption.CHANNEL_NUMBER) {
+            val sortedChannels = if ((isRecentGroup || isCustomGroup) && filterInputs.sortOption == LiveTvSortOption.CHANNEL_NUMBER) {
                 deduped
             } else {
                 sortChannels(deduped, filterInputs.sortOption)
             }
             val numbered = assignDisplayNumbers(sortedChannels)
-            val isTruncated = !isRecentGroup && deduped.size >= cap && (totalExpected < 0 || totalExpected > cap)
+            val isTruncated = !isRecentGroup && !isCustomGroup && deduped.size >= cap && (totalExpected < 0 || totalExpected > cap)
 
             ScopedChannelsBundle(
                 meta = meta,
@@ -822,6 +902,7 @@ class LiveTvViewModel internal constructor(
 
         val orderedIds = visibleNumbered.map { it.channel.id }
         val categoryScopeId = bundle.resolvedCategoryId.takeIf { it > 0L }
+        val activeCustomGroupId = meta.customGroupIdBySyntheticId[bundle.resolvedCategoryId]
 
         val rows = visibleNumbered.mapIndexed { rowIndex, item ->
             val channel = item.channel
@@ -849,6 +930,7 @@ class LiveTvViewModel internal constructor(
                     currentProgramTitle = activeProgram?.title,
                     categoryId = categoryScopeId,
                     channelIdsOrder = windowChannelIdsAround(orderedIds, rowIndex, MAX_ZAP_WINDOW_IDS),
+                    customGroupId = activeCustomGroupId,
                 ),
                 currentProgramDescription = activeProgram?.description?.takeIf { it.isNotBlank() },
                 nextProgramTitle = nextProgram?.title?.takeIf { it.isNotBlank() },
@@ -856,6 +938,7 @@ class LiveTvViewModel internal constructor(
                     EpgQueryHelper.formatClockRange(it.startEpoch, it.endEpoch)
                 },
                 timelineCells = epg?.timelineCells.orEmpty(),
+                currentProgramIconUrl = activeProgram?.iconUrl?.takeIf { it.isNotBlank() },
             )
         }
 
@@ -1001,6 +1084,32 @@ class LiveTvViewModel internal constructor(
             }
             if (isHidden && interactiveFilter.value.categoryId > 0L) {
                 selectCategory(LiveTvUiState.ALL_CATEGORY_ID)
+            }
+        }
+    }
+
+    /**
+     * Whitelist bulk action: keeps (unhides) ONLY provider categories in [keepCategoryIds]
+     * and hides every other manageable provider category in the active scope.
+     */
+    fun keepOnlyCategories(keepCategoryIds: List<Long>) {
+        val meta = latestMetaSnapshot
+        val allManageableIds = meta.manageableCategories.map { it.id }.filter { it > 0L }
+        if (allManageableIds.isEmpty()) return
+        val keepSet = keepCategoryIds.filter { it > 0L }.toHashSet()
+        val toShow = allManageableIds.filter { it in keepSet }
+        val toHide = allManageableIds.filter { it !in keepSet }
+        viewModelScope.launch {
+            toShow.chunked(500).forEach { chunk ->
+                categoryDao.setHiddenByIds(categoryIds = chunk, isHidden = false)
+            }
+            toHide.chunked(500).forEach { chunk ->
+                categoryDao.setHiddenByIds(categoryIds = chunk, isHidden = true)
+            }
+            val currentCatId = interactiveFilter.value.categoryId
+            if (currentCatId > 0L && currentCatId !in keepSet) {
+                val nextVisible = toShow.firstOrNull() ?: LiveTvUiState.ALL_CATEGORY_ID
+                selectCategory(nextVisible)
             }
         }
     }

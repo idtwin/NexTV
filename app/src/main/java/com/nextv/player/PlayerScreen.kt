@@ -935,15 +935,13 @@ fun PlayerScreen(
 
         if (uiState.showChannelDrawer) {
             CinematicChannelDrawer(
-                activeTab = uiState.liveDrawerTab,
-                groupLabel = uiState.currentLiveGroupLabel,
-                groupChannels = uiState.liveChannels,
-                favoriteChannels = uiState.liveFavoriteChannels,
-                recentChannels = uiState.liveRecentChannels,
+                groups = uiState.liveDrawerGroups,
+                selectedGroupKey = uiState.selectedLiveDrawerGroupKey,
+                channels = uiState.liveDrawerGroupChannels,
                 activeChannelId = uiState.currentLiveChannel?.id,
                 nowPlayingByChannelId = uiState.liveDrawerNowPlaying,
                 drawerActiveRequester = drawerActiveRequester,
-                onSelectTab = viewModel::selectLiveDrawerTab,
+                onSelectGroup = viewModel::selectLiveDrawerGroup,
                 onSelectChannel = viewModel::selectChannel,
                 onClose = {
                     viewModel.toggleChannelDrawer(false)

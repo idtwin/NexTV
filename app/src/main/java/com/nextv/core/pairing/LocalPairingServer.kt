@@ -14,6 +14,8 @@ import com.nextv.data.addons.AddonRepository
 import com.nextv.data.addons.StremioAccountImporter
 import com.nextv.data.backup.InvalidBackupException
 import com.nextv.data.backup.VigilBackupManager
+import com.nextv.data.cache.LiveLineupExportPayload
+import com.nextv.data.cache.LiveLineupOrganizerStore
 import com.nextv.data.db.dao.AddonDao
 import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
@@ -21,6 +23,7 @@ import com.nextv.data.db.dao.EpgProgramDao
 import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
+import com.nextv.data.iptv.CategoryPrefixExtractor
 import com.nextv.data.iptv.EpgXmltvChannelIndex
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.IptvSyncState
@@ -121,6 +124,7 @@ class LocalPairingServer internal constructor(
     private val localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
     private val epgProgramDao: EpgProgramDao? = null,
     private val epgChannelIndex: EpgXmltvChannelIndex? = null,
+    private val liveLineupOrganizerStore: LiveLineupOrganizerStore? = null,
 ) {
     @Inject
     constructor(
@@ -138,6 +142,7 @@ class LocalPairingServer internal constructor(
         localM3uPlaylistStore: LocalM3uPlaylistStore,
         epgProgramDao: EpgProgramDao,
         epgChannelIndex: EpgXmltvChannelIndex,
+        liveLineupOrganizerStore: LiveLineupOrganizerStore,
     ) : this(
         vaultRepository = vaultRepository,
         lanAddressResolver = LanAddressResolver,
@@ -155,6 +160,7 @@ class LocalPairingServer internal constructor(
         localM3uPlaylistStore = localM3uPlaylistStore,
         epgProgramDao = epgProgramDao,
         epgChannelIndex = epgChannelIndex,
+        liveLineupOrganizerStore = liveLineupOrganizerStore,
     )
 
     private val _state = MutableStateFlow<PairingServerState>(PairingServerState.Idle)
@@ -358,7 +364,11 @@ class LocalPairingServer internal constructor(
                     return@withContext false
                 }
 
-                val maxBodyBytes = if (path == "/api/backup/import") MAX_BACKUP_BODY_BYTES else MAX_BODY_BYTES
+                val maxBodyBytes = if (path == "/api/backup/import" || path == "/api/iptv/lineup/import") {
+                    MAX_BACKUP_BODY_BYTES
+                } else {
+                    MAX_BODY_BYTES
+                }
                 val rawContentLength = headers["content-length"]?.toIntOrNull() ?: 0
                 if (rawContentLength < 0 || rawContentLength > maxBodyBytes) {
                     writeJson(
@@ -1206,17 +1216,36 @@ class LocalPairingServer internal constructor(
                 val profileId = req.string("profileId").orEmpty().trim()
                 val source = resolveSourceByProfileId(profileId)
                 if (source == null || categoryDao == null || channelDao == null) {
-                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("categories", JsonArray(emptyList())) })
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", true)
+                            put("categories", JsonArray(emptyList()))
+                            put("prefixes", JsonArray(emptyList()))
+                            put("groupOrder", JsonArray(emptyList()))
+                        },
+                    )
                     return false
                 }
-                val categories = categoryDao.getBySourceOnce(source.id)
+                val rawCategories = categoryDao.getBySourceOnce(source.id)
+                val groupOrder = liveLineupOrganizerStore?.currentState()?.groupOrder.orEmpty()
+                val orderIndexByKey = groupOrder.mapIndexed { idx, key -> key to idx }.toMap()
+                val categories = rawCategories.sortedWith(
+                    compareBy<com.nextv.data.db.entity.CategoryEntity> {
+                        orderIndexByKey[LiveLineupOrganizerStore.categoryGroupKey(it.id)] ?: Int.MAX_VALUE
+                    }.thenBy { it.sortOrder }.thenBy { it.name.lowercase() },
+                )
                 val counts = channelDao.getCategoryCountsBySourceOnce(source.id)
                     .associate { it.categoryId to it.channelCount }
+                val prefixChips = CategoryPrefixExtractor.extractPrefixes(categories.map { it.name })
                 val catsJson = buildJsonArray {
                     categories.forEach { cat ->
                         add(
                             buildJsonObject {
                                 put("id", cat.id)
+                                put("groupKey", LiveLineupOrganizerStore.categoryGroupKey(cat.id))
                                 put("name", cat.name)
                                 put("isHidden", cat.isHidden)
                                 put("sortOrder", cat.sortOrder)
@@ -1225,7 +1254,280 @@ class LocalPairingServer internal constructor(
                         )
                     }
                 }
-                writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("categories", catsJson) })
+                val prefixesJson = buildJsonArray {
+                    prefixChips.forEach { chip ->
+                        add(
+                            buildJsonObject {
+                                put("prefix", chip.prefix)
+                                put("groupCount", chip.groupCount)
+                            },
+                        )
+                    }
+                }
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("categories", catsJson)
+                        put("prefixes", prefixesJson)
+                        put("groupOrder", JsonArray(groupOrder.map(::JsonPrimitive)))
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/editor/categories/reorder" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val updatedOrder = if (req.hasKey("groupOrder")) {
+                    val explicit = req.stringList("groupOrder")
+                    store.setGroupOrder(explicit)
+                    recordWaitingMutation(session, "Reordered Live TV groups")
+                    store.currentState().groupOrder
+                } else {
+                    val groupKey = req.string("groupKey").orEmpty().trim()
+                    val dirRaw = req.string("direction").orEmpty().trim().lowercase()
+                    val delta = when (dirRaw) {
+                        "up", "-1" -> -1
+                        "down", "1" -> 1
+                        else -> 0
+                    }
+                    val allKeys = req.stringList("visibleGroupKeys")
+                    if (groupKey.isNotEmpty() && delta != 0) {
+                        val next = store.moveGroupInOrder(groupKey, delta, allKeys)
+                        recordWaitingMutation(session, "Reordered Live TV groups")
+                        next
+                    } else {
+                        store.currentState().groupOrder
+                    }
+                }
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("groupOrder", JsonArray(updatedOrder.map(::JsonPrimitive)))
+                    },
+                )
+                false
+            }
+
+            method == "GET" && path == "/api/iptv/custom-groups" -> {
+                writeJson(
+                    output,
+                    200,
+                    "OK",
+                    buildJsonObject {
+                        put("ok", true)
+                        put("groups", buildCustomGroupsJsonArray())
+                    },
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/custom-groups/create" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val name = req.string("name").orEmpty().trim()
+                val channelIds = req.longList("channelIds")
+                val created = store.createCustomGroup(name = name, channelIds = channelIds)
+                if (created == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Group name is required.") })
+                } else {
+                    recordWaitingMutation(session, "Created custom group '${created.name}'")
+                    writeJson(
+                        output,
+                        200,
+                        "OK",
+                        buildJsonObject {
+                            put("ok", true)
+                            put("groupId", created.id)
+                            put("groups", buildCustomGroupsJsonArray())
+                        },
+                    )
+                }
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/custom-groups/rename" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val id = req.string("id").orEmpty().trim()
+                val name = req.string("name").orEmpty().trim()
+                val updated = store.renameCustomGroup(id, name)
+                if (updated == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Group not found or name is blank.") })
+                } else {
+                    recordWaitingMutation(session, "Renamed custom group to '${updated.name}'")
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("groups", buildCustomGroupsJsonArray()) })
+                }
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/custom-groups/delete" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val id = req.string("id").orEmpty().trim()
+                val deleted = store.deleteCustomGroup(id)
+                if (deleted) {
+                    recordWaitingMutation(session, "Deleted custom group")
+                }
+                writeJson(output, 200, "OK", buildJsonObject { put("ok", deleted); put("groups", buildCustomGroupsJsonArray()) })
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/custom-groups/channels" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val id = req.string("id").orEmpty().trim()
+                val action = req.string("action").orEmpty().trim().lowercase()
+                val singleId = req.long("channelId")
+                val updated = when (action) {
+                    "add" -> if (singleId != null) store.addChannelToCustomGroup(id, singleId) else null
+                    "remove" -> if (singleId != null) store.removeChannelFromCustomGroup(id, singleId) else null
+                    "set" -> store.setCustomGroupChannels(id, req.longList("channelIds"))
+                    else -> null
+                }
+                if (updated == null) {
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", false); put("error", "Invalid group or channel action.") })
+                } else {
+                    recordWaitingMutation(session, "Updated custom group '${updated.name}'")
+                    writeJson(output, 200, "OK", buildJsonObject { put("ok", true); put("groups", buildCustomGroupsJsonArray()) })
+                }
+                false
+            }
+
+            method == "GET" && path == "/api/iptv/lineup/export" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val allCats = categoryDao?.getAll()?.first().orEmpty()
+                val hiddenCats = allCats.filter { it.isHidden }
+                val prefs = vaultRepository.playbackPrefs.first()
+                val organizer = store.currentState()
+                val favIds = channelDao?.getFavorites()?.first().orEmpty().map { it.id }
+                val payload = LiveLineupExportPayload(
+                    exportedAtEpochMs = System.currentTimeMillis(),
+                    hiddenCategoryIds = hiddenCats.map { it.id },
+                    hiddenCategoryNames = hiddenCats.map { it.name },
+                    pinnedCategories = prefs.pinnedLiveCategories,
+                    groupOrder = organizer.groupOrder,
+                    customGroups = organizer.customGroups,
+                    favoriteChannelIds = favIds,
+                )
+                val encoded = store.encodeLineupExport(payload)
+                val dateStamp = LocalDate.now(ZoneId.systemDefault()).format(DateTimeFormatter.BASIC_ISO_DATE)
+                val filename = "vigil-lineup-$dateStamp.json"
+                writeResponse(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    contentType = "application/json",
+                    body = encoded,
+                    extraHeaders = listOf("Content-Disposition: attachment; filename=\"$filename\""),
+                )
+                false
+            }
+
+            method == "POST" && path == "/api/iptv/lineup/import" -> {
+                val store = liveLineupOrganizerStore
+                if (store == null) {
+                    writeJson(output, 503, "Service Unavailable", buildJsonObject { put("ok", false); put("error", "Organizer store unavailable.") })
+                    return false
+                }
+                val decoded = try {
+                    store.decodeLineupExport(rawBodyText)
+                } catch (bad: IllegalArgumentException) {
+                    writeJson(
+                        output = output,
+                        statusCode = 400,
+                        statusText = "Bad Request",
+                        payload = buildJsonObject {
+                            put("ok", false)
+                            put("error", bad.message ?: "Invalid lineup JSON.")
+                        },
+                    )
+                    return false
+                }
+
+                store.replaceAll(
+                    customGroups = decoded.customGroups,
+                    groupOrder = decoded.groupOrder,
+                )
+
+                val normalizedPins = decoded.pinnedCategories
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinctBy { it.lowercase() }
+                vaultRepository.updatePlaybackPrefs { current ->
+                    current.copy(pinnedLiveCategories = normalizedPins)
+                }
+
+                var hiddenApplied = 0
+                if (categoryDao != null) {
+                    val allCats = categoryDao.getAll().first()
+                    val hiddenIdSet = decoded.hiddenCategoryIds.toHashSet()
+                    val hiddenNameSet = decoded.hiddenCategoryNames.mapTo(HashSet()) { it.trim().lowercase() }
+                    val toHide = allCats.filter {
+                        it.id in hiddenIdSet || it.name.trim().lowercase() in hiddenNameSet
+                    }.map { it.id }
+                    val toShow = allCats.filterNot {
+                        it.id in hiddenIdSet || it.name.trim().lowercase() in hiddenNameSet
+                    }.map { it.id }
+                    toShow.chunked(500).forEach { chunk -> categoryDao.setHiddenByIds(chunk, false) }
+                    toHide.chunked(500).forEach { chunk -> categoryDao.setHiddenByIds(chunk, true) }
+                    hiddenApplied = toHide.size
+                }
+
+                var favoritesRestored = 0
+                if (channelDao != null && decoded.favoriteChannelIds.isNotEmpty()) {
+                    val existing = ArrayList<Long>()
+                    decoded.favoriteChannelIds.distinct().chunked(500).forEach { chunk ->
+                        val found = channelDao.getByIds(chunk)
+                        found.forEach { ch ->
+                            if (!ch.isFavorite) {
+                                channelDao.setFavorite(ch.id, true)
+                            }
+                            existing.add(ch.id)
+                        }
+                    }
+                    favoritesRestored = existing.size
+                }
+
+                recordWaitingMutation(session, "Imported Live TV lineup backup")
+                writeJson(
+                    output = output,
+                    statusCode = 200,
+                    statusText = "OK",
+                    payload = buildJsonObject {
+                        put("ok", true)
+                        put("customGroupsRestored", decoded.customGroups.size)
+                        put("hiddenCategoriesApplied", hiddenApplied)
+                        put("pinnedCategoriesRestored", normalizedPins.size)
+                        put("favoritesRestored", favoritesRestored)
+                        put("groups", buildCustomGroupsJsonArray())
+                    },
+                )
                 false
             }
 
@@ -1758,6 +2060,50 @@ class LocalPairingServer internal constructor(
                 put("profiles", buildProfilesJsonArray())
             },
         )
+    }
+
+    private suspend fun buildCustomGroupsJsonArray(): JsonArray {
+        val store = liveLineupOrganizerStore ?: return JsonArray(emptyList())
+        val groups = store.currentState().customGroups
+        if (groups.isEmpty()) return JsonArray(emptyList())
+        val allIds = groups.asSequence().flatMap { it.channelIds.asSequence() }.filter { it > 0L }.distinct().toList()
+        val channelsById = if (allIds.isEmpty() || channelDao == null) {
+            emptyMap()
+        } else {
+            val fetched = ArrayList<com.nextv.data.db.entity.ChannelEntity>()
+            allIds.chunked(500).forEach { chunk ->
+                fetched.addAll(channelDao.getByIds(chunk))
+            }
+            fetched.associateBy { it.id }
+        }
+        return buildJsonArray {
+            groups.forEach { group ->
+                val hydrated = group.channelIds.mapNotNull { channelsById[it] }
+                add(
+                    buildJsonObject {
+                        put("id", group.id)
+                        put("groupKey", LiveLineupOrganizerStore.customGroupKey(group.id))
+                        put("name", group.name)
+                        put("channelIds", JsonArray(group.channelIds.map(::JsonPrimitive)))
+                        put("channelCount", hydrated.size)
+                        put(
+                            "channels",
+                            buildJsonArray {
+                                hydrated.forEach { ch ->
+                                    add(
+                                        buildJsonObject {
+                                            put("id", ch.id)
+                                            put("name", ch.effectiveName)
+                                            put("channelNumber", ch.effectiveChannelNumber?.let(::JsonPrimitive) ?: JsonNull)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        }
     }
 
     private suspend fun buildEpgSettingsJsonObject(): JsonObject {

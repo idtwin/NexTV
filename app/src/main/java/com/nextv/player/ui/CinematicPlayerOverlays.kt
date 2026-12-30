@@ -33,9 +33,11 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -87,7 +89,8 @@ import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.player.AudioDelayProcessor
 import com.nextv.player.AudioTrackUi
 import com.nextv.player.FastGuideNowPlaying
-import com.nextv.player.LiveDrawerTab
+import com.nextv.player.LiveDrawerGroupItem
+import com.nextv.player.LiveDrawerGroupKind
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.NextEpisodePreloadState
 import com.nextv.player.NextEpisodeStreamPickerState
@@ -104,76 +107,89 @@ import com.nextv.ui.theme.NexTVLiveRed
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 internal fun CinematicChannelDrawer(
-    activeTab: LiveDrawerTab,
-    groupLabel: String,
-    groupChannels: List<ChannelEntity>,
-    favoriteChannels: List<ChannelEntity>,
-    recentChannels: List<ChannelEntity>,
+    groups: List<LiveDrawerGroupItem>,
+    selectedGroupKey: String,
+    channels: List<ChannelEntity>,
     activeChannelId: Long?,
     nowPlayingByChannelId: Map<Long, FastGuideNowPlaying> = emptyMap(),
     drawerActiveRequester: FocusRequester,
-    onSelectTab: (LiveDrawerTab) -> Unit,
+    onSelectGroup: (String) -> Unit,
     onSelectChannel: (ChannelEntity) -> Unit,
     onClose: () -> Unit,
 ) {
-    val availableTabs = remember(recentChannels.isNotEmpty()) {
-        buildList {
-            add(LiveDrawerTab.CURRENT_GROUP)
-            add(LiveDrawerTab.FAVORITES)
-            if (recentChannels.isNotEmpty()) add(LiveDrawerTab.RECENT)
-        }
-    }
-    val effectiveTab = if (activeTab in availableTabs) activeTab else LiveDrawerTab.CURRENT_GROUP
-    val displayed = remember(effectiveTab, groupChannels, favoriteChannels, recentChannels) {
-        when (effectiveTab) {
-            LiveDrawerTab.CURRENT_GROUP -> groupChannels
-            LiveDrawerTab.FAVORITES -> favoriteChannels
-            LiveDrawerTab.RECENT -> recentChannels
-        }
-    }
-    val listState = rememberLazyListState()
+    val groupListState = rememberLazyListState()
+    val channelListState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
-    val tabRequesters = remember { LiveDrawerTab.entries.associateWith { FocusRequester() } }
-    val firstRowRequester = remember { FocusRequester() }
-    val activeTabRequester = tabRequesters[effectiveTab] ?: tabRequesters.getValue(LiveDrawerTab.CURRENT_GROUP)
-    var isTabStripFocused by remember { mutableStateOf(false) }
+    val activeGroupRequester = remember { FocusRequester() }
+    val firstChannelRequester = remember { FocusRequester() }
 
-    val activeIdx = remember(displayed, activeChannelId) {
-        displayed.indexOfFirst { it.id == activeChannelId }.coerceAtLeast(0)
+    val selectedGroupIdx = remember(groups, selectedGroupKey) {
+        groups.indexOfFirst { it.key == selectedGroupKey }.coerceAtLeast(0)
     }
-    val rawPositive = remember(displayed) {
-        displayed.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
+    val selectedGroupItem = groups.getOrNull(selectedGroupIdx)
+    val activeChannelIdx = remember(channels, activeChannelId) {
+        channels.indexOfFirst { it.id == activeChannelId }.coerceAtLeast(0)
     }
-    val rawCollapsed = remember(displayed.size, rawPositive) {
-        displayed.size > 1 && rawPositive.isNotEmpty() && rawPositive.distinct().size == 1
+    val rawPositive = remember(channels) {
+        channels.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
+    }
+    val rawCollapsed = remember(channels.size, rawPositive) {
+        channels.size > 1 && rawPositive.isNotEmpty() && rawPositive.distinct().size == 1
+    }
+
+    val focusGroupRail: () -> Unit = {
+        coroutineScope.launch {
+            if (groups.isNotEmpty()) {
+                val visible = groupListState.layoutInfo.visibleItemsInfo.any { it.index == selectedGroupIdx }
+                if (!visible) {
+                    runCatching { groupListState.scrollToItem(selectedGroupIdx) }
+                }
+            }
+            withFrameNanos { }
+            runCatching { activeGroupRequester.requestFocus() }
+        }
+    }
+
+    val focusChannelList: () -> Unit = {
+        if (channels.isNotEmpty()) {
+            coroutineScope.launch {
+                val targetIdx = channels.indexOfFirst { it.id == activeChannelId }.takeIf { it >= 0 } ?: 0
+                val visible = channelListState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!visible) {
+                    runCatching { channelListState.scrollToItem(targetIdx) }
+                }
+                withFrameNanos { }
+                val landed = runCatching {
+                    if (targetIdx == activeChannelIdx) drawerActiveRequester.requestFocus()
+                    else firstChannelRequester.requestFocus()
+                }.getOrElse { false }
+                if (!landed) {
+                    runCatching { firstChannelRequester.requestFocus() }
+                        .onFailure { runCatching { drawerActiveRequester.requestFocus() } }
+                }
+            }
+        }
     }
 
     var entered by remember { mutableStateOf(false) }
     val slideOffsetX by animateDpAsState(
-        targetValue = if (entered) 0.dp else (-400).dp,
+        targetValue = if (entered) 0.dp else (-520).dp,
         animationSpec = tween(durationMillis = 170),
         label = "fullscreenChannelDrawerSlide",
     )
 
     LaunchedEffect(Unit) {
         entered = true
-        if (displayed.isNotEmpty()) {
-            runCatching { listState.scrollToItem(activeIdx) }
+        if (groups.isNotEmpty()) {
+            runCatching { groupListState.scrollToItem(selectedGroupIdx) }
+        }
+        if (channels.isNotEmpty()) {
+            runCatching { channelListState.scrollToItem(activeChannelIdx) }
         }
         withFrameNanos { }
         withFrameNanos { }
-        val primaryTarget = if (displayed.isNotEmpty()) drawerActiveRequester else activeTabRequester
+        val primaryTarget = if (channels.isNotEmpty()) drawerActiveRequester else activeGroupRequester
         runCatching { primaryTarget.requestFocus() }
-    }
-
-    LaunchedEffect(effectiveTab) {
-        if (displayed.isNotEmpty()) {
-            runCatching { listState.scrollToItem(activeIdx) }
-            if (!isTabStripFocused) {
-                withFrameNanos { }
-                runCatching { drawerActiveRequester.requestFocus() }
-            }
-        }
     }
 
     Box(
@@ -182,213 +198,262 @@ internal fun CinematicChannelDrawer(
             .pointerInput(Unit) { detectTapGestures { onClose() } },
     ) {
         val drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
-        Column(
+        Row(
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .offset(x = slideOffsetX)
-                .width(388.dp)
+                .width(508.dp)
                 .fillMaxHeight()
                 .clip(drawerShape)
-                .background(Color(0xE00A0C10))
+                .background(Color(0xE60A0C10))
                 .border(1.dp, Color(0x1FFFFFFF), drawerShape)
-                .pointerInput(Unit) { detectTapGestures { } }
-                .padding(horizontal = 16.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .pointerInput(Unit) { detectTapGestures { } },
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+            // Left Column: Slim Group Rail (~172.dp)
+            Column(
+                modifier = Modifier
+                    .width(172.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x6608090C))
+                    .padding(horizontal = 10.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Channels",
-                    style = MaterialTheme.typography.titleLarge.copy(
-                        fontSize = 18.sp,
+                    text = "Groups",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontSize = 14.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
                     color = Color(0xFFF2F4F7),
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
-                Text(
-                    text = "${displayed.size} ch",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontSize = 11.5.sp,
-                        fontFeatureSettings = "tnum",
-                    ),
-                    color = Color(0x88F2F4F7),
-                )
-            }
 
-            // Quick pill tabs: Current Group | Favorites | Recent (auto-hidden when empty)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                availableTabs.forEachIndexed { idx, tab ->
-                    val isSelected = tab == effectiveTab
-                    val tabReq = tabRequesters.getValue(tab)
-                    val prevTabReq = if (idx > 0) tabRequesters.getValue(availableTabs[idx - 1]) else null
-                    val nextTabReq = if (idx < availableTabs.lastIndex) tabRequesters.getValue(availableTabs[idx + 1]) else null
-                    val tabLabel = when (tab) {
-                        LiveDrawerTab.CURRENT_GROUP -> groupLabel.take(14)
-                        LiveDrawerTab.FAVORITES -> "Favorites"
-                        LiveDrawerTab.RECENT -> "Recent"
-                    }
-                    val pillShape = RoundedCornerShape(9.dp)
-                    Surface(
-                        onClick = {
-                            if (tab != effectiveTab) {
-                                onSelectTab(tab)
-                            } else if (displayed.isNotEmpty()) {
-                                coroutineScope.launch {
-                                    if (listState.firstVisibleItemIndex != 0) {
-                                        runCatching { listState.scrollToItem(0) }
-                                    }
-                                    withFrameNanos { }
-                                    val landed = runCatching { firstRowRequester.requestFocus() }.getOrElse { false }
-                                    if (!landed) {
-                                        runCatching { drawerActiveRequester.requestFocus() }
-                                    }
-                                }
-                            }
-                        },
-                        modifier = Modifier
-                            .height(34.dp)
-                            .focusRequester(tabReq)
-                            .then(
-                                if (displayed.isEmpty() && isSelected) {
-                                    Modifier.focusRequester(drawerActiveRequester)
+                LazyColumn(
+                    state = groupListState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    itemsIndexed(
+                        items = groups,
+                        key = { _, g -> "drawer_grp_${g.key}" },
+                    ) { index, group ->
+                        val isSelected = group.key == selectedGroupKey
+                        val isFocusAnchor = index == selectedGroupIdx
+                        val rowShape = RoundedCornerShape(9.dp)
+                        Surface(
+                            onClick = {
+                                if (!isSelected) {
+                                    onSelectGroup(group.key)
                                 } else {
-                                    Modifier
-                                },
-                            )
-                            .focusProperties {
-                                left = prevTabReq ?: FocusRequester.Cancel
-                                right = nextTabReq ?: FocusRequester.Cancel
-                                up = FocusRequester.Cancel
-                                down = if (displayed.isEmpty()) FocusRequester.Cancel else firstRowRequester
-                            }
-                            .onFocusChanged { state ->
-                                if (state.isFocused) {
-                                    isTabStripFocused = true
-                                    if (tab != effectiveTab) {
-                                        onSelectTab(tab)
-                                    }
-                                }
-                            }
-                            .onPreviewKeyEvent { keyEvent ->
-                                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
-                                    if (displayed.isEmpty()) {
-                                        true
-                                    } else {
-                                        coroutineScope.launch {
-                                            if (listState.firstVisibleItemIndex != 0) {
-                                                runCatching { listState.scrollToItem(0) }
-                                            }
-                                            withFrameNanos { }
-                                            val landed = runCatching { firstRowRequester.requestFocus() }.getOrElse { false }
-                                            if (!landed) {
-                                                runCatching { drawerActiveRequester.requestFocus() }
-                                            }
-                                        }
-                                        true
-                                    }
-                                } else {
-                                    false
+                                    focusChannelList()
                                 }
                             },
-                        shape = ClickableSurfaceDefaults.shape(shape = pillShape),
-                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                        colors = ClickableSurfaceDefaults.colors(
-                            containerColor = if (isSelected) Color(0x22E5A93C) else Color(0xCC0D1015),
-                            contentColor = if (isSelected) Color(0xFFF2F4F7) else Color(0xB8F2F4F7),
-                            focusedContainerColor = Color.White,
-                            focusedContentColor = Color(0xFF08090C),
-                        ),
-                        border = ClickableSurfaceDefaults.border(
-                            border = Border(
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (isSelected) NexTVAmber.copy(alpha = 0.55f) else Color(0x1FFFFFFF),
-                                ),
-                                shape = pillShape,
-                            ),
-                            focusedBorder = Border(
-                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
-                                shape = pillShape,
-                            ),
-                        ),
-                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-                    ) {
-                        Box(
                             modifier = Modifier
-                                .fillMaxHeight()
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = tabLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontSize = 12.sp,
-                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                .fillMaxWidth()
+                                .height(38.dp)
+                                .then(
+                                    if (isFocusAnchor) Modifier.focusRequester(activeGroupRequester)
+                                    else Modifier,
+                                )
+                                .focusProperties {
+                                    left = FocusRequester.Cancel
+                                    right = FocusRequester.Cancel
+                                }
+                                .onFocusChanged { state ->
+                                    if (state.isFocused && group.key != selectedGroupKey) {
+                                        onSelectGroup(group.key)
+                                    }
+                                }
+                                .onPreviewKeyEvent { keyEvent ->
+                                    if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+                                        if (channels.isNotEmpty()) {
+                                            focusChannelList()
+                                        }
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
+                            shape = ClickableSurfaceDefaults.shape(shape = rowShape),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = if (isSelected) Color(0x20E5A93C) else Color.Transparent,
+                                contentColor = if (isSelected) Color(0xFFF2F4F7) else Color(0xB8F2F4F7),
+                                focusedContainerColor = Color(0xFF1F2430),
+                                focusedContentColor = Color.White,
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isSelected) NexTVAmber.copy(alpha = 0.50f) else Color.Transparent,
+                                    ),
+                                    shape = rowShape,
                                 ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                                focusedBorder = Border(
+                                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                    shape = rowShape,
+                                ),
+                            ),
+                            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(16.dp)
+                                            .clip(CircleShape)
+                                            .background(NexTVAmber),
+                                    )
+                                } else when (group.kind) {
+                                    LiveDrawerGroupKind.FAVORITES -> Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = NexTVAmber.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    LiveDrawerGroupKind.RECENT -> Icon(
+                                        imageVector = Icons.Rounded.History,
+                                        contentDescription = null,
+                                        tint = Color(0x88F2F4F7),
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    LiveDrawerGroupKind.CUSTOM -> Icon(
+                                        imageVector = Icons.Rounded.Bookmarks,
+                                        contentDescription = null,
+                                        tint = NexTVAmber.copy(alpha = 0.85f),
+                                        modifier = Modifier.size(12.dp),
+                                    )
+                                    else -> Unit
+                                }
+                                Text(
+                                    text = group.label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    ),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = "${group.count}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = Color(0x78F2F4F7),
+                                    maxLines = 1,
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (displayed.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentAlignment = Alignment.Center,
+            // Hairline vertical divider
+            Box(
+                modifier = Modifier
+                    .width(1.dp)
+                    .fillMaxHeight()
+                    .background(Color(0x16FFFFFF)),
+            )
+
+            // Right Column: SQL-windowed Channel List (~335.dp)
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = when (effectiveTab) {
-                            LiveDrawerTab.FAVORITES -> "No favorite channels pinned yet."
-                            LiveDrawerTab.RECENT -> "No recently watched channels yet."
-                            LiveDrawerTab.CURRENT_GROUP -> "No channels available."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color(0x99F2F4F7),
+                        text = selectedGroupItem?.label ?: "Channels",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = Color(0xFFF2F4F7),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(end = 8.dp),
+                    )
+                    Text(
+                        text = "${channels.size} ch",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 11.sp,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = Color(0x88F2F4F7),
+                        maxLines = 1,
                     )
                 }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    itemsIndexed(
-                        items = displayed,
-                        key = { _, ch -> "${effectiveTab.name}_${ch.id}" },
-                    ) { index, ch ->
-                        val resolvedNum = ch.customNumber?.takeIf { it > 0 }
-                            ?: (if (rawCollapsed) null else ch.channelNumber?.takeIf { it > 0 })
-                            ?: (index + 1)
-                        ChannelGlassRow(
-                            channel = ch,
-                            displayNumber = resolvedNum,
-                            nowPlaying = nowPlayingByChannelId[ch.id],
-                            isActive = ch.id == activeChannelId,
-                            firstRowRequester = if (index == 0) firstRowRequester else null,
-                            upRequester = if (index == 0) activeTabRequester else null,
-                            onRowFocused = { isTabStripFocused = false },
-                            modifier = if (index == activeIdx) {
-                                Modifier.focusRequester(drawerActiveRequester)
-                            } else {
-                                Modifier
+
+                if (channels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = when (selectedGroupItem?.kind) {
+                                LiveDrawerGroupKind.FAVORITES -> "No favorite channels pinned yet."
+                                LiveDrawerGroupKind.RECENT -> "No recently watched channels yet."
+                                LiveDrawerGroupKind.CUSTOM -> "No channels in this group yet."
+                                else -> "No channels available."
                             },
-                            onCloseRight = onClose,
-                            onClick = { onSelectChannel(ch) },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color(0x99F2F4F7),
                         )
+                    }
+                } else {
+                    LazyColumn(
+                        state = channelListState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 2.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        itemsIndexed(
+                            items = channels,
+                            key = { _, ch -> "${selectedGroupKey}_${ch.id}" },
+                        ) { index, ch ->
+                            val resolvedNum = ch.customNumber?.takeIf { it > 0 }
+                                ?: (if (rawCollapsed) null else ch.channelNumber?.takeIf { it > 0 })
+                                ?: (index + 1)
+                            ChannelGlassRow(
+                                channel = ch,
+                                displayNumber = resolvedNum,
+                                nowPlaying = nowPlayingByChannelId[ch.id],
+                                isActive = ch.id == activeChannelId,
+                                firstRowRequester = if (index == 0) firstChannelRequester else null,
+                                modifier = if (index == activeChannelIdx) {
+                                    Modifier.focusRequester(drawerActiveRequester)
+                                } else {
+                                    Modifier
+                                },
+                                onJumpLeftToGroups = focusGroupRail,
+                                onCloseRight = onClose,
+                                onClick = { onSelectChannel(ch) },
+                            )
+                        }
                     }
                 }
             }
@@ -404,9 +469,8 @@ private fun ChannelGlassRow(
     nowPlaying: FastGuideNowPlaying? = null,
     isActive: Boolean,
     firstRowRequester: FocusRequester? = null,
-    upRequester: FocusRequester? = null,
-    onRowFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
+    onJumpLeftToGroups: () -> Unit = {},
     onCloseRight: () -> Unit = {},
     onClick: () -> Unit,
 ) {
@@ -423,21 +487,13 @@ private fun ChannelGlassRow(
             .then(if (firstRowRequester != null) Modifier.focusRequester(firstRowRequester) else Modifier)
             .focusProperties {
                 left = FocusRequester.Cancel
-                if (upRequester != null) up = upRequester
-            }
-            .onFocusChanged { state ->
-                if (state.isFocused) {
-                    onRowFocused()
-                }
             }
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {
                     when (keyEvent.key) {
-                        Key.DirectionUp -> if (upRequester != null) {
-                            runCatching { upRequester.requestFocus() }
+                        Key.DirectionLeft -> {
+                            onJumpLeftToGroups()
                             true
-                        } else {
-                            false
                         }
                         Key.DirectionRight -> {
                             onCloseRight()

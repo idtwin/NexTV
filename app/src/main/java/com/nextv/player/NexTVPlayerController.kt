@@ -31,6 +31,7 @@ import javax.inject.Singleton
  */
 interface LivePlayerBackend {
     fun hasActivePlayer(): Boolean
+    fun isActivePlayerHealthyForReuse(): Boolean = hasActivePlayer()
     fun releasePlayer()
 }
 
@@ -64,6 +65,13 @@ class NexTVPlayerController @Inject constructor(
     fun getActivePlayer(): ExoPlayer? = activePlayer
 
     override fun hasActivePlayer(): Boolean = activePlayer != null
+
+    override fun isActivePlayerHealthyForReuse(): Boolean {
+        val exo = activePlayer ?: return false
+        val state = exo.playbackState
+        return exo.playerError == null &&
+            (state == Player.STATE_READY || state == Player.STATE_BUFFERING)
+    }
 
     override fun releasePlayer() = release()
 

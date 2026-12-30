@@ -193,73 +193,55 @@ internal fun CinematicPlayerHud(
                 .background(CinematicGlassTokens.GlassTopScrim)
                 .padding(start = 42.dp, end = 42.dp, top = 26.dp, bottom = 52.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = if (uiState.isLive) Arrangement.End else Arrangement.SpaceBetween,
         ) {
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                if (uiState.isLive) {
-                    NexTVAsyncImage(
-                        url = uiState.logoOrArtworkUrl,
-                        contentDescription = uiState.title,
-                        fallbackIcon = Icons.Rounded.LiveTv,
-                        fallbackLabel = uiState.title,
-                        containerColor = CinematicGlassTokens.GlassFill,
-                        modifier = Modifier
-                            .size(52.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .border(1.dp, CinematicGlassTokens.GlassBorder, RoundedCornerShape(12.dp)),
-                    )
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        if (uiState.isLive) {
-                            LivePulsePill()
+            if (!uiState.isLive) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = liveFormattedTitle?.displayName ?: uiState.title,
+                                style = MaterialTheme.typography.headlineMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = CinematicGlassTokens.GlassTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
                         }
-                        Text(
-                            text = liveFormattedTitle?.displayName ?: uiState.title,
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CinematicGlassTokens.GlassTextPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
-                        liveFormattedTitle?.qualityBadges?.forEach { badge ->
-                            GlassMutedQualityPill(label = badge)
+
+                        uiState.subtitleText?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = CinematicGlassTokens.GlassTextSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
-                    }
 
-                    uiState.subtitleText?.takeIf { it.isNotBlank() }?.let { subtitle ->
-                        Text(
-                            text = subtitle,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = CinematicGlassTokens.GlassTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-
-                    specsLine?.let { specs ->
-                        Text(
-                            text = specs,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 12.sp,
-                                letterSpacing = 0.4.sp,
-                                fontFeatureSettings = "tnum",
-                            ),
-                            color = Color.White.copy(alpha = 0.62f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
+                        specsLine?.let { specs ->
+                            Text(
+                                text = specs,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    letterSpacing = 0.4.sp,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = Color.White.copy(alpha = 0.62f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }

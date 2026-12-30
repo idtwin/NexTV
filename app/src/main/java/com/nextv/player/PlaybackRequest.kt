@@ -37,6 +37,7 @@ sealed interface PlaybackRequest {
         val currentProgramTitle: String? = null,
         val categoryId: Long? = null,
         val channelIdsOrder: List<Long> = emptyList(),
+        val customGroupId: String? = null,
     ) : PlaybackRequest
 
     data class VodStream(

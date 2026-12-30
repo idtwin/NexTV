@@ -11,9 +11,13 @@ class LivePiPControllerTest {
 
     private class FakeLivePlayerBackend : LivePlayerBackend {
         var active: Boolean = false
+        var healthyForReuse: Boolean = true
         var releaseCount: Int = 0
+        var prepareCount: Int = 0
 
         override fun hasActivePlayer(): Boolean = active
+
+        override fun isActivePlayerHealthyForReuse(): Boolean = active && healthyForReuse
 
         override fun releasePlayer() {
             releaseCount += 1
@@ -239,5 +243,40 @@ class LivePiPControllerTest {
         assertEquals(1L, controller.state.value.channelId)
         assertEquals(null, controller.activePlayer.value)
         assertEquals(0, backend.releaseCount)
+    }
+
+    @Test
+    fun zeroReloadHandoff_preservesHealthyStream_blocksReleaseInFullscreen_andRejectsErroredPip() {
+        val backend = FakeLivePlayerBackend().apply {
+            active = true
+            healthyForReuse = true
+        }
+        val controller = LivePiPController(backend)
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+
+        controller.enterEpgPiP(ch1, decodedStreamBadge = "1080p · 60fps")
+        val prepared = controller.prepareFullscreenExpansion(ch1)
+
+        // Same healthy stream stays reusable (zero prepare()/setMediaItem() needed) and keeps badge.
+        assertTrue(controller.canReuseActiveStream(prepared))
+        assertEquals("1080p · 60fps", controller.state.value.decodedStreamBadge)
+        assertEquals(0, backend.prepareCount)
+
+        // Underlying retained Live TV ON_STOP calling stopAndReleaseIfEpgPip() during FULLSCREEN is a no-op!
+        controller.stopAndReleaseIfEpgPip()
+        assertEquals(0, backend.releaseCount)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertTrue(controller.canReuseActiveStream(prepared))
+
+        controller.enterFullscreen(prepared)
+        assertEquals("1080p · 60fps", controller.state.value.decodedStreamBadge)
+        assertEquals(0, backend.prepareCount)
+
+        // If PiP player becomes idle/errored, prepareFullscreenExpansion refuses reuse so player prepares fresh.
+        controller.enterEpgPiP(ch1)
+        backend.healthyForReuse = false
+        val preparedUnhealthy = controller.prepareFullscreenExpansion(ch1)
+        assertFalse(controller.canReuseActiveStream(preparedUnhealthy))
+        assertEquals(null, controller.state.value.decodedStreamBadge)
     }
 }

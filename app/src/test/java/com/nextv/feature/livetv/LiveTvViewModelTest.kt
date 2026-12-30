@@ -8,6 +8,7 @@ import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.data.cache.LiveLineupOrganizerStore
 import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
@@ -341,6 +342,90 @@ class LiveTvViewModelTest {
                 vm.uiState.first { it.categories.none { c -> c.id == LiveTvUiState.RECENT_CATEGORY_ID } }
             }
             assertFalse(afterHide.categories.any { it.id == LiveTvUiState.RECENT_CATEGORY_ID })
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun customGroupsAndKeepOnlyWhitelist_hydrateInOrderAndSortByGroupOrder() = runBlocking {
+        val tempDir = createTempDirectory("livetv_organizer_vm_").toFile()
+        try {
+            val organizerStore = LiveLineupOrganizerStore(
+                storeFile = File(tempDir, LiveLineupOrganizerStore.FILE_NAME),
+                json = Json { ignoreUnknownKeys = true },
+            )
+            val sourceId = database.iptvSourceDao().insert(
+                IptvSourceEntity(name = "Mock", type = "XTREAM", serverUrl = "https://mock.invalid", createdAtEpoch = 1L),
+            )
+            val catUsNews = database.categoryDao().insert(
+                CategoryEntity(sourceId = sourceId, externalId = "c1", name = "US | News", type = "LIVE", sortOrder = 0),
+            )
+            val catUsSports = database.categoryDao().insert(
+                CategoryEntity(sourceId = sourceId, externalId = "c2", name = "US | Sports", type = "LIVE", sortOrder = 1),
+            )
+            val catUkMovies = database.categoryDao().insert(
+                CategoryEntity(sourceId = sourceId, externalId = "c3", name = "UK | Movies", type = "LIVE", sortOrder = 2),
+            )
+            val ids = database.channelDao().insertAll(
+                listOf(
+                    ChannelEntity(sourceId = sourceId, categoryId = catUsNews, externalId = "1", name = "News 1", streamUrl = "https://x.invalid/1.m3u8"),
+                    ChannelEntity(sourceId = sourceId, categoryId = catUsSports, externalId = "2", name = "Sports 1", streamUrl = "https://x.invalid/2.m3u8"),
+                    ChannelEntity(sourceId = sourceId, categoryId = catUkMovies, externalId = "3", name = "Movie 1", streamUrl = "https://x.invalid/3.m3u8", isHidden = true),
+                ),
+            )
+
+            // Create custom group with reversed order + a missing ID (99999) + a hidden channel
+            val customGroup = organizerStore.createCustomGroup(
+                name = "My Lineup",
+                channelIds = listOf(ids[1], 99_999L, ids[2], ids[0]),
+            )!!
+            // Place UK | Movies first via groupOrder
+            organizerStore.setGroupOrder(
+                listOf(
+                    LiveLineupOrganizerStore.categoryGroupKey(catUkMovies),
+                    LiveLineupOrganizerStore.categoryGroupKey(catUsSports),
+                    LiveLineupOrganizerStore.categoryGroupKey(catUsNews),
+                ),
+            )
+
+            val vm = LiveTvViewModel(
+                channelDao = database.channelDao(),
+                categoryDao = database.categoryDao(),
+                epgProgramDao = database.epgProgramDao(),
+                epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+                nowProvider = { 1_700_000_000_000L },
+                iptvSourceDao = database.iptvSourceDao(),
+                liveLineupOrganizerStore = organizerStore,
+            )
+
+            val state = withTimeout(5_000L) {
+                vm.uiState.first { it.categories.any { c -> c.isCustomGroup } }
+            }
+            assertEquals(
+                listOf("All Channels", "Favorites", "My Lineup", "UK | Movies", "US | Sports", "US | News"),
+                state.categories.map { it.name },
+            )
+            // Select custom group -> preserves exact order [ids[1], ids[0]] and ignores missing/hidden IDs
+            val syntheticId = LiveLineupOrganizerStore.syntheticCategoryIdForCustomGroup(customGroup.id)
+            vm.selectCategory(syntheticId)
+            val customState = withTimeout(5_000L) {
+                vm.uiState.first { it.selectedCategoryId == syntheticId && it.channels.size == 2 }
+            }
+            assertEquals(listOf(ids[1], ids[0]), customState.channels.map { it.channel.id })
+            assertEquals(customGroup.id, customState.channels.first().playbackRequest.customGroupId)
+            // Saved definition must remain intact even when missing IDs were ignored at display time
+            assertEquals(listOf(ids[1], 99_999L, ids[2], ids[0]), organizerStore.getCustomGroup(customGroup.id)?.channelIds)
+
+            // Keep Only Filtered (whitelist only US groups, hiding UK | Movies)
+            vm.keepOnlyCategories(listOf(catUsNews, catUsSports))
+            val afterKeepOnly = withTimeout(5_000L) {
+                vm.uiState.first { it.hiddenCategoryCount == 1 }
+            }
+            assertEquals(
+                listOf("All Channels", "Favorites", "My Lineup", "US | Sports", "US | News"),
+                afterKeepOnly.categories.map { it.name },
+            )
         } finally {
             tempDir.deleteRecursively()
         }

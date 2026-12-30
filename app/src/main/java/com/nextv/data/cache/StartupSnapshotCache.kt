@@ -292,6 +292,7 @@ class StartupSnapshotCache internal constructor(
         const val KEY_SERIES_LAST_SEASON = "series_last_season"
         const val KEY_RECENT_LIVE_CHANNELS = "recent_live_channels"
         const val KEY_CHANNEL_ASPECT_RATIOS = "channel_aspect_ratios"
+        const val KEY_LIVE_LINEUP_ORGANIZER = "live_lineup_organizer"
         val VALID_KEYS: Set<String> = setOf(
             KEY_HOME_CATALOG,
             KEY_VOD_HUB_MOVIES,
@@ -301,12 +302,14 @@ class StartupSnapshotCache internal constructor(
             KEY_SERIES_LAST_SEASON,
             KEY_RECENT_LIVE_CHANNELS,
             KEY_CHANNEL_ASPECT_RATIOS,
+            KEY_LIVE_LINEUP_ORGANIZER,
         )
         val EXEMPT_FROM_RETENTION_KEYS: Set<String> = setOf(
             KEY_CHANNEL_HEALTH,
             KEY_SERIES_LAST_SEASON,
             KEY_RECENT_LIVE_CHANNELS,
             KEY_CHANNEL_ASPECT_RATIOS,
+            KEY_LIVE_LINEUP_ORGANIZER,
         )
         const val MAX_RETENTION_MS = 7L * 24L * 60L * 60L * 1_000L
     }

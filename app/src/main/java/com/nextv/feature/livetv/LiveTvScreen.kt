@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
+import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
@@ -56,8 +57,10 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -235,10 +238,16 @@ fun LiveTvScreen(
     }
 
     // Release shared ExoPlayer cleanly when the Activity stops while Live TV is showing
+    // (never kill the stream during Mini PiP -> Fullscreen overlay handoff).
+    val latestIsTabActive by rememberUpdatedState(isTabActive)
+    val latestIsPlayerOverlayActive by rememberUpdatedState(isPlayerOverlayActive)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP && isTabActive) {
-                viewModel.stopPip()
+            if (event == Lifecycle.Event.ON_STOP &&
+                latestIsTabActive &&
+                !latestIsPlayerOverlayActive
+            ) {
+                viewModel.stopPipIfEpgMode()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -923,6 +932,7 @@ fun LiveTvScreen(
         onToggleCategoryHidden = { id, hidden -> viewModel.setCategoryHidden(id, hidden) },
         onShowAll = { viewModel.setAllCategoriesHidden(false) },
         onHideAll = { viewModel.setAllCategoriesHidden(true) },
+        onKeepOnlyFiltered = { ids -> viewModel.keepOnlyCategories(ids) },
         onDismiss = { isManageGroupsOpen = false },
     )
 
@@ -1130,17 +1140,54 @@ private fun TheaterPreviewStage(
     val isPipLive = pipState.isEpgPipActive
     val isFocusedSameAsPip = isPipLive && stageRow != null && pipState.channelId == stageRow.channel.id
 
-    Row(
+    val stageBackdropUrl = stageRow?.currentProgramIconUrl?.takeIf { it.isNotBlank() }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(148.dp)
             .clip(stageShape)
-            .background(TheaterSurface)
-            .border(1.dp, TheaterBorder, stageShape)
-            .padding(horizontal = 10.dp, vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(Color(0xFF0B0D12))
+            .border(1.dp, TheaterBorder, stageShape),
     ) {
+        if (stageBackdropUrl != null) {
+            NexTVAsyncImage(
+                url = stageBackdropUrl,
+                contentDescription = null,
+                fallbackLabel = "",
+                contentScale = ContentScale.Crop,
+                filterQuality = FilterQuality.Low,
+                containerColor = Color.Transparent,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer { alpha = 0.14f },
+            )
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.horizontalGradient(
+                        0.0f to Color(0xF50B0D12),
+                        0.38f to Color(0xDE101216),
+                        0.72f to Color(0xCC0E1117),
+                        1.0f to Color(0xE808090C),
+                    ),
+                )
+                .background(
+                    Brush.verticalGradient(
+                        0.0f to Color(0x4008090C),
+                        1.0f to Color(0xB808090C),
+                    ),
+                ),
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
         // Left 16:9 Live Mini PiP / Calm Artwork Slot
         Surface(
             onClick = onPipClick,
@@ -1434,6 +1481,7 @@ private fun TheaterPreviewStage(
                 }
             }
         }
+        }
     }
 }
 
@@ -1602,9 +1650,9 @@ private fun LiveTheaterChannelRow(
                 Box(
                     modifier = Modifier
                         .size(32.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .background(Color(0xFF13171F))
-                        .border(0.75.dp, Color(0x1AFFFFFF), RoundedCornerShape(7.dp)),
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xFF15181F))
+                        .border(1.dp, Color(0x1EFFFFFF), RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     NexTVAsyncImage(
@@ -2008,6 +2056,13 @@ private fun GroupsSlideOverRail(
                                         .height(16.dp)
                                         .clip(CircleShape)
                                         .background(TheaterAmber),
+                                )
+                            } else if (cat.isCustomGroup) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bookmarks,
+                                    contentDescription = "Custom Group",
+                                    tint = TheaterAmber.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(13.dp),
                                 )
                             } else if (cat.id == LiveTvUiState.RECENT_CATEGORY_ID) {
                                 Icon(

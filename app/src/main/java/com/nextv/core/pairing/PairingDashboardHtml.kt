@@ -409,18 +409,51 @@ internal object PairingDashboardHtml {
                         </div>
                       </div>
                     </div>
+                    <div class="btn-row" style="justify-content:space-between;margin-top:10px">
+                      <span style="font-size:12px;color:#94A3B8">Back up or clone your hidden/pinned groups, custom order, personal groups, and favorites.</span>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                        <input type="file" id="lineupImportFile" accept=".json,application/json" style="display:none" onchange="importLineupJson()" />
+                        <button type="button" class="btn btn-sm" onclick="exportLineupJson()">Export Lineup JSON</button>
+                        <button type="button" class="btn btn-sm btn-accent" onclick="document.getElementById('lineupImportFile').click()">Import Lineup JSON</button>
+                      </div>
+                    </div>
                     <div id="editorBanner" class="status-banner"></div>
+                  </div>
+
+                  <div class="card">
+                    <div class="card-head">
+                      <h3>Custom Personal Groups</h3>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+                        <input id="newCustomGroupName" type="text" placeholder="e.g., My Sports" style="width:180px;padding:6px 10px;font-size:12px" />
+                        <button type="button" class="btn btn-sm btn-primary" onclick="createCustomGroup()">+ Create Group</button>
+                      </div>
+                    </div>
+                    <div id="customGroupsList" class="chips" style="margin-bottom:8px"><span class="chip muted">No custom groups yet.</span></div>
+                    <div id="activeCustomGroupDetail" style="display:none;border-top:1px solid rgba(255,255,255,0.08);padding-top:10px">
+                      <div class="card-head" style="margin-bottom:6px">
+                        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+                          <input id="renameCustomGroupInput" type="text" style="width:190px;padding:6px 10px;font-size:12px" />
+                          <button type="button" class="btn btn-sm" onclick="renameSelectedCustomGroup()">Rename</button>
+                          <button type="button" class="btn btn-sm btn-danger" onclick="deleteSelectedCustomGroup()">Delete</button>
+                        </div>
+                        <span id="activeCustomGroupMeta" style="font-size:12px;color:#94A3B8"></span>
+                      </div>
+                      <div id="activeCustomGroupChannels" class="chips"></div>
+                    </div>
                   </div>
 
                   <div class="editor-grid">
                     <div class="card">
                       <div class="card-head">
                         <h3>Categories</h3>
-                        <div class="row" style="flex:none;gap:4px">
+                        <div style="display:flex;flex-wrap:wrap;gap:4px">
+                          <button type="button" class="btn btn-sm" onclick="bulkMatchingCategories(false)">Show Matching</button>
+                          <button type="button" class="btn btn-sm btn-danger" onclick="bulkMatchingCategories(true)">Hide Matching</button>
                           <button type="button" class="btn btn-sm" onclick="bulkCategoryVisibility(false)">Show All</button>
                           <button type="button" class="btn btn-sm btn-danger" onclick="bulkCategoryVisibility(true)">Hide All</button>
                         </div>
                       </div>
+                      <div id="editorPrefixChips" class="chips" style="margin-bottom:8px"></div>
                       <input type="text" id="edCategorySearch" placeholder="Filter groups..." oninput="renderEditorCategories()" style="margin-bottom:8px;width:100%" />
                       <div id="editorCategories" class="cat-list"><p>Select a synced profile.</p></div>
                     </div>
@@ -437,15 +470,16 @@ internal object PairingDashboardHtml {
                         <table>
                           <thead>
                             <tr>
-                              <th style="width:72px">#</th>
+                              <th style="width:68px">#</th>
                               <th>Display Name</th>
-                              <th style="width:190px">Custom tvg-id (EPG)</th>
-                              <th style="width:76px">Visible</th>
-                              <th style="width:78px">Action</th>
+                              <th style="width:170px">Custom tvg-id (EPG)</th>
+                              <th style="width:106px">Group</th>
+                              <th style="width:64px">Visible</th>
+                              <th style="width:70px">Action</th>
                             </tr>
                           </thead>
                           <tbody id="editorChannelsBody">
-                            <tr><td colspan="5" style="color:#94A3B8">Select a profile to load channels.</td></tr>
+                            <tr><td colspan="6" style="color:#94A3B8">Select a profile to load channels.</td></tr>
                           </tbody>
                         </table>
                       </div>
@@ -1127,10 +1161,11 @@ internal object PairingDashboardHtml {
                 function populateEditorProfiles() {
                   var sel = document.getElementById('edProfileSelect');
                   var prev = sel.value;
+                  loadCustomGroups();
                   if (profilesCache.length === 0) {
                     sel.innerHTML = '<option value="">No profiles</option>';
                     document.getElementById('editorCategories').innerHTML = '<p>Add a Live TV profile first.</p>';
-                    document.getElementById('editorChannelsBody').innerHTML = '<tr><td colspan="5" style="color:#94A3B8">No profiles configured.</td></tr>';
+                    document.getElementById('editorChannelsBody').innerHTML = '<tr><td colspan="6" style="color:#94A3B8">No profiles configured.</td></tr>';
                     return;
                   }
                   var html = '';
@@ -1147,6 +1182,7 @@ internal object PairingDashboardHtml {
                 function onEditorProfileChange() {
                   var pid = document.getElementById('edProfileSelect').value;
                   selectedEditorCategoryId = '';
+                  selectedEditorPrefix = '';
                   editorPage = 0;
                   for (var i = 0; i < profilesCache.length; i++) {
                     if (profilesCache[i].id === pid) {
@@ -1159,21 +1195,89 @@ internal object PairingDashboardHtml {
                 }
 
                 var editorCategoriesCache = [];
+                var editorPrefixesCache = [];
+                var selectedEditorPrefix = '';
+                var customGroupsCache = [];
+                var selectedCustomGroupId = '';
+                var lastLoadedChannels = [];
+
+                function categoryMatchesPrefixAndQuery(name, prefix, query) {
+                  var raw = String(name || '');
+                  var qOk = !query || raw.toLowerCase().indexOf(query) !== -1;
+                  if (!qOk) return false;
+                  if (!prefix) return true;
+                  var up = raw.trim().toUpperCase();
+                  var p = prefix.toUpperCase();
+                  return up === p ||
+                    up.indexOf(p + ' ') === 0 ||
+                    up.indexOf(p + '|') === 0 ||
+                    up.indexOf(p + ':') === 0 ||
+                    up.indexOf(p + '-') === 0 ||
+                    up.indexOf(p + ' -') === 0 ||
+                    up.indexOf(p + '/') === 0 ||
+                    up.indexOf('[' + p + ']') === 0 ||
+                    up.indexOf('(' + p + ')') === 0 ||
+                    up.indexOf('|' + p + '|') === 0;
+                }
+
+                function getFilteredEditorCategories() {
+                  var qEl = document.getElementById('edCategorySearch');
+                  var q = qEl ? (qEl.value || '').trim().toLowerCase() : '';
+                  var out = [];
+                  for (var i = 0; i < editorCategoriesCache.length; i++) {
+                    var c = editorCategoriesCache[i];
+                    if (categoryMatchesPrefixAndQuery(c.name, selectedEditorPrefix, q)) out.push(c);
+                  }
+                  return out;
+                }
+
+                function renderEditorPrefixChips() {
+                  var box = document.getElementById('editorPrefixChips');
+                  if (!box) return;
+                  if (!editorPrefixesCache || editorPrefixesCache.length === 0) {
+                    box.innerHTML = '';
+                    return;
+                  }
+                  var html = '<button type="button" class="btn btn-sm btn-chip' + (selectedEditorPrefix === '' ? ' selected' : '') + '" onclick="selectEditorPrefix(\'\')">All (' + editorCategoriesCache.length + ')</button>';
+                  for (var i = 0; i < editorPrefixesCache.length; i++) {
+                    var p = editorPrefixesCache[i];
+                    var sel = selectedEditorPrefix === p.prefix;
+                    html += '<button type="button" class="btn btn-sm btn-chip' + (sel ? ' selected' : '') + '" onclick="selectEditorPrefix(\'' + esc(p.prefix) + '\')">' + esc(p.prefix) + ' (' + esc(p.groupCount) + ')</button>';
+                  }
+                  box.innerHTML = html;
+                }
+
+                function selectEditorPrefix(prefix) {
+                  selectedEditorPrefix = selectedEditorPrefix === prefix ? '' : prefix;
+                  renderEditorPrefixChips();
+                  renderEditorCategories();
+                }
 
                 function renderEditorCategories() {
                   var box = document.getElementById('editorCategories');
-                  var qEl = document.getElementById('edCategorySearch');
-                  var q = qEl ? (qEl.value || '').trim().toLowerCase() : '';
+                  var filtered = getFilteredEditorCategories();
+                  var visibleKeys = [];
+                  for (var v = 0; v < editorCategoriesCache.length; v++) {
+                    if (!editorCategoriesCache[v].isHidden && editorCategoriesCache[v].groupKey) {
+                      visibleKeys.push(editorCategoriesCache[v].groupKey);
+                    }
+                  }
                   var html = '<div class="cat-item ' + (selectedEditorCategoryId === '' ? 'selected' : '') + '" onclick="selectEditorCategory(\'\')">' +
-                    '<span class="cat-name">All Categories</span></div>';
-                  for (var i = 0; i < editorCategoriesCache.length; i++) {
-                    var c = editorCategoriesCache[i];
-                    if (q && String(c.name || '').toLowerCase().indexOf(q) === -1) continue;
+                    '<span class="cat-name">All Categories (' + filtered.length + ' shown)</span></div>';
+                  for (var i = 0; i < filtered.length; i++) {
+                    var c = filtered[i];
+                    var gk = c.groupKey || ('cat:' + c.id);
                     var cls = 'cat-item' + (String(c.id) === String(selectedEditorCategoryId) ? ' selected' : '') + (c.isHidden ? ' hidden-item' : '');
+                    var moveBtns = '';
+                    if (!c.isHidden) {
+                      moveBtns = '<button type="button" class="btn btn-sm" style="padding:3px 6px" title="Move up" onclick="event.stopPropagation();reorderEditorCategory(\'' + esc(gk) + '\',\'up\')">&uarr;</button>' +
+                        '<button type="button" class="btn btn-sm" style="padding:3px 6px" title="Move down" onclick="event.stopPropagation();reorderEditorCategory(\'' + esc(gk) + '\',\'down\')">&darr;</button>';
+                    }
                     html += '<div class="' + cls + '" onclick="selectEditorCategory(\'' + esc(c.id) + '\')">' +
                       '<span class="cat-name">' + esc(c.name) + ' (' + esc(c.channelCount) + ')</span>' +
-                      '<button type="button" class="btn btn-sm" onclick="event.stopPropagation();toggleCategoryHidden(' + c.id + ',' + (!c.isHidden) + ')">' + (c.isHidden ? 'Show' : 'Hide') + '</button>' +
-                    '</div>';
+                      '<div style="display:flex;gap:3px;flex:none">' + moveBtns +
+                        '<button type="button" class="btn btn-sm" onclick="event.stopPropagation();toggleCategoryHidden(' + c.id + ',' + (!c.isHidden) + ')">' + (c.isHidden ? 'Show' : 'Hide') + '</button>' +
+                      '</div></div>';
                   }
                   box.innerHTML = html;
                 }
@@ -1183,14 +1287,42 @@ internal object PairingDashboardHtml {
                   if (!pid) return;
                   apiGet('/api/iptv/editor/categories?profileId=' + encodeURIComponent(pid)).then(function(d) {
                     editorCategoriesCache = (d && d.categories) || [];
+                    editorPrefixesCache = (d && d.prefixes) || [];
+                    renderEditorPrefixChips();
                     renderEditorCategories();
+                  });
+                }
+
+                function reorderEditorCategory(groupKey, direction) {
+                  var visibleKeys = [];
+                  for (var i = 0; i < editorCategoriesCache.length; i++) {
+                    if (!editorCategoriesCache[i].isHidden) {
+                      visibleKeys.push(editorCategoriesCache[i].groupKey || ('cat:' + editorCategoriesCache[i].id));
+                    }
+                  }
+                  apiPostJson('/api/iptv/editor/categories/reorder', {
+                    groupKey: groupKey,
+                    direction: direction,
+                    visibleGroupKeys: visibleKeys
+                  }).then(function() {
+                    loadEditorCategories();
+                  });
+                }
+
+                function bulkMatchingCategories(isHidden) {
+                  var matched = getFilteredEditorCategories();
+                  if (matched.length === 0) return;
+                  var ids = matched.map(function(c) { return c.id; });
+                  apiPostJson('/api/iptv/editor/categories/visibility', { categoryIds: ids, isHidden: isHidden }).then(function() {
+                    loadEditorCategories();
+                    showBanner('editorBanner', true, (isHidden ? 'Hid ' : 'Shown ') + ids.length + ' matching group(s).');
                   });
                 }
 
                 function selectEditorCategory(catId) {
                   selectedEditorCategoryId = catId;
                   editorPage = 0;
-                  loadEditorCategories();
+                  renderEditorCategories();
                   loadEditorChannels();
                 }
 
@@ -1206,6 +1338,203 @@ internal object PairingDashboardHtml {
                   apiPostJson('/api/iptv/editor/categories/visibility', { profileId: pid, applyAll: true, isHidden: isHidden }).then(function() {
                     loadEditorCategories();
                     showBanner('editorBanner', true, isHidden ? 'All categories hidden.' : 'All categories visible.');
+                  });
+                }
+
+                // ---- CUSTOM PERSONAL GROUPS ----
+                function loadCustomGroups() {
+                  apiGet('/api/iptv/custom-groups').then(function(d) {
+                    customGroupsCache = (d && d.groups) || [];
+                    if (selectedCustomGroupId && !customGroupsCache.some(function(g) { return g.id === selectedCustomGroupId; })) {
+                      selectedCustomGroupId = '';
+                    }
+                    if (!selectedCustomGroupId && customGroupsCache.length > 0) {
+                      selectedCustomGroupId = customGroupsCache[0].id;
+                    }
+                    renderCustomGroups();
+                    if (lastLoadedChannels.length > 0) renderEditorChannelsTable(lastLoadedChannels);
+                  }).catch(function() {});
+                }
+
+                function selectCustomGroup(id) {
+                  selectedCustomGroupId = id;
+                  renderCustomGroups();
+                  if (lastLoadedChannels.length > 0) renderEditorChannelsTable(lastLoadedChannels);
+                }
+
+                function renderCustomGroups() {
+                  var box = document.getElementById('customGroupsList');
+                  var detail = document.getElementById('activeCustomGroupDetail');
+                  if (!box || !detail) return;
+                  if (!customGroupsCache || customGroupsCache.length === 0) {
+                    box.innerHTML = '<span class="chip muted">No custom groups yet. Create one above to collect channels from any category.</span>';
+                    detail.style.display = 'none';
+                    return;
+                  }
+                  var html = '';
+                  var active = null;
+                  for (var i = 0; i < customGroupsCache.length; i++) {
+                    var g = customGroupsCache[i];
+                    var isSel = g.id === selectedCustomGroupId;
+                    if (isSel) active = g;
+                    html += '<button type="button" class="btn btn-sm btn-chip' + (isSel ? ' selected' : '') + '" onclick="selectCustomGroup(\'' + esc(g.id) + '\')">' + esc(g.name) + ' (' + esc(g.channelCount || 0) + ')</button>';
+                  }
+                  box.innerHTML = html;
+                  if (!active) {
+                    detail.style.display = 'none';
+                    return;
+                  }
+                  detail.style.display = 'block';
+                  document.getElementById('renameCustomGroupInput').value = active.name;
+                  document.getElementById('activeCustomGroupMeta').textContent = (active.channelCount || 0) + ' channel(s) — click "+ Group" in table below to add';
+                  var chBox = document.getElementById('activeCustomGroupChannels');
+                  var chs = active.channels || [];
+                  if (chs.length === 0) {
+                    chBox.innerHTML = '<span class="chip muted">Empty group — search channels below and click "+ Group".</span>';
+                  } else {
+                    var chHtml = '';
+                    for (var c = 0; c < chs.length; c++) {
+                      var ch = chs[c];
+                      chHtml += '<span class="chip">' + esc(ch.name) + ' <button type="button" style="border:none;background:transparent;color:#FCA5A5;cursor:pointer;font-weight:700;padding:0 0 0 4px" onclick="toggleChannelInCustomGroup(' + ch.id + ',true)">&times;</button></span>';
+                    }
+                    chBox.innerHTML = chHtml;
+                  }
+                }
+
+                function createCustomGroup() {
+                  var inp = document.getElementById('newCustomGroupName');
+                  var name = (inp.value || '').trim();
+                  if (!name) {
+                    showBanner('editorBanner', false, 'Enter a custom group name first.');
+                    return;
+                  }
+                  apiPostJson('/api/iptv/custom-groups/create', { name: name }).then(function(res) {
+                    if (res && res.ok) {
+                      inp.value = '';
+                      customGroupsCache = res.groups || [];
+                      selectedCustomGroupId = res.groupId || '';
+                      renderCustomGroups();
+                      if (lastLoadedChannels.length > 0) renderEditorChannelsTable(lastLoadedChannels);
+                      showBanner('editorBanner', true, 'Created custom group "' + esc(name) + '".');
+                    }
+                  });
+                }
+
+                function renameSelectedCustomGroup() {
+                  if (!selectedCustomGroupId) return;
+                  var name = (document.getElementById('renameCustomGroupInput').value || '').trim();
+                  if (!name) return;
+                  apiPostJson('/api/iptv/custom-groups/rename', { id: selectedCustomGroupId, name: name }).then(function(res) {
+                    if (res && res.ok) {
+                      customGroupsCache = res.groups || [];
+                      renderCustomGroups();
+                      showBanner('editorBanner', true, 'Renamed group to "' + esc(name) + '".');
+                    }
+                  });
+                }
+
+                function deleteSelectedCustomGroup() {
+                  if (!selectedCustomGroupId) return;
+                  apiPostJson('/api/iptv/custom-groups/delete', { id: selectedCustomGroupId }).then(function(res) {
+                    if (res && res.ok) {
+                      customGroupsCache = res.groups || [];
+                      selectedCustomGroupId = customGroupsCache.length > 0 ? customGroupsCache[0].id : '';
+                      renderCustomGroups();
+                      if (lastLoadedChannels.length > 0) renderEditorChannelsTable(lastLoadedChannels);
+                      showBanner('editorBanner', true, 'Deleted custom group.');
+                    }
+                  });
+                }
+
+                function getSelectedCustomGroupChannelSet() {
+                  var set = {};
+                  for (var i = 0; i < customGroupsCache.length; i++) {
+                    if (customGroupsCache[i].id === selectedCustomGroupId) {
+                      var ids = customGroupsCache[i].channelIds || [];
+                      for (var j = 0; j < ids.length; j++) set[String(ids[j])] = true;
+                      break;
+                    }
+                  }
+                  return set;
+                }
+
+                function toggleChannelInCustomGroup(channelId, alreadyInGroup) {
+                  if (!selectedCustomGroupId) {
+                    showBanner('editorBanner', false, 'Create or select a custom group first.');
+                    return;
+                  }
+                  apiPostJson('/api/iptv/custom-groups/channels', {
+                    id: selectedCustomGroupId,
+                    action: alreadyInGroup ? 'remove' : 'add',
+                    channelId: channelId
+                  }).then(function(res) {
+                    if (res && res.ok) {
+                      customGroupsCache = res.groups || [];
+                      renderCustomGroups();
+                      if (lastLoadedChannels.length > 0) renderEditorChannelsTable(lastLoadedChannels);
+                    }
+                  });
+                }
+
+                // ---- LINEUP JSON EXPORT / IMPORT ----
+                function exportLineupJson() {
+                  showBanner('editorBanner', true, 'Preparing lineup backup JSON...');
+                  fetch('/api/iptv/lineup/export', { method: 'GET', credentials: 'same-origin' }).then(function(r) {
+                    if (r.status === 401) { window.location.replace('/'); throw new Error('Unauthorized'); }
+                    if (!r.ok) throw new Error('Lineup export failed (HTTP ' + r.status + ').');
+                    var disp = r.headers.get('Content-Disposition') || '';
+                    var match = disp.match(/filename="?([^";]+)"?/i);
+                    var filename = match ? match[1] : 'vigil-lineup.json';
+                    return r.blob().then(function(blob) { return { blob: blob, filename: filename }; });
+                  }).then(function(res) {
+                    var url = URL.createObjectURL(res.blob);
+                    var a = document.createElement('a');
+                    a.href = url;
+                    a.download = res.filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    setTimeout(function() { URL.revokeObjectURL(url); }, 1000);
+                    showBanner('editorBanner', true, 'Exported <strong>' + esc(res.filename) + '</strong>.');
+                  }).catch(function(err) {
+                    showBanner('editorBanner', false, esc((err && err.message) || 'Lineup export failed.'));
+                  });
+                }
+
+                function importLineupJson() {
+                  var inp = document.getElementById('lineupImportFile');
+                  var file = inp && inp.files && inp.files[0];
+                  if (!file) return;
+                  showBanner('editorBanner', true, 'Importing lineup JSON...');
+                  file.text().then(function(rawText) {
+                    return fetch('/api/iptv/lineup/import', {
+                      method: 'POST',
+                      credentials: 'same-origin',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: rawText
+                    });
+                  }).then(function(r) {
+                    if (r.status === 401) { window.location.replace('/'); throw new Error('Unauthorized'); }
+                    return r.json().then(function(d) { return { ok: r.ok, data: d }; });
+                  }).then(function(res) {
+                    inp.value = '';
+                    if (res.ok && res.data && res.data.ok) {
+                      var d = res.data;
+                      customGroupsCache = d.groups || [];
+                      renderCustomGroups();
+                      loadEditorCategories();
+                      loadEditorChannels();
+                      showBanner('editorBanner', true,
+                        'Lineup restored: ' + esc(d.customGroupsRestored) + ' custom group(s), ' +
+                        esc(d.hiddenCategoriesApplied) + ' hidden group(s), ' +
+                        esc(d.pinnedCategoriesRestored) + ' pinned group(s), ' +
+                        esc(d.favoritesRestored) + ' favorite(s).');
+                    } else {
+                      showBanner('editorBanner', false, esc((res.data && res.data.error) || 'Invalid lineup JSON.'));
+                    }
+                  }).catch(function(err) {
+                    inp.value = '';
+                    showBanner('editorBanner', false, esc((err && err.message) || 'Lineup import failed.'));
                   });
                 }
 
@@ -1225,6 +1554,35 @@ internal object PairingDashboardHtml {
                   editorSearchTimer = setTimeout(loadEditorChannels, 220);
                 }
 
+                function renderEditorChannelsTable(rows) {
+                  var body = document.getElementById('editorChannelsBody');
+                  if (!rows || rows.length === 0) {
+                    body.innerHTML = '<tr><td colspan="6" style="color:#94A3B8">No channels match your filter.</td></tr>';
+                    return;
+                  }
+                  var groupSet = getSelectedCustomGroupChannelSet();
+                  var html = '';
+                  for (var i = 0; i < rows.length; i++) {
+                    var ch = rows[i];
+                    var effNum = ch.customNumber != null ? ch.customNumber : (ch.channelNumber != null ? ch.channelNumber : '');
+                    var effName = ch.customName || ch.name || '';
+                    var effEpg = ch.customEpgChannelId || ch.epgChannelId || '';
+                    var inGroup = !!groupSet[String(ch.id)];
+                    var grpBtn = selectedCustomGroupId
+                      ? '<button type="button" class="btn btn-sm ' + (inGroup ? 'btn-accent' : '') + '" onclick="toggleChannelInCustomGroup(' + ch.id + ',' + inGroup + ')">' + (inGroup ? '&#10003; In Group' : '+ Group') + '</button>'
+                      : '<span style="font-size:11px;color:#64748B">&mdash;</span>';
+                    html += '<tr class="' + (ch.isHidden ? 'hidden-row' : '') + '">' +
+                      '<td><input type="number" id="chNum_' + ch.id + '" value="' + esc(effNum) + '" placeholder="#" /></td>' +
+                      '<td><input type="text" id="chName_' + ch.id + '" value="' + esc(effName) + '" /></td>' +
+                      '<td><input type="text" id="chEpg_' + ch.id + '" value="' + esc(effEpg) + '" placeholder="tvg-id" /></td>' +
+                      '<td>' + grpBtn + '</td>' +
+                      '<td><input type="checkbox" id="chVis_' + ch.id + '" ' + (!ch.isHidden ? 'checked' : '') + ' style="width:18px;height:18px" /></td>' +
+                      '<td><button type="button" class="btn btn-sm btn-primary" onclick="saveChannelRow(' + ch.id + ')">Save</button></td>' +
+                    '</tr>';
+                  }
+                  body.innerHTML = html;
+                }
+
                 function loadEditorChannels() {
                   var pid = document.getElementById('edProfileSelect').value;
                   if (!pid) return;
@@ -1234,29 +1592,11 @@ internal object PairingDashboardHtml {
                     '&q=' + encodeURIComponent(q) +
                     '&page=' + editorPage + '&pageSize=50';
                   apiGet(url).then(function(d) {
-                    var body = document.getElementById('editorChannelsBody');
                     var rows = (d && d.channels) || [];
+                    lastLoadedChannels = rows;
                     loadedChannelIds = rows.map(function(r) { return r.id; });
                     document.getElementById('editorChannelCount').textContent = '(' + (d.total || 0) + ' total)';
-                    if (rows.length === 0) {
-                      body.innerHTML = '<tr><td colspan="5" style="color:#94A3B8">No channels match your filter.</td></tr>';
-                    } else {
-                      var html = '';
-                      for (var i = 0; i < rows.length; i++) {
-                        var ch = rows[i];
-                        var effNum = ch.customNumber != null ? ch.customNumber : (ch.channelNumber != null ? ch.channelNumber : '');
-                        var effName = ch.customName || ch.name || '';
-                        var effEpg = ch.customEpgChannelId || ch.epgChannelId || '';
-                        html += '<tr class="' + (ch.isHidden ? 'hidden-row' : '') + '">' +
-                          '<td><input type="number" id="chNum_' + ch.id + '" value="' + esc(effNum) + '" placeholder="#" /></td>' +
-                          '<td><input type="text" id="chName_' + ch.id + '" value="' + esc(effName) + '" /></td>' +
-                          '<td><input type="text" id="chEpg_' + ch.id + '" value="' + esc(effEpg) + '" placeholder="tvg-id" /></td>' +
-                          '<td><input type="checkbox" id="chVis_' + ch.id + '" ' + (!ch.isHidden ? 'checked' : '') + ' style="width:18px;height:18px" /></td>' +
-                          '<td><button type="button" class="btn btn-sm btn-primary" onclick="saveChannelRow(' + ch.id + ')">Save</button></td>' +
-                        '</tr>';
-                      }
-                      body.innerHTML = html;
-                    }
+                    renderEditorChannelsTable(rows);
                     var totalPages = Math.max(1, Math.ceil((d.total || 0) / 50));
                     var pager = '';
                     if (editorPage > 0) pager += '<button type="button" class="btn btn-sm" onclick="editorPage--;loadEditorChannels()">&larr; Prev</button>';

@@ -27,6 +27,7 @@ import com.nextv.data.addons.StremioStream
 import com.nextv.data.addons.StremioSubtitleUtils
 import com.nextv.data.cache.ChannelAspectMode
 import com.nextv.data.cache.ChannelAspectRatioStore
+import com.nextv.data.cache.LiveLineupOrganizerStore
 import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.dao.CategoryDao
@@ -80,6 +81,23 @@ enum class LiveDrawerTab(val label: String) {
     FAVORITES("Favorites"),
     RECENT("Recent"),
 }
+
+enum class LiveDrawerGroupKind {
+    FAVORITES,
+    RECENT,
+    CUSTOM,
+    ALL,
+    PROVIDER_CATEGORY,
+}
+
+data class LiveDrawerGroupItem(
+    val key: String,
+    val label: String,
+    val count: Int,
+    val kind: LiveDrawerGroupKind,
+    val categoryId: Long? = null,
+    val customGroupId: String? = null,
+)
 
 data class NextEpisodeStreamOption(
     val id: String,
@@ -160,6 +178,9 @@ data class PlayerUiState(
     val showChannelDrawer: Boolean = false,
     val liveDrawerTab: LiveDrawerTab = LiveDrawerTab.CURRENT_GROUP,
     val liveDrawerFavoritesOnly: Boolean = false,
+    val liveDrawerGroups: List<LiveDrawerGroupItem> = emptyList(),
+    val selectedLiveDrawerGroupKey: String = PlayerViewModel.DRAWER_GROUP_ALL,
+    val liveDrawerGroupChannels: List<ChannelEntity> = emptyList(),
     val liveChannels: List<ChannelEntity> = emptyList(),
     val liveFavoriteChannels: List<ChannelEntity> = emptyList(),
     val liveRecentChannels: List<ChannelEntity> = emptyList(),
@@ -215,6 +236,7 @@ class PlayerViewModel @Inject constructor(
     private val warmTabStateStore: WarmTabStateStore,
     private val recentLiveChannelsStore: RecentLiveChannelsStore,
     private val channelAspectRatioStore: ChannelAspectRatioStore,
+    private val liveLineupOrganizerStore: LiveLineupOrganizerStore,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -274,6 +296,7 @@ class PlayerViewModel @Inject constructor(
     private var failoverJob: Job? = null
     private var epgLoadJob: Job? = null
     private var drawerEpgLoadJob: Job? = null
+    private var drawerGroupLoadJob: Job? = null
     private var nextEpisodeJob: Job? = null
     private var nextEpisodePreloadJob: Job? = null
     private var upNextCountdownJob: Job? = null
@@ -608,6 +631,13 @@ class PlayerViewModel @Inject constructor(
         )
         val canReuseLivePlayer = livePiPController.canReuseActiveStream(normalizedRequest)
         val reusedExo = if (canReuseLivePlayer) playerController.getActivePlayer() else null
+        val reusedBadge = if (canReuseLivePlayer) livePiPController.state.value.decodedStreamBadge else null
+        val initialDrawerGroupKey = when {
+            !request.customGroupId.isNullOrBlank() -> LiveLineupOrganizerStore.customGroupKey(request.customGroupId)
+            normalizedRequest.categoryId != null && normalizedRequest.categoryId > 0L ->
+                LiveLineupOrganizerStore.categoryGroupKey(normalizedRequest.categoryId)
+            else -> DRAWER_GROUP_ALL
+        }
 
         _uiState.update {
             it.copy(
@@ -629,7 +659,7 @@ class PlayerViewModel @Inject constructor(
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
                 streamSpecsLine = null,
-                liveStreamSpecsBadge = null,
+                liveStreamSpecsBadge = reusedBadge,
                 aspectRatioMode = resolvedLiveAspect,
                 subtitleDelayMs = 0L,
                 audioDelayMs = playerController.getAudioDelayMs(),
@@ -648,6 +678,7 @@ class PlayerViewModel @Inject constructor(
                 showChannelDrawer = false,
                 liveDrawerTab = LiveDrawerTab.CURRENT_GROUP,
                 liveDrawerFavoritesOnly = false,
+                selectedLiveDrawerGroupKey = initialDrawerGroupKey,
                 liveChannels = channelList,
                 currentLiveGroupLabel = groupLabel,
                 currentLiveChannel = activeChannel,
@@ -1084,6 +1115,7 @@ class PlayerViewModel @Inject constructor(
         cancelPendingSurf()
         val existingIdx = state.liveChannels.indexOfFirst { it.id == channel.id }
         val targetList = when {
+            state.liveDrawerGroupChannels.any { it.id == channel.id } -> state.liveDrawerGroupChannels
             existingIdx >= 0 -> state.liveChannels
             state.liveDrawerTab == LiveDrawerTab.FAVORITES && state.liveFavoriteChannels.any { it.id == channel.id } ->
                 state.liveFavoriteChannels
@@ -1236,23 +1268,103 @@ class PlayerViewModel @Inject constructor(
 
     fun selectLiveDrawerTab(tab: LiveDrawerTab) {
         if (!_uiState.value.isLive) return
+        val groupKey = when (tab) {
+            LiveDrawerTab.FAVORITES -> DRAWER_GROUP_FAVORITES
+            LiveDrawerTab.RECENT -> DRAWER_GROUP_RECENT
+            LiveDrawerTab.CURRENT_GROUP -> _uiState.value.currentLiveChannel?.categoryId
+                ?.takeIf { it > 0L }
+                ?.let { LiveLineupOrganizerStore.categoryGroupKey(it) }
+                ?: DRAWER_GROUP_ALL
+        }
+        selectLiveDrawerGroup(groupKey)
+    }
+
+    fun selectLiveDrawerGroup(groupKey: String) {
+        if (!_uiState.value.isLive) return
+        val cleanKey = groupKey.trim().ifEmpty { DRAWER_GROUP_ALL }
+        val mappedTab = when (cleanKey) {
+            DRAWER_GROUP_FAVORITES -> LiveDrawerTab.FAVORITES
+            DRAWER_GROUP_RECENT -> LiveDrawerTab.RECENT
+            else -> LiveDrawerTab.CURRENT_GROUP
+        }
         _uiState.update {
             it.copy(
-                liveDrawerTab = tab,
-                liveDrawerFavoritesOnly = tab == LiveDrawerTab.FAVORITES,
+                selectedLiveDrawerGroupKey = cleanKey,
+                liveDrawerTab = mappedTab,
+                liveDrawerFavoritesOnly = mappedTab == LiveDrawerTab.FAVORITES,
             )
         }
-        refreshDrawerListsAndNowPlaying()
+        loadDrawerGroupChannelsAndEpg(cleanKey)
     }
 
     private fun refreshDrawerListsAndNowPlaying() {
         drawerEpgLoadJob?.cancel()
         drawerEpgLoadJob = viewModelScope.launch {
-            val activeProfileId = runCatching { vaultRepository.currentSecrets().activeIptvProfileId }.getOrNull()
+            val secrets = runCatching { vaultRepository.currentSecrets() }.getOrNull()
+            val prefs = runCatching { vaultRepository.playbackPrefs.first() }.getOrNull()
+            val activeProfileId = secrets?.activeIptvProfileId
+            val pinnedLower = prefs?.pinnedLiveCategories.orEmpty().mapTo(HashSet()) { it.trim().lowercase() }
+            val organizerState = liveLineupOrganizerStore.currentState()
+            val orderIndexByKey = organizerState.groupOrder
+                .mapIndexed { idx, key -> key to idx }
+                .toMap()
+
             val sources = withContext(Dispatchers.IO) {
                 runCatching { iptvSourceDao.getAllOnce() }.getOrDefault(emptyList())
             }
             val scope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+            val allowedSourceSet = if (scope.useSourceFilter == 1) {
+                if (scope.isEmptyMatch) emptySet() else scope.sourceIds.toSet()
+            } else {
+                null
+            }
+
+            val allCategories = withContext(Dispatchers.IO) {
+                runCatching { categoryDao.getAll().first() }.getOrDefault(emptyList())
+            }
+            val scopedCategories = if (allowedSourceSet == null) {
+                allCategories
+            } else {
+                allCategories.filter { it.sourceId in allowedSourceSet }
+            }
+            val visibleCategoryIds = scopedCategories.filterNot { it.isHidden }.mapTo(HashSet()) { it.id }
+
+            val countsByCat = if (scope.isEmptyMatch) {
+                emptyMap()
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        channelDao.observeCategoryChannelCounts(
+                            useSourceFilter = scope.useSourceFilter,
+                            sourceIds = scope.sourceIds,
+                        ).first()
+                    }.getOrDefault(emptyList()).associate { it.categoryId to it.channelCount }
+                }
+            }
+            val allVisibleCount = if (scope.isEmptyMatch) {
+                0
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        channelDao.observeVisibleChannelCount(
+                            useSourceFilter = scope.useSourceFilter,
+                            sourceIds = scope.sourceIds,
+                        ).first()
+                    }.getOrDefault(0)
+                }
+            }
+            val favCount = if (scope.isEmptyMatch) {
+                0
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        channelDao.observeFavoriteChannelCount(
+                            useSourceFilter = scope.useSourceFilter,
+                            sourceIds = scope.sourceIds,
+                        ).first()
+                    }.getOrDefault(0)
+                }
+            }
             val favorites = if (scope.isEmptyMatch) {
                 emptyList()
             } else {
@@ -1275,30 +1387,229 @@ class PlayerViewModel @Inject constructor(
                 withContext(Dispatchers.IO) {
                     val fetched = runCatching { channelDao.getByIds(recentIds) }.getOrDefault(emptyList())
                     val byId = fetched.associateBy { it.id }
-                    recentIds.mapNotNull { byId[it] }
+                    recentIds.mapNotNull { id ->
+                        val ch = byId[id] ?: return@mapNotNull null
+                        if (allowedSourceSet != null && ch.sourceId !in allowedSourceSet) return@mapNotNull null
+                        ch
+                    }
                 }
             }
-            val activeTab = _uiState.value.liveDrawerTab
-            val effectiveTab = if (activeTab == LiveDrawerTab.RECENT && recents.isEmpty()) {
-                LiveDrawerTab.CURRENT_GROUP
+
+            // Batch hydrate custom group counts
+            val allCustomChannelIds = organizerState.customGroups
+                .asSequence()
+                .flatMap { it.channelIds.asSequence() }
+                .filter { it > 0L }
+                .distinct()
+                .toList()
+            val validCustomById = if (allCustomChannelIds.isEmpty() || scope.isEmptyMatch) {
+                emptyMap()
             } else {
-                activeTab
+                withContext(Dispatchers.IO) {
+                    val fetched = ArrayList<ChannelEntity>()
+                    allCustomChannelIds.chunked(500).forEach { chunk ->
+                        fetched.addAll(runCatching { channelDao.getByIds(chunk) }.getOrDefault(emptyList()))
+                    }
+                    fetched.filter { allowedSourceSet == null || it.sourceId in allowedSourceSet }
+                        .associateBy { it.id }
+                }
+            }
+
+            val customGroupItems = organizerState.customGroups
+                .mapIndexed { idx, group ->
+                    val key = LiveLineupOrganizerStore.customGroupKey(group.id)
+                    val count = group.channelIds.count { it in validCustomById }
+                    val item = LiveDrawerGroupItem(
+                        key = key,
+                        label = group.name,
+                        count = count,
+                        kind = LiveDrawerGroupKind.CUSTOM,
+                        customGroupId = group.id,
+                    )
+                    Triple(orderIndexByKey[key] ?: Int.MAX_VALUE, idx, item)
+                }
+                .sortedWith(compareBy<Triple<Int, Int, LiveDrawerGroupItem>> { it.first }.thenBy { it.second })
+                .map { it.third }
+
+            val providerItems = scopedCategories
+                .filterNot { it.isHidden }
+                .mapIndexed { idx, cat ->
+                    val key = LiveLineupOrganizerStore.categoryGroupKey(cat.id)
+                    val isPinned = cat.name.trim().lowercase() in pinnedLower
+                    val item = LiveDrawerGroupItem(
+                        key = key,
+                        label = cat.name,
+                        count = countsByCat[cat.id] ?: 0,
+                        kind = LiveDrawerGroupKind.PROVIDER_CATEGORY,
+                        categoryId = cat.id,
+                    )
+                    Triple(if (isPinned) 0 else 1, orderIndexByKey[key] ?: (100_000 + idx), item)
+                }
+                .sortedWith(compareBy<Triple<Int, Int, LiveDrawerGroupItem>> { it.first }.thenBy { it.second })
+                .map { it.third }
+
+            val groups = buildList {
+                add(LiveDrawerGroupItem(DRAWER_GROUP_FAVORITES, "Favorites", favCount, LiveDrawerGroupKind.FAVORITES))
+                if (recents.isNotEmpty()) {
+                    add(LiveDrawerGroupItem(DRAWER_GROUP_RECENT, "Recent", recents.size, LiveDrawerGroupKind.RECENT))
+                }
+                addAll(customGroupItems)
+                add(LiveDrawerGroupItem(DRAWER_GROUP_ALL, "All Channels", allVisibleCount, LiveDrawerGroupKind.ALL))
+                addAll(providerItems)
+            }
+
+            val currentSelectedKey = _uiState.value.selectedLiveDrawerGroupKey
+            val resolvedKey = when {
+                groups.any { it.key == currentSelectedKey } -> currentSelectedKey
+                else -> {
+                    val activeCatId = _uiState.value.currentLiveChannel?.categoryId
+                    if (activeCatId != null && activeCatId in visibleCategoryIds) {
+                        LiveLineupOrganizerStore.categoryGroupKey(activeCatId)
+                    } else {
+                        DRAWER_GROUP_ALL
+                    }
+                }
+            }
+            val effectiveTab = when (resolvedKey) {
+                DRAWER_GROUP_FAVORITES -> LiveDrawerTab.FAVORITES
+                DRAWER_GROUP_RECENT -> LiveDrawerTab.RECENT
+                else -> LiveDrawerTab.CURRENT_GROUP
             }
             _uiState.update {
                 it.copy(
                     liveDrawerTab = effectiveTab,
                     liveDrawerFavoritesOnly = effectiveTab == LiveDrawerTab.FAVORITES,
+                    liveDrawerGroups = groups,
+                    selectedLiveDrawerGroupKey = resolvedKey,
                     liveFavoriteChannels = favorites,
                     liveRecentChannels = recents,
                 )
             }
-            val channelsForEpg = when (effectiveTab) {
-                LiveDrawerTab.CURRENT_GROUP -> _uiState.value.liveChannels
-                LiveDrawerTab.FAVORITES -> favorites
-                LiveDrawerTab.RECENT -> recents
-            }.take(MAX_DRAWER_TAB_CHANNELS)
+            loadDrawerGroupChannelsAndEpg(resolvedKey)
+        }
+    }
 
-            val epgIds = channelsForEpg.mapNotNull { it.effectiveEpgChannelId }.distinct()
+    private fun loadDrawerGroupChannelsAndEpg(groupKey: String) {
+        drawerGroupLoadJob?.cancel()
+        drawerGroupLoadJob = viewModelScope.launch {
+            val activeProfileId = runCatching { vaultRepository.currentSecrets().activeIptvProfileId }.getOrNull()
+            val sources = withContext(Dispatchers.IO) {
+                runCatching { iptvSourceDao.getAllOnce() }.getOrDefault(emptyList())
+            }
+            val scope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+            val allowedSourceSet = if (scope.useSourceFilter == 1) {
+                if (scope.isEmptyMatch) emptySet() else scope.sourceIds.toSet()
+            } else {
+                null
+            }
+            val activeChannel = _uiState.value.currentLiveChannel
+
+            val channels: List<ChannelEntity> = when {
+                groupKey == DRAWER_GROUP_FAVORITES -> {
+                    if (scope.isEmptyMatch) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            runCatching {
+                                channelDao.observeVisibleFavorites(
+                                    useSourceFilter = scope.useSourceFilter,
+                                    sourceIds = scope.sourceIds,
+                                    limit = MAX_DRAWER_GROUP_CHANNELS,
+                                ).first()
+                            }.getOrDefault(emptyList())
+                        }
+                    }
+                }
+                groupKey == DRAWER_GROUP_RECENT -> {
+                    val recentIds = withContext(Dispatchers.IO) { recentLiveChannelsStore.recentChannelIds() }
+                    if (recentIds.isEmpty()) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val fetched = runCatching { channelDao.getByIds(recentIds) }.getOrDefault(emptyList())
+                            val byId = fetched.associateBy { it.id }
+                            recentIds.mapNotNull { id ->
+                                val ch = byId[id] ?: return@mapNotNull null
+                                if (allowedSourceSet != null && ch.sourceId !in allowedSourceSet) return@mapNotNull null
+                                ch
+                            }
+                        }
+                    }
+                }
+                groupKey.startsWith("custom:") -> {
+                    val customId = groupKey.removePrefix("custom:")
+                    val group = liveLineupOrganizerStore.getCustomGroup(customId)
+                    if (group == null || group.channelIds.isEmpty() || scope.isEmptyMatch) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val fetched = ArrayList<ChannelEntity>()
+                            group.channelIds.chunked(500).forEach { chunk ->
+                                fetched.addAll(runCatching { channelDao.getByIds(chunk) }.getOrDefault(emptyList()))
+                            }
+                            val byId = fetched
+                                .filter { allowedSourceSet == null || it.sourceId in allowedSourceSet }
+                                .associateBy { it.id }
+                            group.channelIds.mapNotNull { byId[it] }.take(MAX_DRAWER_GROUP_CHANNELS)
+                        }
+                    }
+                }
+                groupKey.startsWith("cat:") -> {
+                    val catId = groupKey.removePrefix("cat:").toLongOrNull()
+                    if (catId == null || catId <= 0L || scope.isEmptyMatch) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val loaded = runCatching {
+                                channelDao.observeVisibleByCategory(
+                                    categoryId = catId,
+                                    useSourceFilter = scope.useSourceFilter,
+                                    sourceIds = scope.sourceIds,
+                                    limit = MAX_DRAWER_GROUP_CHANNELS,
+                                ).first()
+                            }.getOrDefault(emptyList())
+                            if (activeChannel != null &&
+                                activeChannel.categoryId == catId &&
+                                loaded.none { it.id == activeChannel.id }
+                            ) {
+                                listOf(activeChannel) + loaded
+                            } else {
+                                loaded
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    if (scope.isEmptyMatch) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            val loaded = runCatching {
+                                channelDao.observeVisibleAllCapped(
+                                    useSourceFilter = scope.useSourceFilter,
+                                    sourceIds = scope.sourceIds,
+                                    limit = MAX_DRAWER_GROUP_CHANNELS,
+                                ).first()
+                            }.getOrDefault(emptyList())
+                            if (activeChannel != null && loaded.none { it.id == activeChannel.id }) {
+                                listOf(activeChannel) + loaded
+                            } else {
+                                loaded
+                            }
+                        }
+                    }
+                }
+            }
+
+            _uiState.update { state ->
+                if (state.selectedLiveDrawerGroupKey != groupKey) {
+                    state
+                } else {
+                    state.copy(liveDrawerGroupChannels = channels)
+                }
+            }
+
+            val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
             if (epgIds.isEmpty()) return@launch
             val nowMs = System.currentTimeMillis()
             val programsByEpgId = withContext(Dispatchers.IO) {
@@ -1311,7 +1622,7 @@ class PlayerViewModel @Inject constructor(
                 }.getOrDefault(emptyMap())
             }
             val resolved = FastGuideNowPlayingResolver.resolve(
-                channels = channelsForEpg,
+                channels = channels,
                 programsByEpgId = programsByEpgId,
                 nowMs = nowMs,
             )
@@ -2969,6 +3280,7 @@ class PlayerViewModel @Inject constructor(
     ) {
         epgLoadJob?.cancel()
         drawerEpgLoadJob?.cancel()
+        drawerGroupLoadJob?.cancel()
         val displayNumber = channel.effectiveChannelNumber ?: (displayIndex + 1)
         val epgId = channel.effectiveEpgChannelId
         if (epgId == null) {
@@ -3012,7 +3324,7 @@ class PlayerViewModel @Inject constructor(
                     currentLiveInfo = LiveChannelProgramSummary(
                         channel = channel,
                         displayNumber = displayNumber,
-                        currentTitle = active?.title ?: "No guide data",
+                        currentTitle = active?.title ?: "Live Broadcast",
                         currentTimeRange = active?.let { prog ->
                             EpgQueryHelper.formatClockRange(prog.startEpoch, prog.endEpoch)
                         },
@@ -3065,6 +3377,7 @@ class PlayerViewModel @Inject constructor(
         failoverJob?.cancel()
         epgLoadJob?.cancel()
         drawerEpgLoadJob?.cancel()
+        drawerGroupLoadJob?.cancel()
         nextEpisodeJob?.cancel()
         nextEpisodePreloadJob?.cancel()
         upNextCountdownJob?.cancel()
@@ -3160,8 +3473,12 @@ class PlayerViewModel @Inject constructor(
     }
 
     companion object {
+        const val DRAWER_GROUP_FAVORITES = "favorites"
+        const val DRAWER_GROUP_RECENT = "recent"
+        const val DRAWER_GROUP_ALL = "all"
         private const val MAX_ZAP_ORDER_WINDOW = 120
         private const val MAX_DRAWER_TAB_CHANNELS = 250
+        private const val MAX_DRAWER_GROUP_CHANNELS = 300
         private const val LIVE_SURF_DEBOUNCE_MS = 450L
         private const val NO_PREVIOUS_CHANNEL_TOAST_MS = 1_500L
         private const val POSITION_POLL_INTERVAL_MS = 1_000L
