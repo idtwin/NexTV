@@ -304,6 +304,13 @@ fun PlayerScreen(
     }
 
     var playerHasFocus by remember { mutableStateOf(false) }
+    var isHudControlFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(uiMode) {
+        if (uiMode != PlayerUiMode.HUD_VISIBLE) {
+            isHudControlFocused = false
+        }
+    }
 
     val requestFocusForCurrentMode: suspend () -> Unit = {
         val target = when (uiMode) {
@@ -608,6 +615,21 @@ fun PlayerScreen(
                     ),
                     key = playerKey,
                 )
+                if (uiMode == PlayerUiMode.HUD_VISIBLE &&
+                    !isHudControlFocused &&
+                    (playerKey == PlayerKey.DPAD_CENTER || playerKey == PlayerKey.ENTER)
+                ) {
+                    val target = if (!uiState.isLive && focusedHudTarget == HudFocusTarget.TIMELINE_SCRUBBER) {
+                        scrubberFocusRequester
+                    } else {
+                        hudPlayPauseRequester
+                    }
+                    runCatching { target.requestFocus() }
+                    hudInteractionTick += 1
+                    hudFocusRequestSerial += 1
+                    handledKeyDowns.add(keyEvent.key)
+                    return@onPreviewKeyEvent true
+                }
                 val consumed = performAction(action, keyEvent.key, isRepeat)
                 if (consumed) {
                     handledKeyDowns.add(keyEvent.key)
@@ -615,15 +637,17 @@ fun PlayerScreen(
                 consumed
             },
     ) {
-        // Non-focusable anchor active only while HUD & overlays are hidden so D-pad events never fight HUD buttons.
+        // Non-focusable anchor active while HUD & overlays are hidden, and briefly as a bridge while
+        // AnimatedVisibility composes CinematicPlayerHud so focus never drops out of PlayerScreen.
         Box(
             modifier = Modifier
                 .size(1.dp)
                 .focusRequester(hiddenSurfaceFocusRequester)
                 .focusProperties {
-                    canFocus = uiMode == PlayerUiMode.HUD_HIDDEN &&
+                    canFocus = (uiMode == PlayerUiMode.HUD_HIDDEN &&
                         !uiState.showUpNextCard &&
-                        uiState.activeSkipSegment == null
+                        uiState.activeSkipSegment == null) ||
+                        (uiMode == PlayerUiMode.HUD_VISIBLE && !isHudControlFocused)
                 }
                 .focusable(),
         )
@@ -791,11 +815,13 @@ fun PlayerScreen(
             CinematicPlayerHud(
                 uiState = uiState,
                 hudInteractable = isChromeAllowed && uiMode == PlayerUiMode.HUD_VISIBLE,
+                hudFocusRequestSerial = hudFocusRequestSerial,
                 scrubberFocusRequester = scrubberFocusRequester,
                 playPauseFocusRequester = hudPlayPauseRequester,
                 seekPreviewPositionMs = seekPreviewPositionMs,
                 seekDirection = if (isSeekPreviewing) seekDirection else 0,
                 onFocusTargetChanged = { target -> focusedHudTarget = target },
+                onHudFocusChanged = { focused -> isHudControlFocused = focused },
                 onInteract = { hudInteractionTick += 1 },
                 onTogglePlayPause = {
                     viewModel.togglePlayPause()

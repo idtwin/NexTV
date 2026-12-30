@@ -316,9 +316,11 @@ fun NexTVShell(
 
     LaunchedEffect(focusContentTrigger) {
         if (focusContentTrigger > 0) {
+            if (activePlaybackRequest != null) return@LaunchedEffect
             try {
                 for (attempt in 0 until 10) {
                     withFrameNanos { }
+                    if (activePlaybackRequest != null) break
                     if (isDetailRoute && isContentFocused && !isRestoringFromPlayback) break
                     val target = if (isDetailRoute) {
                         detailContentFocusRequester

@@ -48,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -95,11 +96,13 @@ import kotlin.math.roundToInt
 internal fun CinematicPlayerHud(
     uiState: PlayerUiState,
     hudInteractable: Boolean,
+    hudFocusRequestSerial: Int = 0,
     scrubberFocusRequester: FocusRequester,
     playPauseFocusRequester: FocusRequester,
     seekPreviewPositionMs: Long? = null,
     seekDirection: Int = 0,
     onFocusTargetChanged: (HudFocusTarget) -> Unit,
+    onHudFocusChanged: (Boolean) -> Unit = {},
     onInteract: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekBack: () -> Unit,
@@ -116,10 +119,21 @@ internal fun CinematicPlayerHud(
 ) {
     val clockFormatter = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault()) }
     var currentTime by remember { mutableStateOf(LocalTime.now()) }
+    val audioCcRequester = remember { FocusRequester() }
+    val aspectRequester = remember { FocusRequester() }
     LaunchedEffect(Unit) {
         while (isActive) {
             currentTime = LocalTime.now()
             delay(CLOCK_REFRESH_MS)
+        }
+    }
+    LaunchedEffect(hudInteractable, hudFocusRequestSerial) {
+        if (hudInteractable && uiState.isLive) {
+            for (attempt in 0 until 4) {
+                withFrameNanos { }
+                val landed = runCatching { playPauseFocusRequester.requestFocus() }.getOrElse { false }
+                if (landed) break
+            }
         }
     }
 
@@ -280,7 +294,8 @@ internal fun CinematicPlayerHud(
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .background(CinematicGlassTokens.GlassBottomScrim)
-                .padding(start = 42.dp, end = 42.dp, top = 56.dp, bottom = 28.dp),
+                .padding(start = 42.dp, end = 42.dp, top = 56.dp, bottom = 28.dp)
+                .onFocusChanged { onHudFocusChanged(it.hasFocus) },
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             if (uiState.isLive) {
@@ -321,6 +336,12 @@ internal fun CinematicPlayerHud(
                         height = 38.dp,
                         modifier = Modifier
                             .focusRequester(playPauseFocusRequester)
+                            .focusProperties {
+                                left = FocusRequester.Cancel
+                                right = audioCcRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                            }
                             .onFocusChanged {
                                 if (it.isFocused) {
                                     onFocusTargetChanged(HudFocusTarget.PLAY_PAUSE)
@@ -334,12 +355,20 @@ internal fun CinematicPlayerHud(
                         label = "Audio / CC",
                         icon = Icons.Rounded.GraphicEq,
                         height = 38.dp,
-                        modifier = Modifier.onFocusChanged {
-                            if (it.isFocused) {
-                                onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
-                                onInteract()
+                        modifier = Modifier
+                            .focusRequester(audioCcRequester)
+                            .focusProperties {
+                                left = playPauseFocusRequester
+                                right = aspectRequester
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
                             }
-                        },
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
                         onClick = onOpenAudioSheet,
                     )
 
@@ -347,12 +376,20 @@ internal fun CinematicPlayerHud(
                         label = aspectLabel,
                         icon = Icons.Rounded.AspectRatio,
                         height = 38.dp,
-                        modifier = Modifier.onFocusChanged {
-                            if (it.isFocused) {
-                                onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
-                                onInteract()
+                        modifier = Modifier
+                            .focusRequester(aspectRequester)
+                            .focusProperties {
+                                left = audioCcRequester
+                                right = FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = FocusRequester.Cancel
                             }
-                        },
+                            .onFocusChanged {
+                                if (it.isFocused) {
+                                    onFocusTargetChanged(HudFocusTarget.ACTION_ROW)
+                                    onInteract()
+                                }
+                            },
                         onClick = onCycleAspectRatio,
                     )
                 }

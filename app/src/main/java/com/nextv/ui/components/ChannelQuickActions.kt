@@ -401,8 +401,9 @@ fun ChannelBackupPickerDialog(
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
+                                                val baseGroup = candidate.groupName ?: "Live TV"
                                                 Text(
-                                                    text = candidate.groupName ?: "Live TV",
+                                                    text = if (candidate.isHiddenCategory) "$baseGroup · Hidden group" else baseGroup,
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = ObsidianSettingsTokens.HelperText,
                                                     maxLines = 1,

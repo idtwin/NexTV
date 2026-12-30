@@ -211,4 +211,33 @@ class LivePiPControllerTest {
         controller.stopAndRelease()
         assertEquals(null, controller.state.value.decodedStreamBadge)
     }
+
+    @Test
+    fun startOrSwapPiP_whileFullscreen_isStrictNoOp_andOkWakesHudWithoutMinimizing() {
+        val backend = FakeLivePlayerBackend().apply { active = true }
+        val controller = LivePiPController(backend)
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+        val ch2 = channelRequest(2L, "Sports 4K", "https://live.example.invalid/2.m3u8")
+
+        controller.enterFullscreen(ch1)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertEquals(null, controller.activePlayer.value)
+
+        // Pressing OK in fullscreen must only wake the HUD, never trigger minimize/ExitPlayer.
+        val okAction = PlayerKeyRouter.route(
+            context = PlayerKeyContext(mode = PlayerUiMode.HUD_HIDDEN, isLive = true),
+            key = PlayerKey.DPAD_CENTER,
+        )
+        assertEquals(PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE), okAction)
+
+        // Even if a stale background callback invokes startOrSwapPiP while fullscreen is active,
+        // LivePiPController refuses to shrink into EPG_PIP or expose activePlayer.
+        controller.startOrSwapPiP(ch1)
+        controller.startOrSwapPiP(ch2)
+        assertEquals(LivePiPMode.FULLSCREEN, controller.state.value.mode)
+        assertFalse(controller.state.value.isEpgPipActive)
+        assertEquals(1L, controller.state.value.channelId)
+        assertEquals(null, controller.activePlayer.value)
+        assertEquals(0, backend.releaseCount)
+    }
 }

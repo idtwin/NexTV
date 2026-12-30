@@ -100,6 +100,7 @@ import com.nextv.ui.components.AssignEpgGuideDialog
 import com.nextv.ui.components.ChannelBackupPickerDialog
 import com.nextv.ui.components.ChannelQuickActionTarget
 import com.nextv.ui.components.ChannelQuickActionsSheet
+import com.nextv.ui.components.LocalIsPlayerOverlayActive
 import com.nextv.ui.components.LocalIsTabActive
 import com.nextv.ui.components.LocalPlaybackReturnTick
 import com.nextv.ui.components.LocalTopStatusBarEndClearance
@@ -145,6 +146,22 @@ private data class StageFocusInfo(
     val row: LiveTvChannelRowUi,
     val focusedCell: EpgProgramCell? = null,
 )
+
+object LiveTvGroupsRailFocusPolicy {
+    fun isBackgroundFocusable(
+        isGroupsRailOpen: Boolean,
+        isPlayerOverlayActive: Boolean = false,
+    ): Boolean = !isGroupsRailOpen && !isPlayerOverlayActive
+
+    fun resolveTargetGroupIndex(
+        categories: List<LiveTvCategoryItem>,
+        selectedCategoryId: Long,
+    ): Int {
+        if (categories.isEmpty()) return -1
+        val selectedIdx = categories.indexOfFirst { it.id == selectedCategoryId }
+        return if (selectedIdx >= 0) selectedIdx else 0
+    }
+}
 
 internal fun resolveLiveTvEntryChannelId(
     channels: List<LiveTvChannelRowUi>,
@@ -207,6 +224,7 @@ fun LiveTvScreen(
         parentEndPaddingDp = 20.dp,
     )
     val isTabActive = LocalIsTabActive.current
+    val isPlayerOverlayActive = LocalIsPlayerOverlayActive.current
     val playbackReturnTick = LocalPlaybackReturnTick.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
@@ -440,6 +458,7 @@ fun LiveTvScreen(
         val restoreId = stageFocus?.row?.channel?.id ?: uiState.channels.firstOrNull()?.channel?.id
         coroutineScope.launch {
             withFrameNanos { }
+            withFrameNanos { }
             runCatching {
                 if (restoreId != null) rowRequesters[restoreId]?.requestFocus()
                 else groupsButtonRequester.requestFocus()
@@ -447,6 +466,10 @@ fun LiveTvScreen(
         }
     }
 
+    val backgroundCanFocus = LiveTvGroupsRailFocusPolicy.isBackgroundFocusable(
+        isGroupsRailOpen = isGroupsRailOpen,
+        isPlayerOverlayActive = isPlayerOverlayActive,
+    )
     val activeStageRow = stageFocus?.row ?: uiState.channels.firstOrNull()
     val focusedCell = stageFocus?.focusedCell
 
@@ -458,6 +481,7 @@ fun LiveTvScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .focusProperties { canFocus = backgroundCanFocus }
                 .padding(end = headerEndPadding.coerceAtMost(20.dp)),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -549,6 +573,7 @@ fun LiveTvScreen(
                             modifier = Modifier
                                 .focusRequester(clearSearchRequester)
                                 .focusProperties {
+                                    canFocus = backgroundCanFocus
                                     left = railFocusRequester
                                     right = groupsButtonRequester
                                     down = pipBoxRequester
@@ -566,6 +591,7 @@ fun LiveTvScreen(
                         modifier = Modifier
                             .focusRequester(groupsButtonRequester)
                             .focusProperties {
+                                canFocus = backgroundCanFocus
                                 left = if (uiState.searchQuery.isNotBlank() || uiState.alphaJumpLetter != null) clearSearchRequester else railFocusRequester
                                 right = searchButtonRequester
                                 down = pipBoxRequester
@@ -579,6 +605,7 @@ fun LiveTvScreen(
                         modifier = Modifier
                             .focusRequester(searchButtonRequester)
                             .focusProperties {
+                                canFocus = backgroundCanFocus
                                 left = groupsButtonRequester
                                 right = if (showAlphaRail) alphaRailTopJumpRequester else FocusRequester.Cancel
                                 down = pipBoxRequester
@@ -592,6 +619,8 @@ fun LiveTvScreen(
             TheaterPreviewStage(
                 pipState = livePiPState,
                 pipPlayer = livePiPPlayer,
+                isPlayerOverlayActive = isPlayerOverlayActive,
+                canFocus = backgroundCanFocus,
                 stageRow = activeStageRow,
                 focusedCell = focusedCell,
                 pipRequester = pipBoxRequester,
@@ -600,6 +629,7 @@ fun LiveTvScreen(
                 downRequester = entryChannelId?.let { rowRequesters[it] }
                     ?: uiState.channels.firstOrNull()?.let { rowRequesters[it.channel.id] },
                 onPipClick = {
+                    if (isPlayerOverlayActive) return@TheaterPreviewStage
                     val activePipReq = livePiPState.activeRequest
                     if (livePiPState.isEpgPipActive && activePipReq != null) {
                         launchLiveFullscreen(activePipReq)
@@ -666,7 +696,9 @@ fun LiveTvScreen(
                                 ObsidianTheaterHeaderPill(
                                     label = if (uiState.searchQuery.isNotBlank()) "Clear Search" else "Open Groups",
                                     icon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
-                                    modifier = Modifier.focusRequester(contentFocusRequester),
+                                    modifier = Modifier
+                                        .focusRequester(contentFocusRequester)
+                                        .focusProperties { canFocus = backgroundCanFocus },
                                     onClick = {
                                         if (uiState.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
                                         else isGroupsRailOpen = true
@@ -699,6 +731,7 @@ fun LiveTvScreen(
                                 row = row,
                                 timeline = uiState.timelineWindow,
                                 isPreviewing = isPreviewing,
+                                canFocus = backgroundCanFocus,
                                 entryRequester = if (isEntryTarget) contentFocusRequester else null,
                                 channelRequester = rowReq,
                                 upRequester = if (index == 0) pipBoxRequester else null,
@@ -714,6 +747,7 @@ fun LiveTvScreen(
                                     )
                                 },
                                 onLivePrimaryAction = {
+                                    if (isPlayerOverlayActive) return@LiveTheaterChannelRow
                                     when (LiveTvOkActionPolicy.resolve(livePiPState, row.channel.id)) {
                                         LiveTvOkAction.EXPAND_FULLSCREEN -> launchLiveFullscreen(row.playbackRequest)
                                         LiveTvOkAction.PREVIEW_IN_PIP -> {
@@ -798,6 +832,7 @@ fun LiveTvScreen(
                                     runCatching { rowRequesters[targetId]?.requestFocus() }
                                 }
                             },
+                            canFocus = backgroundCanFocus,
                             modifier = Modifier
                                 .align(Alignment.CenterEnd)
                                 .padding(vertical = 4.dp),
@@ -849,6 +884,7 @@ fun LiveTvScreen(
                     isGroupsRailOpen = false
                     val restoreId = stageFocus?.row?.channel?.id ?: uiState.channels.firstOrNull()?.channel?.id
                     coroutineScope.launch {
+                        withFrameNanos { }
                         withFrameNanos { }
                         runCatching {
                             if (restoreId != null) rowRequesters[restoreId]?.requestFocus()
@@ -1077,6 +1113,8 @@ private fun ObsidianTheaterHeaderPill(
 private fun TheaterPreviewStage(
     pipState: LivePiPState,
     pipPlayer: ExoPlayer?,
+    isPlayerOverlayActive: Boolean,
+    canFocus: Boolean,
     stageRow: LiveTvChannelRowUi?,
     focusedCell: EpgProgramCell?,
     pipRequester: FocusRequester,
@@ -1118,6 +1156,7 @@ private fun TheaterPreviewStage(
                     spread = 6.dp,
                 )
                 .focusProperties {
+                    this.canFocus = canFocus
                     left = leftRequester
                     right = FocusRequester.Cancel
                     up = upRequester
@@ -1144,7 +1183,7 @@ private fun TheaterPreviewStage(
                     .background(Color(0xFF0A0C10)),
                 contentAlignment = Alignment.Center,
             ) {
-                if (isPipLive && pipPlayer != null) {
+                if (isPipLive && pipPlayer != null && !isPlayerOverlayActive) {
                     ContentFrame(
                         player = pipPlayer,
                         modifier = Modifier.fillMaxSize(),
@@ -1465,6 +1504,7 @@ private fun LiveTheaterChannelRow(
     row: LiveTvChannelRowUi,
     timeline: EpgTimelineWindow,
     isPreviewing: Boolean,
+    canFocus: Boolean,
     entryRequester: FocusRequester?,
     channelRequester: FocusRequester,
     upRequester: FocusRequester?,
@@ -1511,6 +1551,7 @@ private fun LiveTheaterChannelRow(
                     }
                 }
                 .focusProperties {
+                    this.canFocus = canFocus
                     left = FocusRequester.Cancel
                     if (upRequester != null) up = upRequester
                     if (firstTimelineRequester != null) right = firstTimelineRequester
@@ -1643,6 +1684,7 @@ private fun LiveTheaterChannelRow(
                         .fillMaxWidth()
                         .fillMaxHeight()
                         .focusProperties {
+                            this.canFocus = canFocus
                             left = channelRequester
                             if (upRequester != null) up = upRequester
                             if (rightEdgeRequester != null) right = rightEdgeRequester
@@ -1706,6 +1748,7 @@ private fun LiveTheaterChannelRow(
                             .fillMaxHeight()
                             .focusRequester(cellRequesters[cellIdx])
                             .focusProperties {
+                                this.canFocus = canFocus
                                 left = if (cellIdx == 0) channelRequester else cellRequesters[cellIdx - 1]
                                 right = when {
                                     cellIdx < cellRequesters.lastIndex -> cellRequesters[cellIdx + 1]
@@ -1803,6 +1846,14 @@ private fun GroupsSlideOverRail(
     onDismiss: () -> Unit,
 ) {
     var entered by remember { mutableStateOf(false) }
+    var railHasFocus by remember { mutableStateOf(false) }
+    val groupListState = rememberLazyListState()
+    val targetGroupIndex = remember(categories, selectedCategoryId) {
+        LiveTvGroupsRailFocusPolicy.resolveTargetGroupIndex(
+            categories = categories,
+            selectedCategoryId = selectedCategoryId,
+        )
+    }
     val offsetX by animateDpAsState(
         targetValue = if (entered) 0.dp else (-260).dp,
         animationSpec = tween(durationMillis = 160),
@@ -1811,9 +1862,20 @@ private fun GroupsSlideOverRail(
 
     LaunchedEffect(Unit) {
         entered = true
-        withFrameNanos { }
-        withFrameNanos { }
-        runCatching { entryRequester.requestFocus() }
+        if (targetGroupIndex >= 0) {
+            runCatching { groupListState.scrollToItem(targetGroupIndex) }
+        }
+        val primaryTarget = if (targetGroupIndex >= 0) entryRequester else manageButtonRequester
+        for (attempt in 0 until 6) {
+            withFrameNanos { }
+            if (attempt == 0) withFrameNanos { }
+            val landed = runCatching { primaryTarget.requestFocus() }.getOrElse { false }
+            if (landed && (railHasFocus || attempt >= 2)) break
+            delay(24L)
+        }
+        if (!railHasFocus) {
+            runCatching { manageButtonRequester.requestFocus() }
+        }
     }
 
     Box(
@@ -1832,6 +1894,7 @@ private fun GroupsSlideOverRail(
                 .clip(drawerShape)
                 .background(Color(0xF5101216))
                 .border(1.dp, TheaterBorder, drawerShape)
+                .onFocusChanged { railHasFocus = it.hasFocus }
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 12.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1859,6 +1922,7 @@ private fun GroupsSlideOverRail(
             }
 
             LazyColumn(
+                state = groupListState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
@@ -1871,7 +1935,8 @@ private fun GroupsSlideOverRail(
                     },
                 ) { index, cat ->
                     val isSelected = cat.id == selectedCategoryId
-                    val isFocusTarget = isSelected || (categories.none { it.id == selectedCategoryId } && index == 0)
+                    val isFocusTarget = index == targetGroupIndex
+                    val isLastItem = index == categories.lastIndex
                     val shape = RoundedCornerShape(9.dp)
 
                     Surface(
@@ -1891,6 +1956,12 @@ private fun GroupsSlideOverRail(
                                             onDismiss()
                                             true
                                         }
+                                        Key.DirectionDown -> if (isLastItem) {
+                                            runCatching { manageButtonRequester.requestFocus() }
+                                            true
+                                        } else {
+                                            false
+                                        }
                                         else -> false
                                     }
                                 } else {
@@ -1900,6 +1971,7 @@ private fun GroupsSlideOverRail(
                             .focusProperties {
                                 left = leftExitRequester
                                 right = FocusRequester.Cancel
+                                if (isLastItem) down = manageButtonRequester
                             }
                             .tvLongPressAndMenu(onTrigger = { onLongPressCategory(cat) }),
                         shape = ClickableSurfaceDefaults.shape(shape = shape),
@@ -2001,6 +2073,7 @@ private fun GroupsSlideOverRail(
                     .focusProperties {
                         left = leftExitRequester
                         right = FocusRequester.Cancel
+                        down = FocusRequester.Cancel
                     },
                 shape = ClickableSurfaceDefaults.shape(shape = manageShape),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),

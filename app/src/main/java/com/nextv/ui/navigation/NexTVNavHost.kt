@@ -246,7 +246,7 @@ fun NexTVNavHost(
             content = {
                 visitedRoutes.forEach { route ->
                     key(route) {
-                        val isTabActive = tabHostState.isTabActive(
+                        val isTabActive = !parentIsPlayerOverlayActive && tabHostState.isTabActive(
                             route = route,
                             hasSecondaryOverlay = hasSecondaryOverlay,
                         )
@@ -305,7 +305,7 @@ fun NexTVNavHost(
                 }
             },
         ) { measurables, constraints ->
-            val activeMeasurable = if (hasSecondaryOverlay) {
+            val activeMeasurable = if (hasSecondaryOverlay || parentIsPlayerOverlayActive) {
                 null
             } else {
                 measurables.firstOrNull { it.layoutId == activeTopLevelRoute }
@@ -326,7 +326,7 @@ fun NexTVNavHost(
             popExitTransition = { fadeOut(animationSpec = tween(durationMillis = 80)) },
             modifier = Modifier
                 .fillMaxSize()
-                .focusProperties { canFocus = hasSecondaryOverlay },
+                .focusProperties { canFocus = hasSecondaryOverlay && !parentIsPlayerOverlayActive },
         ) {
             composable<SecondaryIdleRoute> {
                 // Intentionally empty; retained top-level tab shows directly beneath.

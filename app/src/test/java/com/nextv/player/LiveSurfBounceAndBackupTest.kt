@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.nextv.data.cache.ChannelAspectMode
+import com.nextv.data.cache.ChannelAspectRatioStore
 import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
@@ -197,5 +199,81 @@ class LiveSurfBounceAndBackupTest {
             categoryNamesById = categoryNames,
         )
         assertTrue(emptyBackups.isEmpty())
+    }
+
+    @Test
+    fun findBackup_searchesHiddenCategories_excludesFailedAndHiddenChannel_andRanksVisibleFirst() = runBlocking {
+        val sourceId = database.iptvSourceDao().insert(
+            IptvSourceEntity(name = "Mock", type = "XTREAM", serverUrl = "https://mock.invalid", createdAtEpoch = 1L),
+        )
+        val visibleSports = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "vs", name = "US Sports", type = "LIVE", isHidden = false),
+        )
+        val hiddenBackupCat = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "hs", name = "UK Sports Backup", type = "LIVE", isHidden = true),
+        )
+        val hiddenBackupAlt = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "hb", name = "RAW Feeds", type = "LIVE", isHidden = true),
+        )
+        val ids = database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(sourceId = sourceId, categoryId = visibleSports, externalId = "f1", name = "US | ESPN HD", streamUrl = "https://x.invalid/failed.ts"),
+                ChannelEntity(sourceId = sourceId, categoryId = hiddenBackupCat, externalId = "h1", name = "UK: ESPN 4K", streamUrl = "https://x.invalid/hidden4k.ts"),
+                ChannelEntity(sourceId = sourceId, categoryId = visibleSports, externalId = "v1", name = "VIP | ESPN HD", streamUrl = "https://x.invalid/visiblehd.ts"),
+                ChannelEntity(sourceId = sourceId, categoryId = hiddenBackupAlt, externalId = "h2", name = "ESPN FHD", streamUrl = "https://x.invalid/hiddenfhd.ts"),
+                ChannelEntity(sourceId = sourceId, categoryId = hiddenBackupCat, externalId = "dead", name = "ESPN 4K", isHidden = true, streamUrl = "https://x.invalid/dead.ts"),
+            ),
+        )
+        val failed = database.channelDao().getById(ids[0])!!
+        val categoryNames = mapOf(
+            visibleSports to "US Sports",
+            hiddenBackupCat to "UK Sports Backup",
+            hiddenBackupAlt to "RAW Feeds",
+        )
+        val hiddenCategoryIds = setOf(hiddenBackupCat, hiddenBackupAlt)
+
+        val backups = ChannelBackupFinder.findBackups(
+            targetChannel = failed,
+            channelDao = database.channelDao(),
+            categoryNamesById = categoryNames,
+            hiddenCategoryIds = hiddenCategoryIds,
+        )
+
+        // Excludes failed channel (ids[0]) and individually hidden dead channel (ids[4]).
+        // Includes mirrors from hidden categories, ranking visible category ahead of hidden,
+        // and 4K ahead of FHD inside hidden categories.
+        assertEquals(listOf(ids[2], ids[1], ids[3]), backups.map { it.channel.id })
+        assertEquals(listOf(false, true, true), backups.map { it.isHiddenCategory })
+        assertEquals(listOf("US Sports", "UK Sports Backup", "RAW Feeds"), backups.map { it.groupName })
+    }
+
+    @Test
+    fun liveFullscreenOkAndBackSequence_andFitFillPersistence() {
+        val hiddenLive = PlayerKeyContext(mode = PlayerUiMode.HUD_HIDDEN, isLive = true)
+        val visibleLive = PlayerKeyContext(
+            mode = PlayerUiMode.HUD_VISIBLE,
+            isLive = true,
+            focusedHudTarget = HudFocusTarget.PLAY_PAUSE,
+        )
+
+        // OK wakes minimal HUD (never ExitPlayer / minimize), Back #1 hides HUD, Back #2 exits to Mini PiP.
+        assertEquals(PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE), PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_CENTER))
+        assertEquals(PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE), PlayerKeyRouter.route(hiddenLive, PlayerKey.ENTER))
+        assertEquals(PlayerKeyAction.HideHud, PlayerKeyRouter.route(visibleLive, PlayerKey.BACK))
+        assertEquals(PlayerKeyAction.ExitPlayer, PlayerKeyRouter.route(hiddenLive, PlayerKey.BACK))
+
+        // Fit / Fill override persists atomically across store reloads.
+        val storeFile = File(tempFolder.newFolder("aspect"), ChannelAspectRatioStore.FILE_NAME)
+        val json = Json { ignoreUnknownKeys = true }
+        val writer = ChannelAspectRatioStore(storeFile = storeFile, json = json)
+        assertNull(writer.getMode(42L))
+
+        writer.setMode(42L, ChannelAspectMode.FILL)
+        val reloaded1 = ChannelAspectRatioStore(storeFile = storeFile, json = json)
+        assertEquals(ChannelAspectMode.FILL, reloaded1.getMode(42L))
+
+        reloaded1.setMode(42L, ChannelAspectMode.FIT)
+        val reloaded2 = ChannelAspectRatioStore(storeFile = storeFile, json = json)
+        assertEquals(ChannelAspectMode.FIT, reloaded2.getMode(42L))
     }
 }

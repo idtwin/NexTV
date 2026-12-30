@@ -1228,10 +1228,12 @@ class LiveTvViewModel internal constructor(
         withContext(Dispatchers.IO) {
             val meta = latestMetaSnapshot
             val categoryNamesById = meta.rawCategories.associate { it.id to it.name }
+            val hiddenCategoryIds = meta.rawCategories.filter { it.isHidden }.mapTo(HashSet()) { it.id }
             ChannelBackupFinder.findBackups(
                 targetChannel = channel,
                 channelDao = channelDao,
                 categoryNamesById = categoryNamesById,
+                hiddenCategoryIds = hiddenCategoryIds,
                 useSourceFilter = meta.sqlScope.useSourceFilter,
                 sourceIds = meta.sqlScope.sourceIds,
             )

@@ -78,6 +78,7 @@ fun ChannelFastJumpRail(
     onJumpToTopAndFilter: () -> Unit,
     onJumpToBucket: (Int) -> Unit,
     onExitToChannelList: (Int?) -> Unit,
+    canFocus: Boolean = true,
     modifier: Modifier = Modifier,
 ) {
     val populated = remember(alphaIndex) { alphaIndex.enabledBuckets }
@@ -125,6 +126,7 @@ fun ChannelFastJumpRail(
                     if (populated.isEmpty()) Modifier.focusRequester(entryRequester) else Modifier,
                 )
                 .focusProperties {
+                    this.canFocus = canFocus
                     up = upFocusRequester
                     right = FocusRequester.Cancel
                 }
@@ -206,6 +208,7 @@ fun ChannelFastJumpRail(
                                 if (isEntry) Modifier.focusRequester(entryRequester) else Modifier,
                             )
                             .focusProperties {
+                                this.canFocus = canFocus
                                 if (index == 0) up = topJumpRequester
                                 right = FocusRequester.Cancel
                                 if (index == populated.lastIndex) down = FocusRequester.Cancel

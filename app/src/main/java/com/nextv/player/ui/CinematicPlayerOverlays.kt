@@ -50,8 +50,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -130,6 +132,12 @@ internal fun CinematicChannelDrawer(
         }
     }
     val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    val tabRequesters = remember { LiveDrawerTab.entries.associateWith { FocusRequester() } }
+    val firstRowRequester = remember { FocusRequester() }
+    val activeTabRequester = tabRequesters[effectiveTab] ?: tabRequesters.getValue(LiveDrawerTab.CURRENT_GROUP)
+    var isTabStripFocused by remember { mutableStateOf(false) }
+
     val activeIdx = remember(displayed, activeChannelId) {
         displayed.indexOfFirst { it.id == activeChannelId }.coerceAtLeast(0)
     }
@@ -149,13 +157,22 @@ internal fun CinematicChannelDrawer(
 
     LaunchedEffect(Unit) {
         entered = true
+        if (displayed.isNotEmpty()) {
+            runCatching { listState.scrollToItem(activeIdx) }
+        }
         withFrameNanos { }
-        runCatching { drawerActiveRequester.requestFocus() }
+        withFrameNanos { }
+        val primaryTarget = if (displayed.isNotEmpty()) drawerActiveRequester else activeTabRequester
+        runCatching { primaryTarget.requestFocus() }
     }
 
-    LaunchedEffect(effectiveTab, displayed.size, activeIdx) {
+    LaunchedEffect(effectiveTab) {
         if (displayed.isNotEmpty()) {
-            listState.scrollToItem(activeIdx)
+            runCatching { listState.scrollToItem(activeIdx) }
+            if (!isTabStripFocused) {
+                withFrameNanos { }
+                runCatching { drawerActiveRequester.requestFocus() }
+            }
         }
     }
 
@@ -209,7 +226,9 @@ internal fun CinematicChannelDrawer(
             ) {
                 availableTabs.forEachIndexed { idx, tab ->
                     val isSelected = tab == effectiveTab
-                    val isRightmostTab = idx == availableTabs.lastIndex
+                    val tabReq = tabRequesters.getValue(tab)
+                    val prevTabReq = if (idx > 0) tabRequesters.getValue(availableTabs[idx - 1]) else null
+                    val nextTabReq = if (idx < availableTabs.lastIndex) tabRequesters.getValue(availableTabs[idx + 1]) else null
                     val tabLabel = when (tab) {
                         LiveDrawerTab.CURRENT_GROUP -> groupLabel.take(14)
                         LiveDrawerTab.FAVORITES -> "Favorites"
@@ -217,9 +236,25 @@ internal fun CinematicChannelDrawer(
                     }
                     val pillShape = RoundedCornerShape(9.dp)
                     Surface(
-                        onClick = { onSelectTab(tab) },
+                        onClick = {
+                            if (tab != effectiveTab) {
+                                onSelectTab(tab)
+                            } else if (displayed.isNotEmpty()) {
+                                coroutineScope.launch {
+                                    if (listState.firstVisibleItemIndex != 0) {
+                                        runCatching { listState.scrollToItem(0) }
+                                    }
+                                    withFrameNanos { }
+                                    val landed = runCatching { firstRowRequester.requestFocus() }.getOrElse { false }
+                                    if (!landed) {
+                                        runCatching { drawerActiveRequester.requestFocus() }
+                                    }
+                                }
+                            }
+                        },
                         modifier = Modifier
                             .height(34.dp)
+                            .focusRequester(tabReq)
                             .then(
                                 if (displayed.isEmpty() && isSelected) {
                                     Modifier.focusRequester(drawerActiveRequester)
@@ -227,13 +262,37 @@ internal fun CinematicChannelDrawer(
                                     Modifier
                                 },
                             )
+                            .focusProperties {
+                                left = prevTabReq ?: FocusRequester.Cancel
+                                right = nextTabReq ?: FocusRequester.Cancel
+                                up = FocusRequester.Cancel
+                                down = if (displayed.isEmpty()) FocusRequester.Cancel else firstRowRequester
+                            }
+                            .onFocusChanged { state ->
+                                if (state.isFocused) {
+                                    isTabStripFocused = true
+                                    if (tab != effectiveTab) {
+                                        onSelectTab(tab)
+                                    }
+                                }
+                            }
                             .onPreviewKeyEvent { keyEvent ->
-                                if (isRightmostTab &&
-                                    keyEvent.type == KeyEventType.KeyDown &&
-                                    keyEvent.key == Key.DirectionRight
-                                ) {
-                                    onClose()
-                                    true
+                                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionDown) {
+                                    if (displayed.isEmpty()) {
+                                        true
+                                    } else {
+                                        coroutineScope.launch {
+                                            if (listState.firstVisibleItemIndex != 0) {
+                                                runCatching { listState.scrollToItem(0) }
+                                            }
+                                            withFrameNanos { }
+                                            val landed = runCatching { firstRowRequester.requestFocus() }.getOrElse { false }
+                                            if (!landed) {
+                                                runCatching { drawerActiveRequester.requestFocus() }
+                                            }
+                                        }
+                                        true
+                                    }
                                 } else {
                                     false
                                 }
@@ -319,6 +378,9 @@ internal fun CinematicChannelDrawer(
                             displayNumber = resolvedNum,
                             nowPlaying = nowPlayingByChannelId[ch.id],
                             isActive = ch.id == activeChannelId,
+                            firstRowRequester = if (index == 0) firstRowRequester else null,
+                            upRequester = if (index == 0) activeTabRequester else null,
+                            onRowFocused = { isTabStripFocused = false },
                             modifier = if (index == activeIdx) {
                                 Modifier.focusRequester(drawerActiveRequester)
                             } else {
@@ -341,6 +403,9 @@ private fun ChannelGlassRow(
     displayNumber: Int,
     nowPlaying: FastGuideNowPlaying? = null,
     isActive: Boolean,
+    firstRowRequester: FocusRequester? = null,
+    upRequester: FocusRequester? = null,
+    onRowFocused: () -> Unit = {},
     modifier: Modifier = Modifier,
     onCloseRight: () -> Unit = {},
     onClick: () -> Unit,
@@ -355,10 +420,31 @@ private fun ChannelGlassRow(
         modifier = modifier
             .fillMaxWidth()
             .height(60.dp)
+            .then(if (firstRowRequester != null) Modifier.focusRequester(firstRowRequester) else Modifier)
+            .focusProperties {
+                left = FocusRequester.Cancel
+                if (upRequester != null) up = upRequester
+            }
+            .onFocusChanged { state ->
+                if (state.isFocused) {
+                    onRowFocused()
+                }
+            }
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
-                    onCloseRight()
-                    true
+                if (keyEvent.type == KeyEventType.KeyDown) {
+                    when (keyEvent.key) {
+                        Key.DirectionUp -> if (upRequester != null) {
+                            runCatching { upRequester.requestFocus() }
+                            true
+                        } else {
+                            false
+                        }
+                        Key.DirectionRight -> {
+                            onCloseRight()
+                            true
+                        }
+                        else -> false
+                    }
                 } else {
                     false
                 }

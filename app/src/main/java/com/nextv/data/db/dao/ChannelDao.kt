@@ -251,6 +251,23 @@ interface ChannelDao {
         limit: Int,
     ): Flow<List<ChannelEntity>>
 
+    @Query(
+        "SELECT c.* FROM channels c " +
+            "WHERE c.isHidden = 0 " +
+            "AND c.id != :excludeChannelId " +
+            "AND (:useSourceFilter = 0 OR c.sourceId IN (:sourceIds)) " +
+            "AND (:query = '' OR c.name LIKE '%' || :query || '%' " +
+            "OR c.customName LIKE '%' || :query || '%') " +
+            "ORDER BY c.sortOrder ASC, c.name ASC LIMIT :limit",
+    )
+    suspend fun searchBackupChannelsAcrossAllCategories(
+        useSourceFilter: Int,
+        sourceIds: List<Long>,
+        excludeChannelId: Long,
+        query: String,
+        limit: Int,
+    ): List<ChannelEntity>
+
     @Query("SELECT * FROM channels WHERE id IN (:channelIds) AND isHidden = 0")
     suspend fun getByIds(channelIds: List<Long>): List<ChannelEntity>
 

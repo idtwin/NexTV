@@ -1371,7 +1371,9 @@ class PlayerViewModel @Inject constructor(
                 val activeProfileId = runCatching { vaultRepository.currentSecrets().activeIptvProfileId }.getOrNull()
                 val sources = runCatching { iptvSourceDao.getAllOnce() }.getOrDefault(emptyList())
                 val scope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
-                val catNames = runCatching { categoryDao.getAll().first().associate { it.id to it.name } }.getOrDefault(emptyMap())
+                val allCategories = runCatching { categoryDao.getAll().first() }.getOrDefault(emptyList())
+                val catNames = allCategories.associate { it.id to it.name }
+                val hiddenCategoryIds = allCategories.filter { it.isHidden }.mapTo(HashSet()) { it.id }
                 if (scope.isEmptyMatch) {
                     emptyList()
                 } else {
@@ -1379,6 +1381,7 @@ class PlayerViewModel @Inject constructor(
                         targetChannel = target,
                         channelDao = channelDao,
                         categoryNamesById = catNames,
+                        hiddenCategoryIds = hiddenCategoryIds,
                         useSourceFilter = scope.useSourceFilter,
                         sourceIds = scope.sourceIds,
                     )

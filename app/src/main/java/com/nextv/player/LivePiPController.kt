@@ -292,6 +292,9 @@ class LivePiPController internal constructor(
         val cleanUrl = request.streamUrl.trim()
         val normalized = request.copy(streamUrl = cleanUrl)
         val current = _state.value
+        if (current.mode == LivePiPMode.FULLSCREEN) {
+            return
+        }
         if (current.isEpgPipActive &&
             current.channelId == normalized.channelId &&
             current.streamUrl == cleanUrl &&
