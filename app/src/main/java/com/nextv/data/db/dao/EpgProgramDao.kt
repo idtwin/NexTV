@@ -54,6 +54,9 @@ interface EpgProgramDao {
     @Query("SELECT COUNT(*) FROM epg_programs")
     suspend fun countAll(): Int
 
+    @Query("SELECT COUNT(*) FROM epg_programs WHERE endEpoch > :nowEpochMillis")
+    suspend fun countUpcomingPrograms(nowEpochMillis: Long): Int
+
     @Query("SELECT COUNT(*) FROM epg_programs")
     fun observeCount(): Flow<Int>
 

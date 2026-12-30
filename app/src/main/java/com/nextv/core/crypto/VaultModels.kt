@@ -219,6 +219,8 @@ data class PlaybackPrefs(
     val customBackupEpgUrls: List<String> = emptyList(),
     val favoriteVodKeys: Set<String> = emptySet(),
     val vodBrowseRows: VodBrowseRowsConfig = VodBrowseRowsConfig(),
+    val lastIptvPlaylistSyncAtByProfile: Map<String, Long> = emptyMap(),
+    val lastIptvEpgSyncAtByProfile: Map<String, Long> = emptyMap(),
 )
 
 /**

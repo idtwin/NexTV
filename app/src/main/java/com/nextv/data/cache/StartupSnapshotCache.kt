@@ -305,6 +305,7 @@ class StartupSnapshotCache internal constructor(
             KEY_LIVE_LINEUP_ORGANIZER,
         )
         val EXEMPT_FROM_RETENTION_KEYS: Set<String> = setOf(
+            KEY_IPTV_SYNC_META,
             KEY_CHANNEL_HEALTH,
             KEY_SERIES_LAST_SEASON,
             KEY_RECENT_LIVE_CHANNELS,

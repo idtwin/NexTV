@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
@@ -135,7 +136,9 @@ import com.nextv.ui.theme.NexTVTextSecondary
 import com.nextv.ui.theme.appleTvFocusBloom
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -360,12 +363,12 @@ internal fun resolveLiveTvEntryChannelId(
 
 /**
  * Minimal TiviMate-class Live TV Theater:
- * - Ultra-clean header with active group title + only `Groups` and `Search` pills.
+ * - Ultra-clean header with clickable active group title (`<Group> ▾`) + direct `Manage` and `Search` pills.
  * - Top compact 16:9 Live Mini PiP + focused show details stage.
  * - Full-width channel list with inline horizontal Now & Upcoming timeline cells (single calm bar when no EPG).
  * - TiviMate-style `OK`: 1st `OK` previews in Mini PiP; 2nd `OK` on same healthy channel expands fullscreen
  *   with zero re-buffering via [LiveTvViewModel.prepareFullscreenExpansion].
- * - `LEFT` from slot 0 opens the minimal slide-over Groups Rail (with Long-Press `OK` Pin/Hide & `Manage Groups...`).
+ * - `LEFT` from slot 0 or clicking `<Group> ▾` opens the minimal slide-over Groups Rail (with Long-Press `OK` Pin/Hide & `Manage Groups...`).
  */
 @androidx.annotation.OptIn(UnstableApi::class)
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -460,7 +463,8 @@ fun LiveTvScreen(
     var toastMessage by remember { mutableStateOf<String?>(null) }
     var stageFocus by remember { mutableStateOf<StageFocusInfo?>(null) }
 
-    val groupsButtonRequester = remember { FocusRequester() }
+    val groupTitleRequester = remember { FocusRequester() }
+    val manageButtonRequester = remember { FocusRequester() }
     val searchButtonRequester = remember { FocusRequester() }
     val clearSearchRequester = remember { FocusRequester() }
     val pipBoxRequester = remember { FocusRequester() }
@@ -597,30 +601,48 @@ fun LiveTvScreen(
             if (isGroupsRailOpen) {
                 runCatching { manageGroupsBtnRequester.requestFocus() }
             } else {
-                val targetRowId = stageFocus?.row?.channel?.id ?: latestRows.firstOrNull()?.channel?.id
-                val focused = targetRowId?.let { id -> runCatching { rowRequesters[id]?.requestFocus() }.isSuccess } == true
-                if (!focused) {
-                    runCatching { groupsButtonRequester.requestFocus() }
+                val restoredManage = runCatching { manageButtonRequester.requestFocus() }.getOrElse { false }
+                if (!restoredManage) {
+                    val targetRowId = stageFocus?.row?.channel?.id ?: latestRows.firstOrNull()?.channel?.id
+                    val focused = targetRowId?.let { id -> runCatching { rowRequesters[id]?.requestFocus() }.getOrElse { false } } == true
+                    if (!focused) {
+                        runCatching { groupTitleRequester.requestFocus() }
+                    }
                 }
             }
         }
         wasManageGroupsOpen = isManageGroupsOpen
     }
 
-    // Restore focus to active PiP / last focused channel row on return from fullscreen playback
+    // Restore focus to active PiP / synced session channel row on return from fullscreen playback
     // Only fires when playbackReturnTick > 0 so hovering NavigationRail tabs never steals focus.
     LaunchedEffect(playbackReturnTick, isTabActive) {
         if (!isTabActive || playbackReturnTick <= 0) return@LaunchedEffect
+        val desiredChannelId = latestPipState.channelId ?: viewModel.activeSessionChannelId()
+        if (desiredChannelId != null && latestRows.none { it.channel.id == desiredChannelId }) {
+            withTimeoutOrNull(400L) {
+                snapshotFlow { latestRows }.first { rows ->
+                    rows.any { it.channel.id == desiredChannelId }
+                }
+            }
+        }
+        val rowsNow = latestRows
         val targetId = viewModel.resolveReturnChannelId(
-            visibleChannels = latestRows,
-            activePipChannelId = latestPipState.channelId,
+            visibleChannels = rowsNow,
+            activePipChannelId = desiredChannelId,
         ) ?: run {
             withFrameNanos { }
             runCatching { pipBoxRequester.requestFocus() }
             return@LaunchedEffect
         }
-        val targetIndex = latestRows.indexOfFirst { it.channel.id == targetId }
+        val targetIndex = rowsNow.indexOfFirst { it.channel.id == targetId }
         if (targetIndex >= 0) {
+            val targetRow = rowsNow[targetIndex]
+            stageFocus = StageFocusInfo(
+                row = targetRow,
+                focusedCell = targetRow.timelineCells.firstOrNull { it.isLiveNow && !it.isPlaceholder }
+                    ?: targetRow.timelineCells.firstOrNull(),
+            )
             runCatching { channelListState.scrollToItem(targetIndex) }
         }
         withFrameNanos { }
@@ -676,7 +698,7 @@ fun LiveTvScreen(
             withFrameNanos { }
             runCatching {
                 if (restoreId != null) rowRequesters[restoreId]?.requestFocus()
-                else groupsButtonRequester.requestFocus()
+                else groupTitleRequester.requestFocus()
             }
         }
     }
@@ -758,7 +780,8 @@ fun LiveTvScreen(
                 .padding(end = headerEndPadding.coerceAtMost(20.dp)),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            // 1. Ultra-minimal Header Bar (Active Group + ONLY Groups & Search pills)
+            // 1. Ultra-minimal Header Bar (Clickable Group Title + direct Manage & Search pills)
+            val hasClearPill = uiState.searchQuery.isNotBlank() || uiState.alphaJumpLetter != null
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -772,17 +795,61 @@ fun LiveTvScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.weight(1f),
                 ) {
-                    Text(
-                        text = activeGroupTitle,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            letterSpacing = (-0.2).sp,
+                    val titleShape = RoundedCornerShape(10.dp)
+                    Surface(
+                        onClick = { isGroupsRailOpen = true },
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .height(36.dp)
+                            .focusRequester(groupTitleRequester)
+                            .focusProperties {
+                                canFocus = backgroundCanFocus
+                                left = railFocusRequester
+                                right = if (hasClearPill) clearSearchRequester else manageButtonRequester
+                                up = FocusRequester.Cancel
+                                down = pipBoxRequester
+                            },
+                        shape = ClickableSurfaceDefaults.shape(shape = titleShape),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = Color.Transparent,
+                            contentColor = Color.White,
+                            focusedContainerColor = AmbientGlassElevated,
+                            focusedContentColor = Color.White,
                         ),
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                        border = ClickableSurfaceDefaults.border(
+                            border = Border(border = BorderStroke(1.dp, Color.Transparent), shape = titleShape),
+                            focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = titleShape),
+                        ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = activeGroupTitle,
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontSize = 20.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = (-0.2).sp,
+                                ),
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Open Groups",
+                                tint = AmbientTextSecondary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                     val countLabel = when {
                         uiState.isChannelListTruncated ->
                             "Showing first ${numFmt.format(uiState.channels.size)} of ${numFmt.format(uiState.totalChannelCount)}"
@@ -839,7 +906,7 @@ fun LiveTvScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (uiState.searchQuery.isNotBlank() || uiState.alphaJumpLetter != null) {
+                    if (hasClearPill) {
                         ObsidianTheaterHeaderPill(
                             label = if (uiState.searchQuery.isNotBlank()) "Clear" else "All A–Z",
                             icon = Icons.Rounded.Close,
@@ -847,8 +914,8 @@ fun LiveTvScreen(
                                 .focusRequester(clearSearchRequester)
                                 .focusProperties {
                                     canFocus = backgroundCanFocus
-                                    left = railFocusRequester
-                                    right = groupsButtonRequester
+                                    left = groupTitleRequester
+                                    right = manageButtonRequester
                                     down = pipBoxRequester
                                 },
                             onClick = {
@@ -858,19 +925,19 @@ fun LiveTvScreen(
                         )
                     }
                     ObsidianTheaterHeaderPill(
-                        label = "Groups",
-                        icon = Icons.Rounded.FolderOpen,
-                        hasIndicator = uiState.hiddenCategoryCount > 0 ||
-                            uiState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID,
+                        label = "Manage",
+                        icon = Icons.Rounded.Tune,
+                        hasIndicator = uiState.hiddenCategoryCount > 0,
+                        badgeText = uiState.hiddenCategoryCount.takeIf { it > 0 }?.toString(),
                         modifier = Modifier
-                            .focusRequester(groupsButtonRequester)
+                            .focusRequester(manageButtonRequester)
                             .focusProperties {
                                 canFocus = backgroundCanFocus
-                                left = if (uiState.searchQuery.isNotBlank() || uiState.alphaJumpLetter != null) clearSearchRequester else railFocusRequester
+                                left = if (hasClearPill) clearSearchRequester else groupTitleRequester
                                 right = searchButtonRequester
                                 down = pipBoxRequester
                             },
-                        onClick = { isGroupsRailOpen = true },
+                        onClick = { isManageGroupsOpen = true },
                     )
                     ObsidianTheaterHeaderPill(
                         label = "Search",
@@ -880,7 +947,7 @@ fun LiveTvScreen(
                             .focusRequester(searchButtonRequester)
                             .focusProperties {
                                 canFocus = backgroundCanFocus
-                                left = groupsButtonRequester
+                                left = manageButtonRequester
                                 right = if (showAlphaRail) alphaRailTopJumpRequester else FocusRequester.Cancel
                                 down = pipBoxRequester
                             },
@@ -899,7 +966,7 @@ fun LiveTvScreen(
                 focusedCell = focusedCell,
                 pipRequester = pipBoxRequester,
                 leftRequester = railFocusRequester,
-                upRequester = groupsButtonRequester,
+                upRequester = groupTitleRequester,
                 downRequester = entryChannelId?.let { rowRequesters[it] }
                     ?: uiState.channels.firstOrNull()?.let { rowRequesters[it.channel.id] },
                 onPipClick = {
@@ -945,59 +1012,47 @@ fun LiveTvScreen(
                         .clipToBounds(),
                 ) {
                     if (uiState.channels.isEmpty()) {
-                        if (isSyncing) {
-                            LiveTvSyncingState(
-                                stage = syncProgress?.stage?.ifBlank { null }
-                                    ?: if (syncState is IptvSyncState.SyncingEpg) "Syncing TV Guide" else "Syncing Live Channels",
-                                detail = syncProgress?.detail?.ifBlank { null } ?: "Large playlists can take a moment…",
-                                profileName = syncProgress?.profileName.orEmpty(),
-                                contentFocusRequester = contentFocusRequester,
-                                railFocusRequester = railFocusRequester,
-                                onOpenSettings = onOpenSettings,
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                contentAlignment = Alignment.Center,
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                                ) {
-                                    val errorMsg = (syncState as? IptvSyncState.Error)?.message
-                                    Text(
-                                        text = when {
-                                            uiState.searchQuery.isNotBlank() ->
-                                                "No channels match \"${uiState.searchQuery.trim()}\""
-                                            !errorMsg.isNullOrBlank() -> "Sync failed"
-                                            else -> "No channels in this group"
-                                        },
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = AmbientTextPrimary,
-                                    )
-                                    Text(
-                                        text = when {
-                                            uiState.searchQuery.isBlank() && !errorMsg.isNullOrBlank() -> errorMsg
-                                            else -> "Try choosing another group or clearing search."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = AmbientTextMuted,
-                                    )
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    ObsidianTheaterHeaderPill(
-                                        label = if (uiState.searchQuery.isNotBlank()) "Clear Search" else "Open Groups",
-                                        icon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
-                                        modifier = Modifier
-                                            .focusRequester(contentFocusRequester)
-                                            .focusProperties { canFocus = backgroundCanFocus },
-                                        onClick = {
-                                            if (uiState.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
-                                            else isGroupsRailOpen = true
-                                        },
-                                    )
-                                }
+                                val errorMsg = (syncState as? IptvSyncState.Error)?.message
+                                Text(
+                                    text = when {
+                                        uiState.searchQuery.isNotBlank() ->
+                                            "No channels match \"${uiState.searchQuery.trim()}\""
+                                        !errorMsg.isNullOrBlank() -> "Sync failed"
+                                        else -> "No channels in this group"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = AmbientTextPrimary,
+                                )
+                                Text(
+                                    text = when {
+                                        uiState.searchQuery.isBlank() && !errorMsg.isNullOrBlank() -> errorMsg
+                                        else -> "Try choosing another group or clearing search."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmbientTextMuted,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                ObsidianTheaterHeaderPill(
+                                    label = if (uiState.searchQuery.isNotBlank()) "Clear Search" else "Open Groups",
+                                    icon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
+                                    modifier = Modifier
+                                        .focusRequester(contentFocusRequester)
+                                        .focusProperties { canFocus = backgroundCanFocus },
+                                    onClick = {
+                                        if (uiState.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
+                                        else isGroupsRailOpen = true
+                                    },
+                                )
                             }
                         }
                     } else {
@@ -1161,7 +1216,7 @@ fun LiveTvScreen(
                                     coroutineScope.launch {
                                         runCatching { channelListState.scrollToItem(0) }
                                         withFrameNanos { }
-                                        runCatching { groupsButtonRequester.requestFocus() }
+                                        runCatching { groupTitleRequester.requestFocus() }
                                     }
                                 },
                                 onJumpToBucket = { targetIndex ->
@@ -1254,7 +1309,7 @@ fun LiveTvScreen(
                         withFrameNanos { }
                         runCatching {
                             if (restoreId != null) rowRequesters[restoreId]?.requestFocus()
-                            else groupsButtonRequester.requestFocus()
+                            else groupTitleRequester.requestFocus()
                         }
                     }
                 },
@@ -1282,10 +1337,11 @@ fun LiveTvScreen(
         onDismiss = { isSearchOverlayOpen = false },
     )
 
-    // Manage Groups Dialog
+    // Split-Pane Manage Groups Dialog with Live Channel Preview Sidebar
     ManageGroupsDialog(
         isOpen = isManageGroupsOpen,
         categories = uiState.manageableCategories,
+        onLoadPreviewChannels = { categoryId -> viewModel.loadGroupPreviewChannels(categoryId) },
         onToggleCategoryHidden = { id, hidden -> viewModel.setCategoryHidden(id, hidden) },
         onShowAll = { viewModel.setAllCategoriesHidden(false) },
         onHideAll = { viewModel.setAllCategoriesHidden(true) },
@@ -1420,13 +1476,17 @@ private fun ObsidianTheaterHeaderPill(
     label: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     hasIndicator: Boolean = false,
+    badgeText: String? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
 ) {
     val shape = RoundedCornerShape(10.dp)
+    var isFocused by remember { mutableStateOf(false) }
     Surface(
         onClick = onClick,
-        modifier = modifier.height(34.dp),
+        modifier = modifier
+            .height(34.dp)
+            .onFocusChanged { isFocused = it.isFocused },
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
@@ -1462,6 +1522,19 @@ private fun ObsidianTheaterHeaderPill(
                 maxLines = 1,
                 softWrap = false,
             )
+            if (!badgeText.isNullOrBlank()) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (isFocused) AmbientObsidianCanvas.copy(alpha = 0.72f) else AmbientTextMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
             if (hasIndicator) {
                 Box(
                     modifier = Modifier

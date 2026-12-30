@@ -7,6 +7,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.VaultRepository
@@ -16,11 +17,13 @@ import com.nextv.core.network.NexTVHttpClientFactory
 import com.nextv.data.cache.StartupSnapshotCache
 import com.nextv.data.cache.WarmTabStateStore
 import com.nextv.data.db.NexTVDatabase
+import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.AutoSyncDecision
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.IptvSyncState
 import com.nextv.data.iptv.M3uStreamingParser
 import com.nextv.data.iptv.XmltvStreamingParser
 import com.nextv.data.iptv.XtreamApiClient
@@ -36,12 +39,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -174,28 +183,209 @@ class LiveTvAndEpgSyncTtlTest {
         assertEquals(1, playlistCalls.get())
         assertEquals(1, epgCalls.get())
 
-        // Immediately after: completely skipped (0 extra HTTP calls)
+        // Immediately after (and even 23h59m later with upcoming EPG coverage):
+        // completely skipped (0 extra HTTP calls).
         now.addAndGet(10L * 60L * 1_000L)
         assertEquals(AutoSyncDecision.SKIPPED_FRESH, syncManager.syncIfStale())
         assertEquals(1, playlistCalls.get())
         assertEquals(1, epgCalls.get())
 
-        // Advance past EPG TTL (45m) but within playlist TTL (60m): EPG-only refresh
-        now.addAndGet(36L * 60L * 1_000L)
-        assertEquals(AutoSyncDecision.SYNCED_EPG_ONLY, syncManager.syncIfStale())
+        // Simulated restart with fresh IptvSyncManager + same persisted Room/cache/prefs:
+        // still skipped within the 24h cooldown!
+        val restartedSyncManager = IptvSyncManager(
+            vaultRepository = vault,
+            iptvSourceDao = database.iptvSourceDao(),
+            categoryDao = database.categoryDao(),
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            xtreamApiClient = XtreamApiClient(httpClient, json),
+            streamingHttpFetcher = KtorStreamingHttpFetcher(httpClient),
+            m3uParser = M3uStreamingParser(),
+            xmltvParser = XmltvStreamingParser(),
+            nowProvider = now::get,
+            cacheDirProvider = { tempFolder.root },
+            startupSnapshotCache = cache,
+        )
+        now.addAndGet(13L * 60L * 60L * 1_000L) // +13h10m (upcoming EPG now expired -> < 5 upcoming)
+        assertEquals(AutoSyncDecision.SYNCED_EPG_ONLY, restartedSyncManager.syncIfStale())
+        assertEquals(1, playlistCalls.get())
+        assertEquals(2, epgCalls.get())
+        // Silent background EPG refresh must not emit SyncingChannels/SyncingEpg
+        assertFalse(restartedSyncManager.syncState.value is IptvSyncState.SyncingChannels)
+        assertFalse(restartedSyncManager.syncState.value is IptvSyncState.SyncingEpg)
+
+        // Advance 6h (within 12h low-coverage EPG cooldown): skipped, no cold-start loop!
+        now.addAndGet(6L * 60L * 60L * 1_000L)
+        assertEquals(AutoSyncDecision.SKIPPED_FRESH, restartedSyncManager.syncIfStale())
         assertEquals(1, playlistCalls.get())
         assertEquals(2, epgCalls.get())
 
-        // Manual syncNow() bypasses TTL even when both playlist and EPG are fresh
-        syncManager.syncNow()
+        // Manual syncNow() bypasses cooldown immediately even when fresh
+        restartedSyncManager.syncNow()
         assertEquals(2, playlistCalls.get())
         assertEquals(3, epgCalls.get())
 
-        // Advance past playlist TTL (60m): full sync runs again
-        now.addAndGet(IptvSyncManager.DEFAULT_PLAYLIST_SYNC_TTL_MS + 1_000L)
-        assertEquals(AutoSyncDecision.SYNCED_FULL, syncManager.syncIfStale())
+        // syncIfStale(force = true) also bypasses cooldown immediately
+        assertEquals(AutoSyncDecision.SYNCED_FULL, restartedSyncManager.syncIfStale(force = true))
         assertEquals(3, playlistCalls.get())
         assertEquals(4, epgCalls.get())
+
+        // Advance past 24h playlist cooldown: silent full sync runs again
+        now.addAndGet(IptvSyncManager.PLAYLIST_AUTO_SYNC_INTERVAL_MS + 1_000L)
+        assertEquals(AutoSyncDecision.SYNCED_FULL, restartedSyncManager.syncIfStale())
+        assertEquals(4, playlistCalls.get())
+        assertEquals(5, epgCalls.get())
+    }
+
+    @Test
+    fun syncIfStale_emptyOrFailedEpgFeed_respects12HourCooldownWithoutColdStartLoop() = runTest {
+        val now = AtomicLong(baseNowMs)
+        val profile = IptvProfileSecret(
+            id = "prof-empty-epg",
+            name = "No EPG Xtream",
+            mode = IptvMode.XTREAM,
+            serverUrl = "https://portal.example.invalid",
+            username = "mock_u",
+            password = "mock_p",
+            enabled = true,
+        )
+        val vault = FakeVault(VaultSecrets(iptvProfiles = listOf(profile)))
+        val cache = StartupSnapshotCache(File(tempFolder.root, "snaps_empty"), json, now::get)
+
+        val playlistCalls = AtomicInteger(0)
+        val epgCalls = AtomicInteger(0)
+
+        val httpClient = NexTVHttpClientFactory.createHttpClient(
+            engine = MockEngine { request ->
+                val path = request.url.encodedPath
+                when {
+                    path.endsWith("/player_api.php") -> when (request.url.parameters["action"]) {
+                        null -> respond(
+                            content = """{"user_info":{"status":"Active","auth":1}}""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "get_live_categories" -> respond(
+                            content = """[{"category_id":"1","category_name":"News"}]""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                        "get_live_streams" -> {
+                            playlistCalls.incrementAndGet()
+                            respond(
+                                content = """[{"stream_id":"101","name":"News One","category_id":"1","num":1}]""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+                        else -> respond(content = "[]", status = HttpStatusCode.OK)
+                    }
+                    path.endsWith("/xmltv.php") -> {
+                        epgCalls.incrementAndGet()
+                        respond(content = "Not Found", status = HttpStatusCode.NotFound)
+                    }
+                    else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+                }
+            },
+            json = json,
+        )
+
+        fun createManager() = IptvSyncManager(
+            vaultRepository = vault,
+            iptvSourceDao = database.iptvSourceDao(),
+            categoryDao = database.categoryDao(),
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            xtreamApiClient = XtreamApiClient(httpClient, json),
+            streamingHttpFetcher = KtorStreamingHttpFetcher(httpClient),
+            m3uParser = M3uStreamingParser(),
+            xmltvParser = XmltvStreamingParser(),
+            nowProvider = now::get,
+            cacheDirProvider = { tempFolder.root },
+            startupSnapshotCache = cache,
+        )
+
+        // First launch runs full sync; EPG returns 404 (0 programs)
+        assertEquals(AutoSyncDecision.SYNCED_FULL, createManager().syncIfStale())
+        assertEquals(1, playlistCalls.get())
+        assertEquals(1, epgCalls.get())
+        assertTrue(vault.currentPrefs().lastIptvPlaylistSyncAtByProfile.containsKey("prof-empty-epg"))
+        assertTrue(vault.currentPrefs().lastIptvEpgSyncAtByProfile.containsKey("prof-empty-epg"))
+
+        // Second cold launch 1 hour later: must NOT loop EPG sync!
+        now.addAndGet(60L * 60L * 1_000L)
+        assertEquals(AutoSyncDecision.SKIPPED_FRESH, createManager().syncIfStale())
+        assertEquals(1, playlistCalls.get())
+        assertEquals(1, epgCalls.get())
+
+        // After 12h + 1s: EPG-only retry runs (playlist still skipped within 24h)
+        now.addAndGet(IptvSyncManager.EPG_LOW_COVERAGE_AUTO_SYNC_INTERVAL_MS)
+        assertEquals(AutoSyncDecision.SYNCED_EPG_ONLY, createManager().syncIfStale())
+        assertEquals(1, playlistCalls.get())
+        assertEquals(2, epgCalls.get())
+    }
+
+    @Test
+    fun liveTvViewModel_neverFlashesEmptyChannelsOnGroupLayoutFavoriteOrUnrelatedPrefsChanges() = runBlocking {
+        val srcId = database.iptvSourceDao().insert(
+            IptvSourceEntity(name = "Main", type = "XTREAM", serverUrl = "https://x.invalid", createdAtEpoch = 1L),
+        )
+        val catA = database.categoryDao().insert(
+            CategoryEntity(sourceId = srcId, externalId = "a", name = "News", type = "LIVE", sortOrder = 0),
+        )
+        val catB = database.categoryDao().insert(
+            CategoryEntity(sourceId = srcId, externalId = "b", name = "Sports", type = "LIVE", sortOrder = 1),
+        )
+        val ids = database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(sourceId = srcId, categoryId = catA, externalId = "c1", name = "News 1", streamUrl = "https://x.invalid/1.ts"),
+                ChannelEntity(sourceId = srcId, categoryId = catB, externalId = "c2", name = "Sports 1", streamUrl = "https://x.invalid/2.ts"),
+            ),
+        )
+        val vault = FakeVault(VaultSecrets())
+        val vm = LiveTvViewModel(
+            channelDao = database.channelDao(),
+            categoryDao = database.categoryDao(),
+            epgProgramDao = database.epgProgramDao(),
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { baseNowMs },
+            iptvSourceDao = database.iptvSourceDao(),
+            vaultRepository = vault,
+        )
+
+        vm.selectCategory(catA)
+        withTimeout(5_000L) {
+            vm.uiState.first { it.selectedCategoryId == catA && it.channels.size == 1 }
+        }
+
+        val observedCounts = mutableListOf<Int>()
+        val collector = launch(UnconfinedTestDispatcher()) {
+            vm.uiState.collect { observedCounts.add(it.channels.size) }
+        }
+
+        try {
+            // Switch group A -> B
+            vm.selectCategory(catB)
+            withTimeout(5_000L) {
+                vm.uiState.first { it.selectedCategoryId == catB && it.channels.singleOrNull()?.channel?.id == ids[1] }
+            }
+            // Toggle Guide Layout
+            vault.updatePlaybackPrefs { it.copy(liveGuideLayout = LiveGuideLayout.COMPACT) }
+            withTimeout(5_000L) {
+                vm.uiState.first { it.guideLayout == LiveGuideLayout.COMPACT }
+            }
+            // Toggle favorite on channel in category A while viewing B
+            vm.toggleFavorite(ids[0], isCurrentlyFavorite = false)
+            withTimeout(5_000L) {
+                vm.uiState.first { it.categories.firstOrNull { c -> c.id == LiveTvUiState.FAVORITES_CATEGORY_ID }?.channelCount == 1 }
+            }
+            // Unrelated PlaybackPrefs emission
+            vault.updatePlaybackPrefs { it.copy(maxFileSizeGb = 40) }
+
+            assertTrue("Channels must never flash empty during updates: $observedCounts", observedCounts.all { it > 0 })
+        } finally {
+            collector.cancel()
+        }
     }
 
     @Test
@@ -281,6 +471,7 @@ class LiveTvAndEpgSyncTtlTest {
         private val prefsFlow = MutableStateFlow(PlaybackPrefs())
         override val secrets: Flow<VaultSecrets> = secretsFlow
         override val playbackPrefs: Flow<PlaybackPrefs> = prefsFlow
+        fun currentPrefs(): PlaybackPrefs = prefsFlow.value
         override suspend fun currentSecrets(): VaultSecrets = secretsFlow.value
         override suspend fun applyPairingUpdate(submission: PairingSubmission) = Unit
         override suspend fun updateXtreamSource(serverUrl: String, username: String, password: String) = Unit
@@ -293,6 +484,8 @@ class LiveTvAndEpgSyncTtlTest {
         override suspend fun addAddonManifestUrl(rawUrl: String) = Unit
         override suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = Unit
         override suspend fun removeAddon(addonId: String, manifestUrl: String) = Unit
-        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) = Unit
+        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+            prefsFlow.value = transform(prefsFlow.value)
+        }
     }
 }

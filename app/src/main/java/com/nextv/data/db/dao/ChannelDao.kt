@@ -365,4 +365,21 @@ interface ChannelDao {
         favoritesOnly: Int,
         limit: Int,
     ): Flow<List<ChannelEntity>>
+
+    @Query(
+        "SELECT * FROM channels " +
+            "WHERE categoryId = :categoryId AND isHidden = 0 " +
+            "ORDER BY COALESCE(customNumber, channelNumber, 2147483647) ASC, sortOrder ASC, name ASC " +
+            "LIMIT :limit",
+    )
+    suspend fun getPreviewChannelsForCategory(
+        categoryId: Long,
+        limit: Int = 50,
+    ): List<ChannelEntity>
+
+    @Query(
+        "SELECT COUNT(*) FROM channels " +
+            "WHERE categoryId = :categoryId AND isHidden = 0",
+    )
+    suspend fun countPreviewChannelsForCategory(categoryId: Long): Int
 }

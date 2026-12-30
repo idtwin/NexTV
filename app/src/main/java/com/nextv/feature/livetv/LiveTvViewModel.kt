@@ -21,6 +21,7 @@ import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.ActiveIptvFilter
 import com.nextv.data.iptv.ChannelBackupCandidate
 import com.nextv.data.iptv.ChannelBackupFinder
+import com.nextv.data.iptv.ChannelDisplayFormatter
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.EpgXmltvChannelIndex
 import com.nextv.data.iptv.IptvSyncManager
@@ -31,8 +32,11 @@ import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.feature.epg.EpgProgramCell
 import com.nextv.feature.epg.EpgTimelineWindow
+import com.nextv.player.ActiveLiveSessionState
+import com.nextv.player.ActiveLiveSessionStore
 import com.nextv.player.LivePiPController
 import com.nextv.player.LivePiPState
+import com.nextv.player.LiveSessionUpdateSource
 import com.nextv.player.PlaybackRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
@@ -63,6 +67,24 @@ data class LiveTvCategoryItem(
     val isCustomGroup: Boolean = false,
     val customGroupId: String? = null,
 )
+
+data class ManageGroupPreviewChannelUi(
+    val channelId: Long,
+    val displayNumber: Int,
+    val displayName: String,
+    val qualityBadges: List<String>,
+)
+
+data class ManageGroupPreviewState(
+    val categoryId: Long? = null,
+    val groupName: String = "",
+    val totalCount: Int = 0,
+    val channels: List<ManageGroupPreviewChannelUi> = emptyList(),
+    val isLoading: Boolean = false,
+) {
+    val overflowCount: Int
+        get() = (totalCount - channels.size).coerceAtLeast(0)
+}
 
 data class LiveTvChannelRowUi(
     val channel: ChannelEntity,
@@ -263,6 +285,26 @@ private data class HydratedChannelEpg(
     val hydratedAtWindowStartMs: Long,
 )
 
+private data class ChannelQueryKey(
+    val sqlScope: SqlSourceScope,
+    val resolvedCategoryId: Long,
+    val cleanQuery: String,
+    val alphaLetter: String?,
+    val effectiveFavoritesOnly: Boolean,
+    val categoryScopeId: Long?,
+    val cap: Int,
+    val isRecentGroup: Boolean,
+    val isCustomGroup: Boolean,
+    val needSqlAlphaBuckets: Boolean,
+    val inlineChannels: List<ChannelEntity>?,
+)
+
+private data class ChannelQueryOutput(
+    val key: ChannelQueryKey,
+    val rawChannels: List<ChannelEntity>,
+    val sqlAlphaBuckets: List<String>,
+)
+
 private data class ScopedChannelsBundle(
     val meta: LiveTvMetaSnapshot,
     val filterInputs: LiveTvInteractiveFilter,
@@ -296,6 +338,7 @@ class LiveTvViewModel internal constructor(
     private val warmTabStateStore: WarmTabStateStore? = null,
     private val recentLiveChannelsStore: RecentLiveChannelsStore? = null,
     private val liveLineupOrganizerStore: LiveLineupOrganizerStore? = null,
+    private val activeLiveSessionStore: ActiveLiveSessionStore? = null,
 ) : ViewModel() {
 
     @Inject
@@ -312,6 +355,7 @@ class LiveTvViewModel internal constructor(
         warmTabStateStore: WarmTabStateStore,
         recentLiveChannelsStore: RecentLiveChannelsStore,
         liveLineupOrganizerStore: LiveLineupOrganizerStore,
+        activeLiveSessionStore: ActiveLiveSessionStore,
     ) : this(
         channelDao = channelDao,
         categoryDao = categoryDao,
@@ -326,12 +370,22 @@ class LiveTvViewModel internal constructor(
         warmTabStateStore = warmTabStateStore,
         recentLiveChannelsStore = recentLiveChannelsStore,
         liveLineupOrganizerStore = liveLineupOrganizerStore,
+        activeLiveSessionStore = activeLiveSessionStore,
     )
 
     init {
         iptvSyncManager?.let { syncMgr ->
             viewModelScope.launch(Dispatchers.IO) {
                 syncMgr.syncIfStale()
+            }
+        }
+        activeLiveSessionStore?.let { store ->
+            viewModelScope.launch {
+                store.state.collect { session ->
+                    if (session.lastUpdatedSource == LiveSessionUpdateSource.FULLSCREEN_PLAYER) {
+                        applyExternalLiveSession(session)
+                    }
+                }
             }
         }
     }
@@ -346,10 +400,29 @@ class LiveTvViewModel internal constructor(
     val syncState: StateFlow<IptvSyncState> = iptvSyncManager?.syncState ?: emptySyncState
     val syncProgress: StateFlow<IptvSyncProgress?> = iptvSyncManager?.syncProgress ?: emptySyncProgress
 
-    fun prepareFullscreenExpansion(request: PlaybackRequest.LiveChannel): PlaybackRequest.LiveChannel =
-        livePiPController?.prepareFullscreenExpansion(request) ?: request
+    fun activeSessionChannelId(): Long? = activeLiveSessionStore?.state?.value?.activeChannelId
+
+    fun prepareFullscreenExpansion(request: PlaybackRequest.LiveChannel): PlaybackRequest.LiveChannel {
+        val selectedCatId = uiState.value.selectedCategoryId
+        val customGroupId = latestMetaSnapshot.customGroupIdBySyntheticId[selectedCatId] ?: request.customGroupId
+        activeLiveSessionStore?.updateActiveChannel(
+            groupId = selectedCatId,
+            customGroupId = customGroupId,
+            channelId = request.channelId,
+            source = LiveSessionUpdateSource.GUIDE,
+        )
+        return livePiPController?.prepareFullscreenExpansion(request) ?: request
+    }
 
     fun previewChannelInPip(request: PlaybackRequest.LiveChannel) {
+        val selectedCatId = uiState.value.selectedCategoryId
+        val customGroupId = latestMetaSnapshot.customGroupIdBySyntheticId[selectedCatId] ?: request.customGroupId
+        activeLiveSessionStore?.updateActiveChannel(
+            groupId = selectedCatId,
+            customGroupId = customGroupId,
+            channelId = request.channelId,
+            source = LiveSessionUpdateSource.GUIDE,
+        )
         livePiPController?.startOrSwapPiP(request)
         val store = recentLiveChannelsStore
         if (store != null && request.channelId > 0L) {
@@ -371,19 +444,73 @@ class LiveTvViewModel internal constructor(
         livePiPController?.stopAndReleaseIfEpgPip()
     }
 
-    private val initialBrowseState = warmTabStateStore?.getLiveTvBrowseState() ?: LiveTvPersistedBrowseState()
+    private val initialSessionState = activeLiveSessionStore?.state?.value
+    private val initialBrowseState = run {
+        val base = warmTabStateStore?.getLiveTvBrowseState() ?: LiveTvPersistedBrowseState()
+        val sessionGroupId = initialSessionState?.activeGroupId
+            ?: initialSessionState?.activeCustomGroupId?.let {
+                LiveLineupOrganizerStore.syntheticCategoryIdForCustomGroup(it)
+            }
+        if (sessionGroupId != null) {
+            base.copy(
+                selectedCategoryId = sessionGroupId,
+                lastFocusedChannelId = initialSessionState?.activeChannelId ?: base.lastFocusedChannelId,
+            )
+        } else {
+            base
+        }
+    }
     private val localBrowseMemory = MutableStateFlow(initialBrowseState)
     private val browseMemory: StateFlow<LiveTvPersistedBrowseState> =
         warmTabStateStore?.liveTvBrowseStateFlow ?: localBrowseMemory
 
     @Volatile
     private var hasExplicitCategorySelection: Boolean =
-        initialBrowseState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID
+        initialSessionState?.activeGroupId != null ||
+            initialSessionState?.activeCustomGroupId != null ||
+            initialBrowseState.selectedCategoryId != LiveTvUiState.ALL_CATEGORY_ID
 
     private val interactiveFilter = MutableStateFlow(
         LiveTvInteractiveFilter(categoryId = initialBrowseState.selectedCategoryId),
     )
     private val visibleWindowRange = MutableStateFlow(0 to INITIAL_EPG_WINDOW_END_INDEX)
+
+    private fun applyExternalLiveSession(session: ActiveLiveSessionState) {
+        val targetGroupId = session.activeGroupId
+            ?: session.activeCustomGroupId?.let { LiveLineupOrganizerStore.syntheticCategoryIdForCustomGroup(it) }
+            ?: return
+        hasExplicitCategorySelection = true
+        val currentMemory = browseMemory.value
+        val existingPos = currentMemory.categoryPositions[targetGroupId]
+        val nextChannelId = session.activeChannelId
+            ?: existingPos?.lastFocusedChannelId
+            ?: currentMemory.lastFocusedChannelId
+        val nextPositions = if (session.activeChannelId != null) {
+            val nextPos = (existingPos ?: LiveTvCategoryPosition()).copy(
+                lastFocusedChannelId = session.activeChannelId,
+            )
+            currentMemory.categoryPositions + (targetGroupId to nextPos)
+        } else {
+            currentMemory.categoryPositions
+        }
+        updateBrowseMemory(
+            currentMemory.copy(
+                selectedCategoryId = targetGroupId,
+                lastFocusedChannelId = nextChannelId,
+                categoryPositions = nextPositions,
+            ),
+        )
+        val currentFilter = interactiveFilter.value
+        val categoryChanged = currentFilter.categoryId != targetGroupId
+        if (categoryChanged) {
+            visibleWindowRange.value = 0 to INITIAL_EPG_WINDOW_END_INDEX
+        }
+        interactiveFilter.value = currentFilter.copy(
+            categoryId = targetGroupId,
+            alphaJumpLetter = null,
+            searchQuery = if (session.activeChannelId != null) "" else currentFilter.searchQuery,
+        )
+    }
 
     private fun updateBrowseMemory(updated: LiveTvPersistedBrowseState) {
         if (warmTabStateStore != null) {
@@ -406,8 +533,19 @@ class LiveTvViewModel internal constructor(
     }
     private var lastEpgCountSeen: Int = -1
 
+    private val stableSourcesFlow = (iptvSourceDao?.getAll() ?: flowOf(emptyList()))
+        .distinctUntilChanged { old, new ->
+            old.size == new.size && old.zip(new).all { (a, b) ->
+                a.id == b.id &&
+                    a.profileId == b.profileId &&
+                    a.name == b.name &&
+                    a.type == b.type &&
+                    a.isEnabled == b.isEnabled
+            }
+        }
+
     private val profileScopeFlow = combine(
-        iptvSourceDao?.getAll() ?: flowOf(emptyList()),
+        stableSourcesFlow,
         categoryDao.getAll(),
         vaultRepository?.secrets?.map { it.activeIptvProfileId }?.distinctUntilChanged() ?: flowOf(null),
         profileOverride,
@@ -424,7 +562,7 @@ class LiveTvViewModel internal constructor(
             activeScope = activeScope,
             allScope = allScope,
         )
-    }
+    }.distinctUntilChanged()
 
     private data class ScopeInputs(
         val sources: List<IptvSourceEntity>,
@@ -628,29 +766,29 @@ class LiveTvViewModel internal constructor(
         }
     }
 
-    private val scopedChannelsFlow = combine(
+    private fun resolveCategoryIdFor(
+        meta: LiveTvMetaSnapshot,
+        filterInputs: LiveTvInteractiveFilter,
+    ): Long = if (!hasExplicitCategorySelection && meta.profileChannelCount > 0) {
+        LiveTvDefaultCategoryPolicy.resolveInitialCategoryId(
+            rememberedCategoryId = null,
+            totalVisibleChannels = meta.profileChannelCount,
+            favoriteCount = meta.favoriteCount,
+            categories = meta.visibleCategories,
+        )
+    } else if (meta.visibleCategories.any { it.id == filterInputs.categoryId }) {
+        filterInputs.categoryId
+    } else {
+        LiveTvUiState.ALL_CATEGORY_ID
+    }
+
+    private val channelQueryKeyFlow = combine(
         metaSnapshotFlow,
         interactiveFilter,
     ) { meta, filterInputs ->
-        meta to filterInputs
-    }.flatMapLatest { (meta, filterInputs) ->
-        val resolvedCategoryId = if (!hasExplicitCategorySelection && meta.profileChannelCount > 0) {
-            LiveTvDefaultCategoryPolicy.resolveInitialCategoryId(
-                rememberedCategoryId = null,
-                totalVisibleChannels = meta.profileChannelCount,
-                favoriteCount = meta.favoriteCount,
-                categories = meta.visibleCategories,
-            )
-        } else if (meta.visibleCategories.any { it.id == filterInputs.categoryId }) {
-            filterInputs.categoryId
-        } else {
-            LiveTvUiState.ALL_CATEGORY_ID
-        }
-
+        val resolvedCategoryId = resolveCategoryIdFor(meta, filterInputs)
         val cleanQuery = filterInputs.searchQuery.trim()
         val alphaLetter = filterInputs.alphaJumpLetter?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
-        // Global SQL search searches across ALL visible channels in the active profile so searching
-        // while browsing a single auto-selected group still finds matches across all 20k+ channels.
         val isGlobalSearch = cleanQuery.isNotEmpty()
         val isRecentGroup = !isGlobalSearch && alphaLetter == null && resolvedCategoryId == LiveTvUiState.RECENT_CATEGORY_ID
         val customGroupChannels = if (!isGlobalSearch && alphaLetter == null) {
@@ -665,7 +803,6 @@ class LiveTvViewModel internal constructor(
             filterInputs.favoritesOnly || resolvedCategoryId == LiveTvUiState.FAVORITES_CATEGORY_ID
         }
         val categoryScopeId = if (isGlobalSearch || isRecentGroup || isCustomGroup) null else resolvedCategoryId.takeIf { it > 0L }
-
         val cap = when {
             isGlobalSearch -> MAX_SEARCH_RESULTS
             isRecentGroup -> RecentLiveChannelsStore.MAX_RECENT_CHANNELS
@@ -675,7 +812,6 @@ class LiveTvViewModel internal constructor(
             categoryScopeId != null -> MAX_CATEGORY_CHANNELS_DISPLAY
             else -> MAX_ALL_CHANNELS_DISPLAY
         }
-
         val totalExpected = when {
             isGlobalSearch -> -1
             isRecentGroup -> meta.recentChannels.size
@@ -685,16 +821,35 @@ class LiveTvViewModel internal constructor(
             categoryScopeId != null -> meta.categoryChannelCounts[categoryScopeId] ?: meta.profileChannelCount
             else -> meta.profileChannelCount
         }
-
         val needSqlAlphaBuckets = !isGlobalSearch && !isRecentGroup && !isCustomGroup && (alphaLetter != null || totalExpected > cap)
-        val alphaBucketsFlow = if (meta.sqlScope.isEmptyMatch || !needSqlAlphaBuckets) {
+        ChannelQueryKey(
+            sqlScope = meta.sqlScope,
+            resolvedCategoryId = resolvedCategoryId,
+            cleanQuery = cleanQuery,
+            alphaLetter = alphaLetter,
+            effectiveFavoritesOnly = effectiveFavoritesOnly,
+            categoryScopeId = categoryScopeId,
+            cap = cap,
+            isRecentGroup = isRecentGroup,
+            isCustomGroup = isCustomGroup,
+            needSqlAlphaBuckets = needSqlAlphaBuckets,
+            inlineChannels = when {
+                isRecentGroup -> meta.recentChannels
+                customGroupChannels != null -> customGroupChannels
+                else -> null
+            },
+        )
+    }.distinctUntilChanged()
+
+    private val channelQueryResultsFlow = channelQueryKeyFlow.flatMapLatest { key ->
+        val alphaBucketsFlow = if (key.sqlScope.isEmptyMatch || !key.needSqlAlphaBuckets) {
             flowOf(emptyList())
         } else {
             channelDao.observeVisibleFirstChars(
-                useSourceFilter = meta.sqlScope.useSourceFilter,
-                sourceIds = meta.sqlScope.sourceIds,
-                categoryId = categoryScopeId,
-                favoritesOnly = if (effectiveFavoritesOnly) 1 else 0,
+                useSourceFilter = key.sqlScope.useSourceFilter,
+                sourceIds = key.sqlScope.sourceIds,
+                categoryId = key.categoryScopeId,
+                favoritesOnly = if (key.effectiveFavoritesOnly) 1 else 0,
             ).map { chars ->
                 val buckets = LinkedHashSet<String>()
                 for (raw in chars) {
@@ -705,80 +860,101 @@ class LiveTvViewModel internal constructor(
             }
         }
 
-        val queryFlow = if (meta.sqlScope.isEmptyMatch) {
+        val queryFlow = if (key.sqlScope.isEmptyMatch) {
             flowOf(emptyList())
         } else {
             when {
-                isRecentGroup -> flowOf(meta.recentChannels)
-                customGroupChannels != null -> flowOf(customGroupChannels)
-                isGlobalSearch -> channelDao.searchVisibleChannels(
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    categoryId = categoryScopeId,
-                    favoritesOnly = if (effectiveFavoritesOnly) 1 else 0,
-                    query = cleanQuery,
-                    limit = cap,
+                key.inlineChannels != null -> flowOf(key.inlineChannels)
+                key.cleanQuery.isNotEmpty() -> channelDao.searchVisibleChannels(
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    categoryId = key.categoryScopeId,
+                    favoritesOnly = if (key.effectiveFavoritesOnly) 1 else 0,
+                    query = key.cleanQuery,
+                    limit = key.cap,
                 )
-                alphaLetter == "#" -> channelDao.observeVisibleByNonAlphaPrefix(
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    categoryId = categoryScopeId,
-                    favoritesOnly = if (effectiveFavoritesOnly) 1 else 0,
-                    limit = cap,
+                key.alphaLetter == "#" -> channelDao.observeVisibleByNonAlphaPrefix(
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    categoryId = key.categoryScopeId,
+                    favoritesOnly = if (key.effectiveFavoritesOnly) 1 else 0,
+                    limit = key.cap,
                 )
-                alphaLetter != null -> channelDao.observeVisibleByAlphaPrefix(
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    categoryId = categoryScopeId,
-                    favoritesOnly = if (effectiveFavoritesOnly) 1 else 0,
-                    prefix = alphaLetter,
-                    limit = cap,
+                key.alphaLetter != null -> channelDao.observeVisibleByAlphaPrefix(
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    categoryId = key.categoryScopeId,
+                    favoritesOnly = if (key.effectiveFavoritesOnly) 1 else 0,
+                    prefix = key.alphaLetter,
+                    limit = key.cap,
                 )
-                effectiveFavoritesOnly -> channelDao.observeVisibleFavorites(
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    limit = cap,
+                key.effectiveFavoritesOnly -> channelDao.observeVisibleFavorites(
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    limit = key.cap,
                 )
-                categoryScopeId != null -> channelDao.observeVisibleByCategory(
-                    categoryId = categoryScopeId,
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    limit = cap,
+                key.categoryScopeId != null -> channelDao.observeVisibleByCategory(
+                    categoryId = key.categoryScopeId,
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    limit = key.cap,
                 )
                 else -> channelDao.observeVisibleAllCapped(
-                    useSourceFilter = meta.sqlScope.useSourceFilter,
-                    sourceIds = meta.sqlScope.sourceIds,
-                    limit = cap,
+                    useSourceFilter = key.sqlScope.useSourceFilter,
+                    sourceIds = key.sqlScope.sourceIds,
+                    limit = key.cap,
                 )
             }
         }
 
         combine(queryFlow, alphaBucketsFlow) { rawChannels, sqlBuckets ->
-            val deduped = rawChannels.distinctBy { it.id }
-            val sortedChannels = if ((isRecentGroup || isCustomGroup) && filterInputs.sortOption == LiveTvSortOption.CHANNEL_NUMBER) {
-                deduped
-            } else {
-                sortChannels(deduped, filterInputs.sortOption)
-            }
-            val numbered = assignDisplayNumbers(sortedChannels)
-            val isTruncated = !isRecentGroup && !isCustomGroup && deduped.size >= cap && (totalExpected < 0 || totalExpected > cap)
-
-            ScopedChannelsBundle(
-                meta = meta,
-                filterInputs = filterInputs,
-                resolvedCategoryId = resolvedCategoryId,
-                rawChannels = sortedChannels,
-                numberedChannels = numbered,
-                isTruncated = isTruncated,
+            ChannelQueryOutput(
+                key = key,
+                rawChannels = rawChannels,
                 sqlAlphaBuckets = sqlBuckets,
             )
         }
     }
 
+    private val scopedChannelsFlow = combine(
+        metaSnapshotFlow,
+        interactiveFilter,
+        channelQueryResultsFlow,
+    ) { meta, filterInputs, output ->
+        val key = output.key
+        val deduped = output.rawChannels.distinctBy { it.id }
+        val sortedChannels = if ((key.isRecentGroup || key.isCustomGroup) && filterInputs.sortOption == LiveTvSortOption.CHANNEL_NUMBER) {
+            deduped
+        } else {
+            sortChannels(deduped, filterInputs.sortOption)
+        }
+        val numbered = assignDisplayNumbers(sortedChannels)
+        val totalExpected = when {
+            key.cleanQuery.isNotEmpty() -> -1
+            key.isRecentGroup -> meta.recentChannels.size
+            key.isCustomGroup -> output.key.inlineChannels?.size ?: deduped.size
+            key.alphaLetter != null -> -1
+            key.effectiveFavoritesOnly -> meta.favoriteCount
+            key.categoryScopeId != null -> meta.categoryChannelCounts[key.categoryScopeId] ?: meta.profileChannelCount
+            else -> meta.profileChannelCount
+        }
+        val isTruncated = !key.isRecentGroup && !key.isCustomGroup && deduped.size >= key.cap && (totalExpected < 0 || totalExpected > key.cap)
+
+        ScopedChannelsBundle(
+            meta = meta,
+            filterInputs = filterInputs,
+            resolvedCategoryId = key.resolvedCategoryId,
+            rawChannels = sortedChannels,
+            numberedChannels = numbered,
+            isTruncated = isTruncated,
+            sqlAlphaBuckets = output.sqlAlphaBuckets,
+        )
+    }
+
     private val epgHydrationFlow = combine(
         scopedChannelsFlow,
         visibleWindowRange,
-        epgProgramDao.observeCount(),
+        epgProgramDao.observeCount().distinctUntilChanged(),
     ) { bundle, windowRange, epgCount ->
         val nowMs = nowProvider()
         val timeline = EpgGridBuilder.buildTimelineWindow(
@@ -1006,7 +1182,7 @@ class LiveTvViewModel internal constructor(
         warmTabStateStore?.saveLiveTvUiState(state)
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000L),
+        started = SharingStarted.Lazily,
         initialValue = (warmTabStateStore?.getLiveTvUiState() ?: LiveTvUiState()).copy(
             selectedCategoryId = initialBrowseState.selectedCategoryId,
             lastFocusedChannelId = initialBrowseState.lastFocusedChannelId,
@@ -1034,6 +1210,11 @@ class LiveTvViewModel internal constructor(
             lastFocusedChannelId = nextLastChannelId,
         )
         updateBrowseMemory(updatedMemory)
+        activeLiveSessionStore?.updateActiveGroup(
+            groupId = categoryId,
+            customGroupId = latestMetaSnapshot.customGroupIdBySyntheticId[categoryId],
+            source = LiveSessionUpdateSource.GUIDE,
+        )
         visibleWindowRange.value = 0 to INITIAL_EPG_WINDOW_END_INDEX
         interactiveFilter.value = interactiveFilter.value.copy(
             categoryId = categoryId,
@@ -1357,6 +1538,40 @@ class LiveTvViewModel internal constructor(
             )
         }
 
+    suspend fun loadGroupPreviewChannels(
+        categoryId: Long,
+        limit: Int = MANAGE_GROUP_PREVIEW_LIMIT,
+    ): ManageGroupPreviewState = withContext(Dispatchers.IO) {
+        if (categoryId <= 0L) return@withContext ManageGroupPreviewState()
+        val safeLimit = limit.coerceIn(1, MANAGE_GROUP_PREVIEW_LIMIT)
+        val raw = channelDao.getPreviewChannelsForCategory(
+            categoryId = categoryId,
+            limit = safeLimit,
+        )
+        val totalCount = channelDao.countPreviewChannelsForCategory(categoryId = categoryId)
+        val groupName = latestMetaSnapshot.manageableCategories
+            .firstOrNull { it.id == categoryId }
+            ?.name
+            .orEmpty()
+        val numbered = assignDisplayNumbers(raw)
+        val items = numbered.map { item ->
+            val formatted = ChannelDisplayFormatter.format(item.channel.effectiveName)
+            ManageGroupPreviewChannelUi(
+                channelId = item.channel.id,
+                displayNumber = item.displayNumber,
+                displayName = formatted.displayName,
+                qualityBadges = formatted.qualityBadges,
+            )
+        }
+        ManageGroupPreviewState(
+            categoryId = categoryId,
+            groupName = groupName,
+            totalCount = maxOf(totalCount, items.size),
+            channels = items,
+            isLoading = false,
+        )
+    }
+
     private fun sortChannels(
         channels: List<ChannelEntity>,
         sortOption: LiveTvSortOption,
@@ -1393,6 +1608,7 @@ class LiveTvViewModel internal constructor(
         const val MAX_CATEGORY_CHANNELS_DISPLAY: Int = 1_000
         const val MAX_SEARCH_RESULTS: Int = 300
         const val MAX_ZAP_WINDOW_IDS: Int = 120
+        const val MANAGE_GROUP_PREVIEW_LIMIT: Int = 50
         private const val ACTIVE_LOOKBACK_PAD_MS: Long = 60L * 60L * 1_000L
         private const val INITIAL_EPG_WINDOW_END_INDEX: Int = 60
         private const val EPG_WINDOW_OVERSCAN: Int = 15

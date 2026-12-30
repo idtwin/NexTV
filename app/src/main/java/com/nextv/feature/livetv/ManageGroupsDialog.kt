@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -42,6 +45,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -74,20 +78,30 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.iptv.CategoryPrefixExtractor
 import com.nextv.ui.theme.CinematicGlass
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.text.NumberFormat
+import java.util.Locale
 
-private val GroupObsidianBg = Color(0xFF08090B)
-private val GroupPanelBg = Color(0xF7111215)
-private val GroupPillBg = Color(0xFF141519)
-private val GroupBorderSubtle = Color.White.copy(alpha = 0.08f)
+private val GroupObsidianBg = Color(0xFF08090C)
+private val GroupPanelBg = Color(0xFA101216)
+private val GroupSidebarBg = Color(0xFF17191F)
+private val GroupRowBg = Color(0xFF121419)
+private val GroupRowFocusedBg = Color(0xFF1E2129)
+private val GroupPillBg = Color(0xFF17191F)
+private val GroupBadgeBg = Color(0xFF1A1B20)
+private val GroupBorderSubtle = Color.White.copy(alpha = 0.09f)
 private val GroupAmber = Color(0xFFE5A93C)
 private val GroupTextPrimary = Color(0xFFF4F5F7)
+private val GroupTextSecondary = Color(0xFFB4B9C4)
 private val GroupTextMuted = Color(0xFF8E939E)
 
+private const val PREVIEW_LOAD_DEBOUNCE_MS = 130L
+
 /**
- * Minimal True Obsidian Glass dialog for showing/hiding Live TV groups (categories) with
- * auto-detected prefix chips, fast whitelist actions (`Keep Only Filtered`), and D-pad-safe
- * search input that never traps focus or auto-opens the soft keyboard.
+ * Split-pane Ambient Cinema modal for showing/hiding Live TV groups (categories) with
+ * auto-detected prefix chips, fast whitelist actions (`Keep Only Filtered`), un-trapped D-pad
+ * search input, and a live right-hand Channel Preview Sidebar backed by bounded SQL queries.
  * Changes persist immediately in Room (`categories.isHidden`) and survive playlist re-syncs.
  */
 @OptIn(ExperimentalTvMaterial3Api::class)
@@ -95,6 +109,7 @@ private val GroupTextMuted = Color(0xFF8E939E)
 fun ManageGroupsDialog(
     isOpen: Boolean,
     categories: List<LiveTvCategoryItem>,
+    onLoadPreviewChannels: suspend (categoryId: Long) -> ManageGroupPreviewState = { ManageGroupPreviewState() },
     onToggleCategoryHidden: (categoryId: Long, isHidden: Boolean) -> Unit,
     onShowAll: () -> Unit,
     onHideAll: () -> Unit,
@@ -103,12 +118,16 @@ fun ManageGroupsDialog(
 ) {
     if (!isOpen) return
 
+    val numFmt = remember { NumberFormat.getIntegerInstance(Locale.US) }
     var filterQuery by remember { mutableStateOf("") }
     var textFieldValue by remember { mutableStateOf(TextFieldValue("")) }
     var selectedPrefix by remember { mutableStateOf<String?>(null) }
     var isEditingSearch by remember { mutableStateOf(false) }
     var isSearchBoxFocused by remember { mutableStateOf(false) }
     var wasTextFieldFocused by remember { mutableStateOf(false) }
+    var focusedPreviewCategoryId by remember { mutableStateOf<Long?>(null) }
+    var isPreviewPaneFocused by remember { mutableStateOf(false) }
+    var previewState by remember { mutableStateOf(ManageGroupPreviewState()) }
 
     val coroutineScope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -120,6 +139,10 @@ fun ManageGroupsDialog(
     val doneRequester = remember { FocusRequester() }
     val firstChipRequester = remember { FocusRequester() }
     val firstRowRequester = remember { FocusRequester() }
+    val previewFirstItemRequester = remember { FocusRequester() }
+    val groupRowRequesters = remember { HashMap<Long, FocusRequester>() }
+    val groupListState = rememberLazyListState()
+    val previewListState = rememberLazyListState()
 
     if (textFieldValue.text != filterQuery) {
         textFieldValue = TextFieldValue(filterQuery, TextRange(filterQuery.length))
@@ -138,6 +161,56 @@ fun ManageGroupsDialog(
     val visibleCount = remember(categories) { categories.count { !it.isHidden } }
     val hiddenCount = categories.size - visibleCount
     val hasActiveFilter = selectedPrefix != null || filterQuery.isNotBlank()
+
+    // Seed focusedPreviewCategoryId cleanly when the filtered list changes
+    LaunchedEffect(filtered) {
+        val currentId = focusedPreviewCategoryId
+        if (currentId == null || filtered.none { it.id == currentId }) {
+            focusedPreviewCategoryId = filtered.firstOrNull()?.id
+            if (isPreviewPaneFocused && filtered.isEmpty()) {
+                isPreviewPaneFocused = false
+            }
+        }
+    }
+
+    val activePreviewGroupItem = remember(filtered, focusedPreviewCategoryId) {
+        filtered.firstOrNull { it.id == focusedPreviewCategoryId } ?: filtered.firstOrNull()
+    }
+
+    // Debounced live channel preview loader (bounded LIMIT 50 via Room DAO)
+    LaunchedEffect(focusedPreviewCategoryId) {
+        val targetId = focusedPreviewCategoryId
+        if (targetId == null || targetId <= 0L) {
+            previewState = ManageGroupPreviewState()
+            return@LaunchedEffect
+        }
+        val groupName = activePreviewGroupItem?.name.orEmpty()
+        val expectedCount = activePreviewGroupItem?.channelCount ?: 0
+        previewState = previewState.copy(
+            categoryId = targetId,
+            groupName = groupName,
+            totalCount = expectedCount,
+            isLoading = true,
+        )
+        delay(PREVIEW_LOAD_DEBOUNCE_MS)
+        val loaded = runCatching { onLoadPreviewChannels(targetId) }.getOrElse {
+            ManageGroupPreviewState(
+                categoryId = targetId,
+                groupName = groupName,
+                totalCount = expectedCount,
+                channels = emptyList(),
+                isLoading = false,
+            )
+        }
+        if (focusedPreviewCategoryId == targetId) {
+            previewState = loaded.copy(
+                groupName = loaded.groupName.ifBlank { groupName },
+                totalCount = if (loaded.totalCount > 0) loaded.totalCount else expectedCount,
+                isLoading = false,
+            )
+            runCatching { previewListState.scrollToItem(0) }
+        }
+    }
 
     val downFromSearch: () -> FocusRequester = {
         when {
@@ -164,6 +237,29 @@ fun ManageGroupsDialog(
         }
     }
 
+    val returnFocusToFocusedGroupRow: () -> Unit = {
+        isPreviewPaneFocused = false
+        val targetId = focusedPreviewCategoryId
+        coroutineScope.launch {
+            withFrameNanos { }
+            val landed = targetId?.let { id ->
+                runCatching { groupRowRequesters[id]?.requestFocus() }.getOrElse { false }
+            } == true
+            if (!landed) {
+                val fallback = if (filtered.isNotEmpty()) firstRowRequester else doneRequester
+                runCatching { fallback.requestFocus() }
+            }
+        }
+    }
+
+    val handleBackAction: () -> Unit = {
+        when {
+            isEditingSearch -> exitSearchTo(searchBoxRequester)
+            isPreviewPaneFocused -> returnFocusToFocusedGroupRow()
+            else -> onDismiss()
+        }
+    }
+
     LaunchedEffect(isEditingSearch) {
         if (isEditingSearch) {
             withFrameNanos { }
@@ -187,56 +283,46 @@ fun ManageGroupsDialog(
     }
 
     Dialog(
-        onDismissRequest = {
-            if (isEditingSearch) exitSearchTo(searchBoxRequester) else onDismiss()
-        },
+        onDismissRequest = handleBackAction,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
     ) {
-        BackHandler(enabled = true) {
-            if (isEditingSearch) exitSearchTo(searchBoxRequester) else onDismiss()
-        }
+        BackHandler(enabled = true, onBack = handleBackAction)
 
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.68f))
+                .background(Color.Black.copy(alpha = 0.72f))
                 .onPreviewKeyEvent { keyEvent ->
                     if (keyEvent.type == KeyEventType.KeyDown &&
                         (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
                     ) {
-                        if (isEditingSearch) {
-                            exitSearchTo(searchBoxRequester)
-                        } else {
-                            onDismiss()
-                        }
+                        handleBackAction()
                         true
                     } else {
                         false
                     }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures {
-                        if (isEditingSearch) exitSearchTo(searchBoxRequester) else onDismiss()
-                    }
+                    detectTapGestures { handleBackAction() }
                 },
             contentAlignment = Alignment.Center,
         ) {
-            val panelShape = RoundedCornerShape(14.dp)
+            val panelShape = RoundedCornerShape(16.dp)
             Column(
                 modifier = Modifier
-                    .width(640.dp)
-                    .fillMaxHeight(0.86f)
+                    .fillMaxWidth(0.92f)
+                    .fillMaxHeight(0.88f)
                     .clip(panelShape)
                     .background(GroupPanelBg)
                     .border(1.dp, GroupBorderSubtle, panelShape)
                     .pointerInput(Unit) { detectTapGestures { } }
-                    .padding(horizontal = 20.dp, vertical = 18.dp),
+                    .padding(horizontal = 22.dp, vertical = 18.dp),
                 verticalArrangement = Arrangement.spacedBy(11.dp),
             ) {
-                // Header with whitelist actions
+                // Full-width top header with summary & whitelist actions
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -246,7 +332,7 @@ fun ManageGroupsDialog(
                         Text(
                             text = "Manage Groups",
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
+                                fontSize = 19.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
                             color = GroupTextPrimary,
@@ -258,7 +344,10 @@ fun ManageGroupsDialog(
                             } else {
                                 "$visibleCount visible · $hiddenCount hidden"
                             },
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 12.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
                             color = GroupTextMuted,
                             maxLines = 1,
                         )
@@ -315,7 +404,7 @@ fun ManageGroupsDialog(
                     }
                 }
 
-                // D-pad safe filter input (press OK to edit; DPAD_DOWN / DPAD_UP / Done / Back cleanly exit)
+                // Un-trapped D-pad safe filter input
                 val inputShape = RoundedCornerShape(10.dp)
                 val searchActive = isSearchBoxFocused || isEditingSearch
                 Row(
@@ -338,6 +427,7 @@ fun ManageGroupsDialog(
                         }
                         .onFocusChanged { state ->
                             isSearchBoxFocused = state.hasFocus
+                            if (state.hasFocus) isPreviewPaneFocused = false
                             if (!state.hasFocus && isEditingSearch) {
                                 keyboardController?.hide()
                                 isEditingSearch = false
@@ -452,7 +542,7 @@ fun ManageGroupsDialog(
                     }
                 }
 
-                // Auto-detected Prefix Chips (`All`, `US`, `UK`, `SPORTS`, etc.)
+                // Auto-detected Prefix Chips (`All`, `USA`, `UK`, etc.)
                 if (prefixChips.isNotEmpty()) {
                     LazyRow(
                         modifier = Modifier.fillMaxWidth(),
@@ -468,7 +558,8 @@ fun ManageGroupsDialog(
                                     .focusProperties {
                                         up = searchBoxRequester
                                         if (filtered.isNotEmpty()) down = firstRowRequester
-                                    },
+                                    }
+                                    .onFocusChanged { if (it.isFocused) isPreviewPaneFocused = false },
                                 onClick = { selectedPrefix = null },
                             )
                         }
@@ -480,10 +571,12 @@ fun ManageGroupsDialog(
                             ManageGroupsPrefixChip(
                                 label = "${chip.prefix} (${chip.groupCount})",
                                 isSelected = isSelected,
-                                modifier = Modifier.focusProperties {
-                                    up = searchBoxRequester
-                                    if (filtered.isNotEmpty()) down = firstRowRequester
-                                },
+                                modifier = Modifier
+                                    .focusProperties {
+                                        up = searchBoxRequester
+                                        if (filtered.isNotEmpty()) down = firstRowRequester
+                                    }
+                                    .onFocusChanged { if (it.isFocused) isPreviewPaneFocused = false },
                                 onClick = {
                                     selectedPrefix = if (isSelected) null else chip.prefix
                                 },
@@ -492,59 +585,408 @@ fun ManageGroupsDialog(
                     }
                 }
 
-                // Hairline scrollable list
-                if (filtered.isEmpty()) {
+                // Split-Pane Body: Left Group List (58%) + Right Live Channel Preview Sidebar (42%)
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    // Left Pane: Strictly clipped filterable group list
                     Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
+                            .weight(0.58f)
+                            .fillMaxHeight()
+                            .clipToBounds(),
                     ) {
-                        Text(
-                            text = if (categories.isEmpty()) {
-                                "No groups synced yet."
-                            } else {
-                                "No groups match current filter."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = GroupTextMuted,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(vertical = 2.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        itemsIndexed(
-                            items = filtered,
-                            key = { idx, item ->
-                                if (item.id > 0L) "manage_grp_${item.id}" else "manage_grp_idx_$idx"
-                            },
-                        ) { index, item ->
-                            ManageGroupToggleRow(
-                                item = item,
-                                modifier = Modifier
-                                    .then(if (index == 0) Modifier.focusRequester(firstRowRequester) else Modifier)
-                                    .focusProperties {
-                                        if (index == 0) {
-                                            up = if (prefixChips.isNotEmpty()) firstChipRequester else searchBoxRequester
-                                        }
+                        if (filtered.isEmpty()) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = if (categories.isEmpty()) {
+                                        "No groups synced yet."
+                                    } else {
+                                        "No groups match current filter."
                                     },
-                                onToggle = { onToggleCategoryHidden(item.id, !item.isHidden) },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = GroupTextMuted,
+                                )
+                            }
+                        } else {
+                            val canMoveRightToPreview = previewState.channels.isNotEmpty() &&
+                                previewState.categoryId == focusedPreviewCategoryId
+                            LazyColumn(
+                                state = groupListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .clipToBounds(),
+                                contentPadding = PaddingValues(top = 2.dp, bottom = 14.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                itemsIndexed(
+                                    items = filtered,
+                                    key = { idx, item ->
+                                        if (item.id > 0L) "manage_grp_${item.id}" else "manage_grp_idx_$idx"
+                                    },
+                                ) { index, item ->
+                                    val rowReq = groupRowRequesters.getOrPut(item.id) { FocusRequester() }
+                                    ManageGroupToggleRow(
+                                        item = item,
+                                        isActivePreview = item.id == focusedPreviewCategoryId,
+                                        modifier = Modifier
+                                            .focusRequester(rowReq)
+                                            .then(if (index == 0) Modifier.focusRequester(firstRowRequester) else Modifier)
+                                            .onFocusChanged { state ->
+                                                if (state.isFocused) {
+                                                    focusedPreviewCategoryId = item.id
+                                                    isPreviewPaneFocused = false
+                                                }
+                                            }
+                                            .onPreviewKeyEvent { keyEvent ->
+                                                if (keyEvent.type == KeyEventType.KeyDown &&
+                                                    keyEvent.key == Key.DirectionRight
+                                                ) {
+                                                    if (canMoveRightToPreview) {
+                                                        isPreviewPaneFocused = true
+                                                        runCatching { previewFirstItemRequester.requestFocus() }
+                                                    }
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            }
+                                            .focusProperties {
+                                                left = FocusRequester.Cancel
+                                                right = if (canMoveRightToPreview) {
+                                                    previewFirstItemRequester
+                                                } else {
+                                                    FocusRequester.Cancel
+                                                }
+                                                if (index == 0) {
+                                                    up = if (prefixChips.isNotEmpty()) firstChipRequester else searchBoxRequester
+                                                }
+                                            },
+                                        onToggle = { onToggleCategoryHidden(item.id, !item.isHidden) },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Right Pane: Live Channel Preview Sidebar
+                    val sidebarShape = RoundedCornerShape(12.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(0.42f)
+                            .fillMaxHeight()
+                            .clip(sidebarShape)
+                            .background(GroupSidebarBg)
+                            .border(
+                                width = 1.dp,
+                                color = if (isPreviewPaneFocused) Color.White.copy(alpha = 0.24f) else GroupBorderSubtle,
+                                shape = sidebarShape,
                             )
+                            .clipToBounds()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        // Sidebar Header
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = activePreviewGroupItem?.name ?: previewState.groupName.ifBlank { "Channel Preview" },
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                    ),
+                                    color = GroupTextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                val countToDisplay = when {
+                                    previewState.categoryId == activePreviewGroupItem?.id && !previewState.isLoading ->
+                                        previewState.totalCount
+                                    activePreviewGroupItem != null -> activePreviewGroupItem.channelCount
+                                    else -> 0
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(GroupBadgeBg)
+                                        .border(0.75.dp, GroupBorderSubtle, RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp),
+                                ) {
+                                    Text(
+                                        text = "${numFmt.format(countToDisplay)} ch",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = GroupTextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = when {
+                                    isPreviewPaneFocused -> "◀ Back to groups"
+                                    previewState.channels.isNotEmpty() -> "▶ Inspect channels"
+                                    else -> "Channel preview"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = if (isPreviewPaneFocused) GroupAmber else GroupTextMuted,
+                                maxLines = 1,
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(0.75.dp)
+                                .background(GroupBorderSubtle),
+                        )
+
+                        // Sidebar Body
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .clipToBounds(),
+                        ) {
+                            when {
+                                activePreviewGroupItem == null -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Select a group to preview channels",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = GroupTextMuted,
+                                        )
+                                    }
+                                }
+                                previewState.isLoading && previewState.channels.isEmpty() -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = GroupAmber,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                                previewState.channels.isEmpty() -> {
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "No visible channels in this group.",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = GroupTextMuted,
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    val returnGroupReq = focusedPreviewCategoryId?.let { groupRowRequesters[it] }
+                                        ?: firstRowRequester
+                                    LazyColumn(
+                                        state = previewListState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .clipToBounds(),
+                                        contentPadding = PaddingValues(top = 4.dp, bottom = 12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        itemsIndexed(
+                                            items = previewState.channels,
+                                            key = { idx, ch ->
+                                                if (ch.channelId > 0L) "preview_ch_${previewState.categoryId}_${ch.channelId}"
+                                                else "preview_ch_${previewState.categoryId}_idx_$idx"
+                                            },
+                                        ) { index, channel ->
+                                            ManageGroupPreviewChannelRow(
+                                                channel = channel,
+                                                modifier = Modifier
+                                                    .then(
+                                                        if (index == 0) {
+                                                            Modifier.focusRequester(previewFirstItemRequester)
+                                                        } else {
+                                                            Modifier
+                                                        },
+                                                    )
+                                                    .onFocusChanged { state ->
+                                                        if (state.isFocused) {
+                                                            isPreviewPaneFocused = true
+                                                        }
+                                                    }
+                                                    .onPreviewKeyEvent { keyEvent ->
+                                                        if (keyEvent.type == KeyEventType.KeyDown &&
+                                                            (keyEvent.key == Key.DirectionLeft ||
+                                                                keyEvent.key == Key.Back ||
+                                                                keyEvent.key == Key.Escape)
+                                                        ) {
+                                                            returnFocusToFocusedGroupRow()
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    }
+                                                    .focusProperties {
+                                                        left = returnGroupReq
+                                                        right = FocusRequester.Cancel
+                                                        if (index == 0) up = FocusRequester.Cancel
+                                                    },
+                                            )
+                                        }
+                                        if (previewState.overflowCount > 0) {
+                                            item(key = "preview_overflow_${previewState.categoryId}") {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(top = 6.dp, bottom = 2.dp),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = "+ ${numFmt.format(previewState.overflowCount)} more channels",
+                                                        style = MaterialTheme.typography.labelSmall.copy(
+                                                            fontSize = 11.sp,
+                                                            fontFeatureSettings = "tnum",
+                                                        ),
+                                                        color = GroupTextMuted,
+                                                        maxLines = 1,
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
 
+                // Clean footer separated below clipped split-pane body
                 Text(
-                    text = "Pick a prefix chip + Keep Only Filtered to trim 50k playlists in seconds",
+                    text = "OK toggles group visibility · ▶ inspects channels · Pick a prefix chip + Keep Only Filtered to trim fast",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                     color = GroupTextMuted,
                     maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun ManageGroupPreviewChannelRow(
+    channel: ManageGroupPreviewChannelUi,
+    modifier: Modifier = Modifier,
+) {
+    val shape = RoundedCornerShape(8.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = {},
+        modifier = modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .onFocusChanged { isFocused = it.isFocused },
+        shape = ClickableSurfaceDefaults.shape(shape = shape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = GroupRowBg,
+            contentColor = GroupTextPrimary,
+            focusedContainerColor = GroupRowFocusedBg,
+            focusedContentColor = Color.White,
+        ),
+        border = ClickableSurfaceDefaults.border(
+            border = Border(border = BorderStroke(1.dp, Color.White.copy(alpha = 0.05f)), shape = shape),
+            focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = shape),
+        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .widthIn(min = 34.dp)
+                    .height(22.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(GroupBadgeBg)
+                    .border(0.75.dp, GroupBorderSubtle, RoundedCornerShape(6.dp))
+                    .padding(horizontal = 5.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "${channel.displayNumber}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (isFocused) GroupAmber else GroupTextMuted,
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+            Text(
+                text = channel.displayName,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 12.5.sp,
+                    fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
+                ),
+                color = if (isFocused) Color.White else GroupTextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            if (channel.qualityBadges.isNotEmpty()) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    channel.qualityBadges.take(2).forEach { badge ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .background(GroupBadgeBg)
+                                .border(0.75.dp, GroupBorderSubtle, RoundedCornerShape(4.dp))
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                        ) {
+                            Text(
+                                text = badge,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 8.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    letterSpacing = 0.2.sp,
+                                ),
+                                color = GroupTextMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
             }
         }
     }
@@ -660,6 +1102,7 @@ private fun ManageGroupsPillButton(
 @Composable
 private fun ManageGroupToggleRow(
     item: LiveTvCategoryItem,
+    isActivePreview: Boolean = false,
     modifier: Modifier = Modifier,
     onToggle: () -> Unit,
 ) {
@@ -676,13 +1119,19 @@ private fun ManageGroupToggleRow(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = Color(0xFF111215),
+            containerColor = if (isActivePreview) GroupSidebarBg else GroupRowBg,
             contentColor = if (isVisible) GroupTextPrimary else GroupTextMuted,
-            focusedContainerColor = Color(0xFF17181C),
+            focusedContainerColor = GroupRowFocusedBg,
             focusedContentColor = GroupTextPrimary,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, GroupBorderSubtle), shape = shape),
+            border = Border(
+                border = BorderStroke(
+                    1.dp,
+                    if (isActivePreview) GroupAmber.copy(alpha = 0.42f) else GroupBorderSubtle,
+                ),
+                shape = shape,
+            ),
             focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = shape),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
@@ -721,7 +1170,10 @@ private fun ManageGroupToggleRow(
             }
             Text(
                 text = "${item.channelCount}",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.5.sp,
+                    fontFeatureSettings = "tnum",
+                ),
                 color = GroupTextMuted,
                 maxLines = 1,
             )

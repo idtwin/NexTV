@@ -237,6 +237,7 @@ class PlayerViewModel @Inject constructor(
     private val recentLiveChannelsStore: RecentLiveChannelsStore,
     private val channelAspectRatioStore: ChannelAspectRatioStore,
     private val liveLineupOrganizerStore: LiveLineupOrganizerStore,
+    private val activeLiveSessionStore: ActiveLiveSessionStore,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -621,6 +622,28 @@ class PlayerViewModel @Inject constructor(
         }
         aspectRatioOverriddenInSession = channelAspectOverride != null
         val groupLabel = resolveGroupLabel(request.categoryId ?: activeChannel.categoryId)
+        val initialDrawerGroupKey = when {
+            !request.customGroupId.isNullOrBlank() -> LiveLineupOrganizerStore.customGroupKey(request.customGroupId)
+            request.categoryId != null && request.categoryId > 0L ->
+                LiveLineupOrganizerStore.categoryGroupKey(request.categoryId)
+            activeLiveSessionStore.state.value.activeGroupId != null ->
+                activeLiveSessionStore.state.value.let { session ->
+                    ActiveLiveSessionStore.groupToDrawerKey(
+                        groupId = session.activeGroupId,
+                        customGroupId = session.activeCustomGroupId,
+                    )
+                }
+            activeChannel.categoryId != null && activeChannel.categoryId > 0L ->
+                LiveLineupOrganizerStore.categoryGroupKey(activeChannel.categoryId)
+            else -> DRAWER_GROUP_ALL
+        }
+        val (resolvedGroupId, resolvedCustomGroupId) = ActiveLiveSessionStore.drawerKeyToGroup(initialDrawerGroupKey)
+        activeLiveSessionStore.updateActiveChannel(
+            groupId = resolvedGroupId,
+            customGroupId = resolvedCustomGroupId,
+            channelId = activeChannel.id,
+            source = LiveSessionUpdateSource.FULLSCREEN_PLAYER,
+        )
         val normalizedRequest = request.copy(
             channelId = activeChannel.id,
             streamUrl = currentStreamUrl,
@@ -628,16 +651,11 @@ class PlayerViewModel @Inject constructor(
             logoUrl = activeChannel.logoUrl,
             categoryId = activeChannel.categoryId ?: request.categoryId,
             channelIdsOrder = windowLiveChannelIds(channelList, currentIdx),
+            customGroupId = resolvedCustomGroupId,
         )
         val canReuseLivePlayer = livePiPController.canReuseActiveStream(normalizedRequest)
         val reusedExo = if (canReuseLivePlayer) playerController.getActivePlayer() else null
         val reusedBadge = if (canReuseLivePlayer) livePiPController.state.value.decodedStreamBadge else null
-        val initialDrawerGroupKey = when {
-            !request.customGroupId.isNullOrBlank() -> LiveLineupOrganizerStore.customGroupKey(request.customGroupId)
-            normalizedRequest.categoryId != null && normalizedRequest.categoryId > 0L ->
-                LiveLineupOrganizerStore.categoryGroupKey(normalizedRequest.categoryId)
-            else -> DRAWER_GROUP_ALL
-        }
 
         _uiState.update {
             it.copy(
@@ -963,6 +981,13 @@ class PlayerViewModel @Inject constructor(
         val state = _uiState.value
         val activeChannel = state.currentLiveChannel ?: return false
         if (!state.isLive || currentStreamUrl.isBlank()) return false
+        val (sessionGroupId, sessionCustomGroupId) = ActiveLiveSessionStore.drawerKeyToGroup(state.selectedLiveDrawerGroupKey)
+        activeLiveSessionStore.updateActiveChannel(
+            groupId = sessionGroupId,
+            customGroupId = sessionCustomGroupId,
+            channelId = activeChannel.id,
+            source = LiveSessionUpdateSource.FULLSCREEN_PLAYER,
+        )
         val request = PlaybackRequest.LiveChannel(
             channelId = activeChannel.id,
             streamUrl = currentStreamUrl,
@@ -971,6 +996,7 @@ class PlayerViewModel @Inject constructor(
             currentProgramTitle = state.currentLiveInfo?.currentTitle ?: state.subtitleText,
             categoryId = activeChannel.categoryId,
             channelIdsOrder = windowLiveChannelIds(state.liveChannels, state.currentLiveChannelIndex),
+            customGroupId = sessionCustomGroupId,
         )
         handedOffToEpgPip = true
         cancelAsyncPlaybackWork()
@@ -1124,9 +1150,15 @@ class PlayerViewModel @Inject constructor(
             else -> listOf(channel) + state.liveChannels
         }
         val index = targetList.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
+        val updatedGroupLabel = state.liveDrawerGroups
+            .firstOrNull { it.key == state.selectedLiveDrawerGroupKey }
+            ?.label
+            ?.takeIf { it.isNotBlank() }
+            ?: state.currentLiveGroupLabel
         _uiState.update {
             it.copy(
                 liveChannels = targetList,
+                currentLiveGroupLabel = updatedGroupLabel,
                 showChannelDrawer = false,
             )
         }
@@ -1144,8 +1176,17 @@ class PlayerViewModel @Inject constructor(
             if (idx >= 0) {
                 switchLiveChannel(channel = state.liveChannels[idx], index = idx)
             } else {
+                val targetGroupKey = inMemoryPrev.categoryId
+                    ?.takeIf { it > 0L }
+                    ?.let { LiveLineupOrganizerStore.categoryGroupKey(it) }
+                    ?: DRAWER_GROUP_ALL
                 val updated = listOf(inMemoryPrev) + state.liveChannels
-                _uiState.update { it.copy(liveChannels = updated) }
+                _uiState.update {
+                    it.copy(
+                        liveChannels = updated,
+                        selectedLiveDrawerGroupKey = targetGroupKey,
+                    )
+                }
                 switchLiveChannel(channel = inMemoryPrev, index = 0)
             }
             return
@@ -1168,8 +1209,17 @@ class PlayerViewModel @Inject constructor(
             if (idx >= 0) {
                 switchLiveChannel(channel = latestChannels[idx], index = idx)
             } else {
+                val targetGroupKey = fetched.categoryId
+                    ?.takeIf { it > 0L }
+                    ?.let { LiveLineupOrganizerStore.categoryGroupKey(it) }
+                    ?: DRAWER_GROUP_ALL
                 val updated = listOf(fetched) + latestChannels
-                _uiState.update { it.copy(liveChannels = updated) }
+                _uiState.update {
+                    it.copy(
+                        liveChannels = updated,
+                        selectedLiveDrawerGroupKey = targetGroupKey,
+                    )
+                }
                 switchLiveChannel(channel = fetched, index = 0)
             }
         }
@@ -1231,6 +1281,16 @@ class PlayerViewModel @Inject constructor(
             )
         }
 
+        val (sessionGroupId, sessionCustomGroupId) = ActiveLiveSessionStore.drawerKeyToGroup(
+            _uiState.value.selectedLiveDrawerGroupKey,
+        )
+        activeLiveSessionStore.updateActiveChannel(
+            groupId = sessionGroupId,
+            customGroupId = sessionCustomGroupId,
+            channelId = channel.id,
+            source = LiveSessionUpdateSource.FULLSCREEN_PLAYER,
+        )
+
         val liveReq = PlaybackRequest.LiveChannel(
             channelId = channel.id,
             streamUrl = currentStreamUrl,
@@ -1238,6 +1298,7 @@ class PlayerViewModel @Inject constructor(
             logoUrl = channel.logoUrl,
             categoryId = channel.categoryId,
             channelIdsOrder = windowLiveChannelIds(_uiState.value.liveChannels, index),
+            customGroupId = sessionCustomGroupId,
         )
         livePiPController.updateActiveLiveChannel(
             request = liveReq,
@@ -1294,6 +1355,12 @@ class PlayerViewModel @Inject constructor(
                 liveDrawerFavoritesOnly = mappedTab == LiveDrawerTab.FAVORITES,
             )
         }
+        val (sessionGroupId, sessionCustomGroupId) = ActiveLiveSessionStore.drawerKeyToGroup(cleanKey)
+        activeLiveSessionStore.updateActiveGroup(
+            groupId = sessionGroupId,
+            customGroupId = sessionCustomGroupId,
+            source = LiveSessionUpdateSource.FULLSCREEN_PLAYER,
+        )
         loadDrawerGroupChannelsAndEpg(cleanKey)
     }
 
@@ -1724,7 +1791,14 @@ class PlayerViewModel @Inject constructor(
 
     fun selectBackupChannel(channel: ChannelEntity) {
         closeBackupPicker()
-        _uiState.update { it.copy(errorMessage = null) }
+        val backupCatId = channel.categoryId?.takeIf { it > 0L }
+        val backupGroupKey = backupCatId?.let { LiveLineupOrganizerStore.categoryGroupKey(it) }
+        _uiState.update {
+            it.copy(
+                errorMessage = null,
+                selectedLiveDrawerGroupKey = backupGroupKey ?: it.selectedLiveDrawerGroupKey,
+            )
+        }
         selectChannel(channel)
     }
 
