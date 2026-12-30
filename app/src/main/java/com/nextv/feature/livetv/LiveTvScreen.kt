@@ -5,6 +5,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -55,13 +57,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -70,8 +75,11 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -90,6 +98,7 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.iptv.ChannelBackupCandidate
 import com.nextv.data.iptv.ChannelDisplayFormatter
@@ -134,23 +143,137 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private val TheaterObsidianGround = Color(0xFF08090B)
-private val TheaterSurface = Color(0xFF111215)
-private val TheaterSurfaceFocused = Color(0xFF17181C)
-private val TheaterSurfacePreview = Color(0xFF141519)
-private val TheaterLogoTileBg = Color(0xFF1A1B1F)
-private val TheaterBadgeBg = Color(0xFF1D1F24)
-private val TheaterBadgeText = Color(0xFF9CA2AE)
-private val TheaterTrackBg = Color(0xFF2A2C32)
-private val TheaterPillBg = Color(0xFF141519)
-private val TheaterPillBorder = Color.White.copy(alpha = 0.10f)
-private val TheaterBorder = Color.White.copy(alpha = 0.08f)
-private val TheaterHairline = Color.White.copy(alpha = 0.07f)
-private val TheaterAmber = Color(0xFFE5A93C)
-private val TheaterObsidianDark = Color(0xFF0B0C0E)
-private val TheaterTextPrimary = Color(0xFFF4F5F7)
-private val TheaterTextSecondary = Color(0xFFA0A6B2)
-private val TheaterTextMuted = Color(0xFF8E939E)
+private val AmbientObsidianCanvas = Color(0xFF090A0D)
+private val AmbientGlassSurface = Color(0xCC14161B)
+private val AmbientGlassElevated = Color(0xB817191F)
+private val AmbientGlassFocused = Color(0xE622252E)
+private val AmbientGlassPreview = Color(0xD81B1D24)
+private val AmbientGlassLiveCell = Color(0xD61A1C22)
+private val AmbientLogoTileBg = Color(0xFF1A1B20)
+private val AmbientBadgeBg = Color(0xCC1E2027)
+private val AmbientTrackBg = Color(0xFF2B2D35)
+private val AmbientBorder = Color.White.copy(alpha = 0.09f)
+private val AmbientHairline = Color.White.copy(alpha = 0.07f)
+private val AmbientAmber = Color(0xFFE5A93C)
+private val AmbientPlayheadAmber = Color(0xBFE5A93C)
+private val AmbientObsidianDark = Color(0xFF090A0D)
+private val AmbientTextPrimary = Color(0xFFF4F5F7)
+private val AmbientTextSecondary = Color(0xFFB4B9C4)
+private val AmbientTextMuted = Color(0xFF9BA1AE)
+
+private val TimelineRulerFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
+
+data class PositionedTimelineCell(
+    val cell: EpgProgramCell,
+    val startOffsetDp: Float,
+    val widthDp: Float,
+)
+
+data class TimelineRulerTick(
+    val epochMs: Long,
+    val label: String,
+    val offsetDp: Float,
+    val isNow: Boolean,
+)
+
+/**
+ * Pure geometry helper for the restored scrollable Live TV Timeline Guide.
+ * Computes non-overlapping duration-proportional cells, 30-minute ruler ticks,
+ * and clamped horizontal scroll targets so D-pad stepping always stays visible.
+ */
+object LiveTimelineLayout {
+    val TIMELINE_CHANNEL_COL_WIDTH: Dp = 228.dp
+    val TIMELINE_COL_GAP: Dp = 10.dp
+    const val TIMELINE_DP_PER_MINUTE: Float = 4.6f
+    const val MIN_TIMELINE_CELL_WIDTH_DP: Float = 112f
+    const val TIMELINE_CELL_GAP_DP: Float = 6f
+    const val MIN_FIRST_TICK_OFFSET_MS: Long = 12L * 60_000L
+    private const val HALF_HOUR_MS: Long = 30L * 60_000L
+
+    fun buildPositionedCells(
+        cells: List<EpgProgramCell>,
+        nowMs: Long,
+        dpPerMinute: Float = TIMELINE_DP_PER_MINUTE,
+    ): List<PositionedTimelineCell> {
+        if (cells.isEmpty() || dpPerMinute <= 0f) return emptyList()
+        val result = ArrayList<PositionedTimelineCell>(cells.size)
+        var cursorDp = 0f
+        for (cell in cells) {
+            if (cell.visibleEndMs <= nowMs) continue
+            val effectiveStartMs = maxOf(cell.visibleStartMs, nowMs)
+            val durationMinutes = ((cell.visibleEndMs - effectiveStartMs).coerceAtLeast(60_000L)) / 60_000f
+            val widthDp = maxOf(MIN_TIMELINE_CELL_WIDTH_DP, durationMinutes * dpPerMinute)
+            result.add(
+                PositionedTimelineCell(
+                    cell = cell,
+                    startOffsetDp = cursorDp,
+                    widthDp = widthDp,
+                ),
+            )
+            cursorDp += widthDp + TIMELINE_CELL_GAP_DP
+        }
+        return result
+    }
+
+    fun buildRulerTicks(
+        nowMs: Long,
+        windowEndMs: Long,
+        dpPerMinute: Float = TIMELINE_DP_PER_MINUTE,
+        zoneId: ZoneId = ZoneId.systemDefault(),
+    ): List<TimelineRulerTick> {
+        if (dpPerMinute <= 0f) return emptyList()
+        val ticks = mutableListOf(
+            TimelineRulerTick(
+                epochMs = nowMs,
+                label = "Now",
+                offsetDp = 0f,
+                isNow = true,
+            ),
+        )
+        val firstHalfHour = ((nowMs / HALF_HOUR_MS) + 1L) * HALF_HOUR_MS
+        var tickMs = if (firstHalfHour - nowMs < MIN_FIRST_TICK_OFFSET_MS) {
+            firstHalfHour + HALF_HOUR_MS
+        } else {
+            firstHalfHour
+        }
+        while (tickMs <= windowEndMs) {
+            val offsetDp = ((tickMs - nowMs).toFloat() / 60_000f) * dpPerMinute
+            val label = Instant.ofEpochMilli(tickMs).atZone(zoneId).format(TimelineRulerFormatter)
+            ticks.add(
+                TimelineRulerTick(
+                    epochMs = tickMs,
+                    label = label,
+                    offsetDp = offsetDp,
+                    isNow = false,
+                ),
+            )
+            tickMs += HALF_HOUR_MS
+        }
+        return ticks
+    }
+
+    fun computeNextScrollDp(
+        currentScrollDp: Float,
+        cellStartDp: Float,
+        cellEndDp: Float,
+        viewportWidthDp: Float,
+        edgePaddingDp: Float = 16f,
+    ): Float {
+        if (viewportWidthDp <= 0f) return 0f
+        val safeCurrent = currentScrollDp.coerceAtLeast(0f)
+        val cellWidth = (cellEndDp - cellStartDp).coerceAtLeast(0f)
+        if (cellWidth >= viewportWidthDp) {
+            return cellStartDp.coerceAtLeast(0f)
+        }
+        return when {
+            cellStartDp < safeCurrent + edgePaddingDp ->
+                (cellStartDp - edgePaddingDp).coerceAtLeast(0f)
+            cellEndDp > safeCurrent + viewportWidthDp - edgePaddingDp ->
+                (cellEndDp - viewportWidthDp + edgePaddingDp).coerceAtLeast(0f)
+            else -> safeCurrent
+        }
+    }
+}
 
 sealed interface LiveTvBackAction {
     data class ExpandPipToFullscreen(val request: PlaybackRequest.LiveChannel) : LiveTvBackAction
@@ -347,6 +470,17 @@ fun LiveTvScreen(
     val alphaRailTopJumpRequester = remember { FocusRequester() }
     val rowRequesters = remember { HashMap<Long, FocusRequester>() }
     val channelListState = rememberLazyListState()
+    var targetTimelineScrollDp by remember { mutableStateOf(0f) }
+    var timelineViewportWidthDp by remember { mutableStateOf(0f) }
+    val animatedTimelineScrollDp by animateDpAsState(
+        targetValue = targetTimelineScrollDp.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "liveTimelineScroll",
+    )
+
+    LaunchedEffect(uiState.selectedCategoryId, uiState.searchQuery, uiState.guideLayout) {
+        targetTimelineScrollDp = 0f
+    }
 
     val latestRows by rememberUpdatedState(uiState.channels)
     val latestPipState by rememberUpdatedState(livePiPState)
@@ -553,18 +687,76 @@ fun LiveTvScreen(
     )
     val activeStageRow = stageFocus?.row ?: uiState.channels.firstOrNull()
     val focusedCell = stageFocus?.focusedCell
+    val isTimelineLayout = uiState.guideLayout == LiveGuideLayout.TIMELINE
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(TheaterObsidianGround),
+            .background(AmbientObsidianCanvas),
     ) {
+        // Ambient Cinema upper wash: cheap radial/linear Brush glow + ultra-faint program artwork vignette (zero blur, zero Offscreen)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(340.dp)
+                .align(Alignment.TopCenter)
+                .clipToBounds()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                AmbientAmber.copy(alpha = 0.14f),
+                                Color(0xFF3A2B18).copy(alpha = 0.14f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.84f, size.height * 0.14f),
+                            radius = size.width * 0.62f,
+                        ),
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFF3A2B18).copy(alpha = 0.10f),
+                                Color.Transparent,
+                            ),
+                            center = Offset(size.width * 0.22f, size.height * 0.34f),
+                            radius = size.width * 0.50f,
+                        ),
+                    )
+                },
+        ) {
+            val ambientArtUrl = activeStageRow?.currentProgramIconUrl?.takeIf { it.isNotBlank() }
+            if (ambientArtUrl != null) {
+                NexTVAsyncImage(
+                    url = ambientArtUrl,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    filterQuality = FilterQuality.Low,
+                    containerColor = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 0.10f },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.0f to Color.Transparent,
+                            0.55f to AmbientObsidianCanvas.copy(alpha = 0.45f),
+                            1.0f to AmbientObsidianCanvas,
+                        ),
+                    ),
+            )
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .focusProperties { canFocus = backgroundCanFocus }
                 .padding(end = headerEndPadding.coerceAtMost(20.dp)),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             // 1. Ultra-minimal Header Bar (Active Group + ONLY Groups & Search pills)
             Row(
@@ -607,7 +799,7 @@ fun LiveTvScreen(
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = TheaterTextMuted,
+                        color = AmbientTextMuted,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -618,14 +810,14 @@ fun LiveTvScreen(
                         Row(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(TheaterPillBg)
-                                .border(1.dp, TheaterAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
+                                .background(AmbientGlassElevated)
+                                .border(1.dp, AmbientAmber.copy(alpha = 0.45f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 8.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
                             CircularProgressIndicator(
-                                color = TheaterAmber,
+                                color = AmbientAmber,
                                 strokeWidth = 1.5.dp,
                                 modifier = Modifier.size(10.dp),
                             )
@@ -635,7 +827,7 @@ fun LiveTvScreen(
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Medium,
                                 ),
-                                color = TheaterAmber,
+                                color = AmbientAmber,
                                 maxLines = 1,
                                 softWrap = false,
                             )
@@ -721,200 +913,296 @@ fun LiveTvScreen(
                 },
             )
 
-            // 3. Unified Full-Width Channel Glass Rows (cleanly clipped so scrolled rows never bleed above)
-            Box(
+            // 3. Guide Area: Restored Scrollable Timeline (default) OR Compact Unified Now & Next Rows
+            Column(
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .clipToBounds(),
+                    .fillMaxWidth(),
             ) {
-                if (uiState.channels.isEmpty()) {
-                    if (isSyncing) {
-                        LiveTvSyncingState(
-                            stage = syncProgress?.stage?.ifBlank { null }
-                                ?: if (syncState is IptvSyncState.SyncingEpg) "Syncing TV Guide" else "Syncing Live Channels",
-                            detail = syncProgress?.detail?.ifBlank { null } ?: "Large playlists can take a moment…",
-                            profileName = syncProgress?.profileName.orEmpty(),
-                            contentFocusRequester = contentFocusRequester,
-                            railFocusRequester = railFocusRequester,
-                            onOpenSettings = onOpenSettings,
+                if (isTimelineLayout && uiState.channels.isNotEmpty()) {
+                    val rulerTicks = remember(uiState.timelineWindow.nowMs, uiState.timelineWindow.windowEndMs) {
+                        LiveTimelineLayout.buildRulerTicks(
+                            nowMs = uiState.timelineWindow.nowMs,
+                            windowEndMs = uiState.timelineWindow.windowEndMs,
+                            dpPerMinute = LiveTimelineLayout.TIMELINE_DP_PER_MINUTE,
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    }
+                    LiveTimelineRulerHeader(
+                        ticks = rulerTicks,
+                        scrollOffsetDp = animatedTimelineScrollDp,
+                        rightRailPadding = if (showAlphaRail) 30.dp else 0.dp,
+                        onViewportMeasuredDp = { measured ->
+                            if (measured > 0f) timelineViewportWidthDp = measured
+                        },
+                    )
+                }
+
+                // Strictly clipped container below Time Ruler Header so scrolled rows NEVER bleed above
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .clipToBounds(),
+                ) {
+                    if (uiState.channels.isEmpty()) {
+                        if (isSyncing) {
+                            LiveTvSyncingState(
+                                stage = syncProgress?.stage?.ifBlank { null }
+                                    ?: if (syncState is IptvSyncState.SyncingEpg) "Syncing TV Guide" else "Syncing Live Channels",
+                                detail = syncProgress?.detail?.ifBlank { null } ?: "Large playlists can take a moment…",
+                                profileName = syncProgress?.profileName.orEmpty(),
+                                contentFocusRequester = contentFocusRequester,
+                                railFocusRequester = railFocusRequester,
+                                onOpenSettings = onOpenSettings,
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(24.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                val errorMsg = (syncState as? IptvSyncState.Error)?.message
-                                Text(
-                                    text = when {
-                                        uiState.searchQuery.isNotBlank() ->
-                                            "No channels match \"${uiState.searchQuery.trim()}\""
-                                        !errorMsg.isNullOrBlank() -> "Sync failed"
-                                        else -> "No channels in this group"
-                                    },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = TheaterTextPrimary,
-                                )
-                                Text(
-                                    text = when {
-                                        uiState.searchQuery.isBlank() && !errorMsg.isNullOrBlank() -> errorMsg
-                                        else -> "Try choosing another group or clearing search."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = TheaterTextMuted,
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                ObsidianTheaterHeaderPill(
-                                    label = if (uiState.searchQuery.isNotBlank()) "Clear Search" else "Open Groups",
-                                    icon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
-                                    modifier = Modifier
-                                        .focusRequester(contentFocusRequester)
-                                        .focusProperties { canFocus = backgroundCanFocus },
-                                    onClick = {
-                                        if (uiState.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
-                                        else isGroupsRailOpen = true
-                                    },
-                                )
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    val errorMsg = (syncState as? IptvSyncState.Error)?.message
+                                    Text(
+                                        text = when {
+                                            uiState.searchQuery.isNotBlank() ->
+                                                "No channels match \"${uiState.searchQuery.trim()}\""
+                                            !errorMsg.isNullOrBlank() -> "Sync failed"
+                                            else -> "No channels in this group"
+                                        },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = AmbientTextPrimary,
+                                    )
+                                    Text(
+                                        text = when {
+                                            uiState.searchQuery.isBlank() && !errorMsg.isNullOrBlank() -> errorMsg
+                                            else -> "Try choosing another group or clearing search."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = AmbientTextMuted,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    ObsidianTheaterHeaderPill(
+                                        label = if (uiState.searchQuery.isNotBlank()) "Clear Search" else "Open Groups",
+                                        icon = if (uiState.searchQuery.isNotBlank()) Icons.Rounded.Close else Icons.Rounded.FolderOpen,
+                                        modifier = Modifier
+                                            .focusRequester(contentFocusRequester)
+                                            .focusProperties { canFocus = backgroundCanFocus },
+                                        onClick = {
+                                            if (uiState.searchQuery.isNotBlank()) viewModel.clearSearchQuery()
+                                            else isGroupsRailOpen = true
+                                        },
+                                    )
+                                }
                             }
                         }
-                    }
-                } else {
-                    LazyColumn(
-                        state = channelListState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clipToBounds()
-                            .padding(end = if (showAlphaRail) 30.dp else 0.dp),
-                        contentPadding = PaddingValues(top = 4.dp, bottom = 20.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        itemsIndexed(
-                            items = uiState.channels,
-                            key = { idx, row ->
-                                if (row.channel.id > 0L) "ch_${row.channel.id}" else "ch_idx_${idx}_${row.channel.externalId}"
-                            },
-                        ) { index, row ->
-                            val rowReq = rowRequesters.getOrPut(row.channel.id) { FocusRequester() }
-                            val isEntryTarget = row.channel.id == entryChannelId
-                            val isPreviewing = livePiPState.isEpgPipActive &&
-                                livePiPState.channelId == row.channel.id
-
-                            LiveTheaterChannelRow(
-                                row = row,
-                                timeline = uiState.timelineWindow,
-                                isPreviewing = isPreviewing,
-                                canFocus = backgroundCanFocus,
-                                entryRequester = if (isEntryTarget) contentFocusRequester else null,
-                                channelRequester = rowReq,
-                                upRequester = if (index == 0) pipBoxRequester else null,
-                                rightEdgeRequester = if (showAlphaRail) alphaRailEntryRequester else null,
-                                onOpenGroupsRail = { isGroupsRailOpen = true },
-                                onRowOrCellFocused = { cell ->
-                                    stageFocus = StageFocusInfo(row = row, focusedCell = cell)
-                                    viewModel.rememberFocusedChannel(
-                                        categoryId = uiState.selectedCategoryId,
-                                        channelId = row.channel.id,
-                                        firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
-                                        firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
-                                    )
-                                },
-                                onLivePrimaryAction = {
-                                    if (isPlayerOverlayActive) return@LiveTheaterChannelRow
-                                    when (LiveTvOkActionPolicy.resolve(livePiPState, row.channel.id)) {
-                                        LiveTvOkAction.EXPAND_FULLSCREEN -> launchLiveFullscreen(row.playbackRequest)
-                                        LiveTvOkAction.PREVIEW_IN_PIP -> {
-                                            viewModel.previewChannelInPip(row.playbackRequest)
-                                        }
-                                    }
-                                },
-                                onFutureCellSelected = { cell ->
-                                    val timeRange = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch)
-                                    toastMessage = "${cell.title} · $timeRange"
-                                },
-                                onLongPress = {
-                                    channelQuickActionTarget = ChannelQuickActionTarget(
-                                        channel = row.channel,
-                                        playbackRequest = row.playbackRequest,
-                                    )
-                                },
+                    } else {
+                        // Razor-sharp vertical amber "Now" playhead aligned cleanly to the ruler caret
+                        if (isTimelineLayout && animatedTimelineScrollDp <= LiveTimelineLayout.TIMELINE_COL_GAP / 2f) {
+                            val playheadX = LiveTimelineLayout.TIMELINE_CHANNEL_COL_WIDTH +
+                                (LiveTimelineLayout.TIMELINE_COL_GAP / 2f) - animatedTimelineScrollDp
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .offset(x = playheadX)
+                                    .width(1.5.dp)
+                                    .fillMaxHeight()
+                                    .background(AmbientPlayheadAmber),
                             )
                         }
-                        if (uiState.isChannelListTruncated) {
-                            item(key = "truncated_footer") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "Showing first ${uiState.channels.size} of ${uiState.totalChannelCount} channels · Pick a Group or Search to narrow down",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                        color = TheaterTextMuted,
+
+                        LazyColumn(
+                            state = channelListState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clipToBounds()
+                                .padding(end = if (showAlphaRail) 30.dp else 0.dp),
+                            contentPadding = PaddingValues(
+                                top = if (isTimelineLayout) 6.dp else 4.dp,
+                                bottom = 20.dp,
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(if (isTimelineLayout) 8.dp else 10.dp),
+                        ) {
+                            itemsIndexed(
+                                items = uiState.channels,
+                                key = { idx, row ->
+                                    if (row.channel.id > 0L) "ch_${row.channel.id}" else "ch_idx_${idx}_${row.channel.externalId}"
+                                },
+                            ) { index, row ->
+                                val rowReq = rowRequesters.getOrPut(row.channel.id) { FocusRequester() }
+                                val isEntryTarget = row.channel.id == entryChannelId
+                                val isPreviewing = livePiPState.isEpgPipActive &&
+                                    livePiPState.channelId == row.channel.id
+
+                                if (isTimelineLayout) {
+                                    LiveTimelineChannelRow(
+                                        row = row,
+                                        nowMs = uiState.timelineWindow.nowMs,
+                                        isPreviewing = isPreviewing,
+                                        canFocus = backgroundCanFocus,
+                                        scrollOffsetDp = animatedTimelineScrollDp,
+                                        entryRequester = if (isEntryTarget) contentFocusRequester else null,
+                                        channelRequester = rowReq,
+                                        upRequester = if (index == 0) pipBoxRequester else null,
+                                        rightEdgeRequester = if (showAlphaRail) alphaRailEntryRequester else null,
+                                        onOpenGroupsRail = { isGroupsRailOpen = true },
+                                        onChannelFocused = { cell ->
+                                            targetTimelineScrollDp = 0f
+                                            stageFocus = StageFocusInfo(row = row, focusedCell = cell)
+                                            viewModel.rememberFocusedChannel(
+                                                categoryId = uiState.selectedCategoryId,
+                                                channelId = row.channel.id,
+                                                firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                                                firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                                            )
+                                        },
+                                        onCellFocused = { positioned ->
+                                            stageFocus = StageFocusInfo(row = row, focusedCell = positioned.cell)
+                                            targetTimelineScrollDp = LiveTimelineLayout.computeNextScrollDp(
+                                                currentScrollDp = targetTimelineScrollDp,
+                                                cellStartDp = positioned.startOffsetDp,
+                                                cellEndDp = positioned.startOffsetDp + positioned.widthDp,
+                                                viewportWidthDp = timelineViewportWidthDp,
+                                            )
+                                            viewModel.rememberFocusedChannel(
+                                                categoryId = uiState.selectedCategoryId,
+                                                channelId = row.channel.id,
+                                                firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                                                firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                                            )
+                                        },
+                                        onLivePrimaryAction = {
+                                            if (isPlayerOverlayActive) return@LiveTimelineChannelRow
+                                            when (LiveTvOkActionPolicy.resolve(livePiPState, row.channel.id)) {
+                                                LiveTvOkAction.EXPAND_FULLSCREEN -> launchLiveFullscreen(row.playbackRequest)
+                                                LiveTvOkAction.PREVIEW_IN_PIP -> {
+                                                    viewModel.previewChannelInPip(row.playbackRequest)
+                                                }
+                                            }
+                                        },
+                                        onFutureCellSelected = { cell ->
+                                            val timeRange = EpgQueryHelper.formatClockRange(cell.startEpoch, cell.endEpoch)
+                                            toastMessage = "${cell.title} · $timeRange"
+                                        },
+                                        onLongPress = {
+                                            channelQuickActionTarget = ChannelQuickActionTarget(
+                                                channel = row.channel,
+                                                playbackRequest = row.playbackRequest,
+                                            )
+                                        },
+                                    )
+                                } else {
+                                    LiveCompactChannelRow(
+                                        row = row,
+                                        isPreviewing = isPreviewing,
+                                        canFocus = backgroundCanFocus,
+                                        entryRequester = if (isEntryTarget) contentFocusRequester else null,
+                                        channelRequester = rowReq,
+                                        upRequester = if (index == 0) pipBoxRequester else null,
+                                        rightEdgeRequester = if (showAlphaRail) alphaRailEntryRequester else null,
+                                        onOpenGroupsRail = { isGroupsRailOpen = true },
+                                        onRowOrCellFocused = { cell ->
+                                            stageFocus = StageFocusInfo(row = row, focusedCell = cell)
+                                            viewModel.rememberFocusedChannel(
+                                                categoryId = uiState.selectedCategoryId,
+                                                channelId = row.channel.id,
+                                                firstVisibleItemIndex = channelListState.firstVisibleItemIndex,
+                                                firstVisibleItemScrollOffset = channelListState.firstVisibleItemScrollOffset,
+                                            )
+                                        },
+                                        onLivePrimaryAction = {
+                                            if (isPlayerOverlayActive) return@LiveCompactChannelRow
+                                            when (LiveTvOkActionPolicy.resolve(livePiPState, row.channel.id)) {
+                                                LiveTvOkAction.EXPAND_FULLSCREEN -> launchLiveFullscreen(row.playbackRequest)
+                                                LiveTvOkAction.PREVIEW_IN_PIP -> {
+                                                    viewModel.previewChannelInPip(row.playbackRequest)
+                                                }
+                                            }
+                                        },
+                                        onLongPress = {
+                                            channelQuickActionTarget = ChannelQuickActionTarget(
+                                                channel = row.channel,
+                                                playbackRequest = row.playbackRequest,
+                                            )
+                                        },
                                     )
                                 }
                             }
-                        }
-                    }
-
-                    if (showAlphaRail) {
-                        ChannelFastJumpRail(
-                            alphaIndex = alphaIndex,
-                            activeBucket = activeBucketLabel,
-                            entryRequester = alphaRailEntryRequester,
-                            topJumpRequester = alphaRailTopJumpRequester,
-                            upFocusRequester = searchButtonRequester,
-                            onJumpToTopAndFilter = {
-                                coroutineScope.launch {
-                                    runCatching { channelListState.scrollToItem(0) }
-                                    withFrameNanos { }
-                                    runCatching { groupsButtonRequester.requestFocus() }
+                            if (uiState.isChannelListTruncated) {
+                                item(key = "truncated_footer") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 12.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "Showing first ${uiState.channels.size} of ${uiState.totalChannelCount} channels · Pick a Group or Search to narrow down",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                            color = AmbientTextMuted,
+                                        )
+                                    }
                                 }
-                            },
-                            onJumpToBucket = { targetIndex ->
-                                if (isSqlAlphaJumpMode && uiState.sqlAlphaBuckets.isNotEmpty()) {
-                                    val letter = ChannelAlphaIndexer.ALL_BUCKETS.getOrNull(targetIndex)
-                                    if (letter != null) {
-                                        viewModel.selectAlphaJump(letter)
+                            }
+                        }
+
+                        if (showAlphaRail) {
+                            ChannelFastJumpRail(
+                                alphaIndex = alphaIndex,
+                                activeBucket = activeBucketLabel,
+                                entryRequester = alphaRailEntryRequester,
+                                topJumpRequester = alphaRailTopJumpRequester,
+                                upFocusRequester = searchButtonRequester,
+                                onJumpToTopAndFilter = {
+                                    coroutineScope.launch {
+                                        runCatching { channelListState.scrollToItem(0) }
+                                        withFrameNanos { }
+                                        runCatching { groupsButtonRequester.requestFocus() }
+                                    }
+                                },
+                                onJumpToBucket = { targetIndex ->
+                                    if (isSqlAlphaJumpMode && uiState.sqlAlphaBuckets.isNotEmpty()) {
+                                        val letter = ChannelAlphaIndexer.ALL_BUCKETS.getOrNull(targetIndex)
+                                        if (letter != null) {
+                                            viewModel.selectAlphaJump(letter)
+                                            coroutineScope.launch {
+                                                runCatching { channelListState.scrollToItem(0) }
+                                                withFrameNanos { }
+                                                withFrameNanos { }
+                                                val firstId = latestRows.firstOrNull()?.channel?.id
+                                                if (firstId != null) {
+                                                    runCatching { rowRequesters[firstId]?.requestFocus() }
+                                                }
+                                            }
+                                        }
+                                    } else {
                                         coroutineScope.launch {
-                                            runCatching { channelListState.scrollToItem(0) }
+                                            runCatching { channelListState.scrollToItem(targetIndex) }
+                                            val targetId = uiState.channels.getOrNull(targetIndex)?.channel?.id
                                             withFrameNanos { }
-                                            withFrameNanos { }
-                                            val firstId = latestRows.firstOrNull()?.channel?.id
-                                            if (firstId != null) {
-                                                runCatching { rowRequesters[firstId]?.requestFocus() }
+                                            if (targetId != null) {
+                                                runCatching { rowRequesters[targetId]?.requestFocus() }
                                             }
                                         }
                                     }
-                                } else {
-                                    coroutineScope.launch {
-                                        runCatching { channelListState.scrollToItem(targetIndex) }
-                                        val targetId = uiState.channels.getOrNull(targetIndex)?.channel?.id
-                                        withFrameNanos { }
-                                        if (targetId != null) {
-                                            runCatching { rowRequesters[targetId]?.requestFocus() }
-                                        }
+                                },
+                                onExitToChannelList = { jumpIndex ->
+                                    val idx = jumpIndex ?: channelListState.firstVisibleItemIndex
+                                    val targetId = uiState.channels.getOrNull(idx)?.channel?.id
+                                    if (targetId != null) {
+                                        runCatching { rowRequesters[targetId]?.requestFocus() }
                                     }
-                                }
-                            },
-                            onExitToChannelList = { jumpIndex ->
-                                val idx = jumpIndex ?: channelListState.firstVisibleItemIndex
-                                val targetId = uiState.channels.getOrNull(idx)?.channel?.id
-                                if (targetId != null) {
-                                    runCatching { rowRequesters[targetId]?.requestFocus() }
-                                }
-                            },
-                            canFocus = backgroundCanFocus,
-                            modifier = Modifier
-                                .align(Alignment.CenterEnd)
-                                .padding(vertical = 4.dp),
-                        )
+                                },
+                                canFocus = backgroundCanFocus,
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(vertical = 4.dp),
+                            )
+                        }
                     }
                 }
             }
@@ -1142,13 +1430,13 @@ private fun ObsidianTheaterHeaderPill(
         shape = ClickableSurfaceDefaults.shape(shape = shape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = TheaterPillBg,
-            contentColor = TheaterTextPrimary,
+            containerColor = AmbientGlassElevated,
+            contentColor = AmbientTextPrimary,
             focusedContainerColor = Color.White,
-            focusedContentColor = TheaterObsidianGround,
+            focusedContentColor = AmbientObsidianCanvas,
         ),
         border = ClickableSurfaceDefaults.border(
-            border = Border(border = BorderStroke(1.dp, TheaterPillBorder), shape = shape),
+            border = Border(border = BorderStroke(1.dp, AmbientBorder), shape = shape),
             focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = shape),
         ),
         glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
@@ -1179,7 +1467,7 @@ private fun ObsidianTheaterHeaderPill(
                     modifier = Modifier
                         .size(6.dp)
                         .clip(CircleShape)
-                        .background(TheaterAmber),
+                        .background(AmbientAmber),
                 )
             }
         }
@@ -1216,12 +1504,12 @@ private fun TheaterPreviewStage(
             .clip(stageShape)
             .background(
                 Brush.horizontalGradient(
-                    0.0f to Color(0xFF141519),
-                    0.55f to TheaterSurface,
-                    1.0f to Color(0xFF0E0F12),
+                    0.0f to Color(0xD617191F),
+                    0.55f to AmbientGlassSurface,
+                    1.0f to Color(0xC0121419),
                 ),
             )
-            .border(1.dp, TheaterBorder, stageShape),
+            .border(1.dp, AmbientBorder, stageShape),
     ) {
         Row(
             modifier = Modifier
@@ -1269,7 +1557,7 @@ private fun TheaterPreviewStage(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(TheaterObsidianGround),
+                    .background(AmbientObsidianCanvas),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isPipLive && pipPlayer != null && !isPlayerOverlayActive) {
@@ -1279,7 +1567,7 @@ private fun TheaterPreviewStage(
                     )
                     if (pipState.isBuffering) {
                         CircularProgressIndicator(
-                            color = TheaterAmber,
+                            color = AmbientAmber,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(22.dp),
                         )
@@ -1290,7 +1578,7 @@ private fun TheaterPreviewStage(
                             .align(Alignment.TopStart)
                             .padding(8.dp)
                             .clip(RoundedCornerShape(5.dp))
-                            .background(TheaterAmber)
+                            .background(AmbientAmber)
                             .padding(horizontal = 6.dp, vertical = 2.dp),
                     ) {
                         Text(
@@ -1300,7 +1588,7 @@ private fun TheaterPreviewStage(
                                 fontWeight = FontWeight.Bold,
                                 letterSpacing = 0.6.sp,
                             ),
-                            color = TheaterObsidianDark,
+                            color = AmbientObsidianDark,
                             maxLines = 1,
                         )
                     }
@@ -1317,8 +1605,8 @@ private fun TheaterPreviewStage(
                                 .width(84.dp)
                                 .height(48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .background(TheaterLogoTileBg)
-                                .border(1.dp, TheaterBorder, RoundedCornerShape(8.dp)),
+                                .background(AmbientLogoTileBg)
+                                .border(1.dp, AmbientBorder, RoundedCornerShape(8.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             NexTVAsyncImage(
@@ -1336,7 +1624,7 @@ private fun TheaterPreviewStage(
                         Text(
                             text = "Press OK to preview",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                            color = TheaterTextMuted,
+                            color = AmbientTextMuted,
                             maxLines = 1,
                         )
                     }
@@ -1379,8 +1667,8 @@ private fun TheaterPreviewStage(
                             modifier = Modifier
                                 .size(22.dp)
                                 .clip(RoundedCornerShape(5.dp))
-                                .background(TheaterLogoTileBg)
-                                .border(0.75.dp, TheaterBorder, RoundedCornerShape(5.dp)),
+                                .background(AmbientLogoTileBg)
+                                .border(0.75.dp, AmbientBorder, RoundedCornerShape(5.dp)),
                             contentAlignment = Alignment.Center,
                         ) {
                             NexTVAsyncImage(
@@ -1401,7 +1689,7 @@ private fun TheaterPreviewStage(
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
                             ),
-                            color = TheaterAmber,
+                            color = AmbientAmber,
                             maxLines = 1,
                         )
                         Text(
@@ -1410,7 +1698,7 @@ private fun TheaterPreviewStage(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
                             ),
-                            color = TheaterTextSecondary,
+                            color = AmbientTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
@@ -1435,7 +1723,7 @@ private fun TheaterPreviewStage(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.6.sp,
                                     ),
-                                    color = TheaterAmber,
+                                    color = AmbientAmber,
                                     maxLines = 1,
                                 )
                             }
@@ -1443,7 +1731,7 @@ private fun TheaterPreviewStage(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(TheaterBadgeBg)
+                                    .background(AmbientBadgeBg)
                                     .padding(horizontal = 6.dp, vertical = 2.dp),
                             ) {
                                 Text(
@@ -1453,7 +1741,7 @@ private fun TheaterPreviewStage(
                                         fontWeight = FontWeight.SemiBold,
                                         letterSpacing = 0.6.sp,
                                     ),
-                                    color = TheaterBadgeText,
+                                    color = AmbientTextMuted,
                                     maxLines = 1,
                                 )
                             }
@@ -1480,7 +1768,7 @@ private fun TheaterPreviewStage(
                                 Text(
                                     text = displayTime,
                                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                    color = TheaterTextMuted,
+                                    color = AmbientTextMuted,
                                     maxLines = 1,
                                 )
                             }
@@ -1490,13 +1778,13 @@ private fun TheaterPreviewStage(
                                         .width(140.dp)
                                         .height(3.dp)
                                         .clip(CircleShape)
-                                        .background(TheaterTrackBg),
+                                        .background(AmbientTrackBg),
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(stageRow.progressFraction.coerceIn(0.02f, 1f))
                                             .fillMaxHeight()
-                                            .background(TheaterAmber),
+                                            .background(AmbientAmber),
                                     )
                                 }
                             }
@@ -1510,7 +1798,7 @@ private fun TheaterPreviewStage(
                                 fontSize = 12.sp,
                                 lineHeight = 16.sp,
                             ),
-                            color = TheaterTextSecondary,
+                            color = AmbientTextSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1533,7 +1821,7 @@ private fun TheaterPreviewStage(
                     Text(
                         text = upNextText,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        color = TheaterTextMuted,
+                        color = AmbientTextMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
@@ -1541,7 +1829,7 @@ private fun TheaterPreviewStage(
                     Text(
                         text = if (isFocusedSameAsPip) "OK for fullscreen · Hold OK for options" else "OK to preview · Hold OK for options",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        color = TheaterTextMuted.copy(alpha = 0.72f),
+                        color = AmbientTextMuted.copy(alpha = 0.72f),
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -1552,11 +1840,475 @@ private fun TheaterPreviewStage(
     }
 }
 
+@Composable
+private fun LiveTimelineRulerHeader(
+    ticks: List<TimelineRulerTick>,
+    scrollOffsetDp: Dp,
+    rightRailPadding: Dp,
+    onViewportMeasuredDp: (Float) -> Unit,
+) {
+    val density = LocalDensity.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(end = rightRailPadding),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp),
+            verticalAlignment = Alignment.Bottom,
+        ) {
+            // Left pinned column label matching channel cell width
+            Box(
+                modifier = Modifier
+                    .width(LiveTimelineLayout.TIMELINE_CHANNEL_COL_WIDTH)
+                    .fillMaxHeight()
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                contentAlignment = Alignment.BottomStart,
+            ) {
+                Text(
+                    text = "CHANNELS",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 1.0.sp,
+                    ),
+                    color = AmbientTextMuted.copy(alpha = 0.72f),
+                    maxLines = 1,
+                )
+            }
+
+            Spacer(modifier = Modifier.width(LiveTimelineLayout.TIMELINE_COL_GAP))
+
+            // Right clipped time ruler shifted in sync with timeline program rows
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .onSizeChanged { size ->
+                        val widthDp = with(density) { size.width.toDp().value }
+                        onViewportMeasuredDp(widthDp)
+                    }
+                    .clipToBounds(),
+            ) {
+                ticks.forEach { tick ->
+                    val xPos = tick.offsetDp.dp - scrollOffsetDp
+                    if (tick.isNow) {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = xPos - 10.dp),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            Text(
+                                text = tick.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                ),
+                                color = AmbientAmber,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(start = 2.dp),
+                            )
+                            Canvas(
+                                modifier = Modifier
+                                    .offset(x = 5.dp)
+                                    .size(width = 8.dp, height = 5.dp),
+                            ) {
+                                val path = Path().apply {
+                                    moveTo(0f, 0f)
+                                    lineTo(size.width, 0f)
+                                    lineTo(size.width / 2f, size.height)
+                                    close()
+                                }
+                                drawPath(path = path, color = AmbientAmber)
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .offset(x = xPos),
+                            horizontalAlignment = Alignment.Start,
+                        ) {
+                            Text(
+                                text = tick.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontFeatureSettings = "tnum",
+                                ),
+                                color = AmbientTextMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(bottom = 2.dp),
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .width(1.dp)
+                                    .height(5.dp)
+                                    .background(Color.White.copy(alpha = 0.16f)),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(AmbientHairline),
+        )
+    }
+}
+
 @OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
-private fun LiveTheaterChannelRow(
+private fun LiveTimelineChannelRow(
     row: LiveTvChannelRowUi,
-    timeline: EpgTimelineWindow,
+    nowMs: Long,
+    isPreviewing: Boolean,
+    canFocus: Boolean,
+    scrollOffsetDp: Dp,
+    entryRequester: FocusRequester?,
+    channelRequester: FocusRequester,
+    upRequester: FocusRequester?,
+    rightEdgeRequester: FocusRequester?,
+    onOpenGroupsRail: () -> Unit,
+    onChannelFocused: (EpgProgramCell?) -> Unit,
+    onCellFocused: (PositionedTimelineCell) -> Unit,
+    onLivePrimaryAction: () -> Unit,
+    onFutureCellSelected: (EpgProgramCell) -> Unit,
+    onLongPress: () -> Unit,
+) {
+    val cellShape = RoundedCornerShape(11.dp)
+    var isChannelFocused by remember { mutableStateOf(false) }
+    val rowDisplay = remember(row.channel.effectiveName) {
+        ChannelDisplayFormatter.format(row.channel.effectiveName)
+    }
+    val positionedCells = remember(row.timelineCells, row.hasGuideData, nowMs) {
+        if (!row.hasGuideData) emptyList()
+        else LiveTimelineLayout.buildPositionedCells(
+            cells = row.timelineCells,
+            nowMs = nowMs,
+            dpPerMinute = LiveTimelineLayout.TIMELINE_DP_PER_MINUTE,
+        )
+    }
+    val liveCell = remember(positionedCells) {
+        positionedCells.firstOrNull { it.cell.isLiveNow && !it.cell.isPlaceholder }?.cell
+            ?: positionedCells.firstOrNull { !it.cell.isPlaceholder }?.cell
+    }
+    val cellRequesters = remember(positionedCells.size, row.channel.id) {
+        List(positionedCells.size) { FocusRequester() }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Left pinned smoked-glass channel cell
+        Surface(
+            onClick = onLivePrimaryAction,
+            modifier = Modifier
+                .width(LiveTimelineLayout.TIMELINE_CHANNEL_COL_WIDTH)
+                .fillMaxHeight()
+                .focusRequester(channelRequester)
+                .then(if (entryRequester != null) Modifier.focusRequester(entryRequester) else Modifier)
+                .onPreviewKeyEvent { keyEvent ->
+                    if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionLeft) {
+                        onOpenGroupsRail()
+                        true
+                    } else {
+                        false
+                    }
+                }
+                .focusProperties {
+                    this.canFocus = canFocus
+                    left = FocusRequester.Cancel
+                    if (upRequester != null) up = upRequester
+                    right = cellRequesters.firstOrNull() ?: rightEdgeRequester ?: FocusRequester.Cancel
+                }
+                .tvLongPressAndMenu(onTrigger = onLongPress)
+                .onFocusChanged { state ->
+                    isChannelFocused = state.isFocused
+                    if (state.isFocused) onChannelFocused(liveCell)
+                },
+            shape = ClickableSurfaceDefaults.shape(shape = cellShape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = if (isPreviewing) AmbientGlassPreview else AmbientGlassElevated,
+                contentColor = AmbientTextPrimary,
+                focusedContainerColor = AmbientGlassFocused,
+                focusedContentColor = Color.White,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(
+                    border = BorderStroke(
+                        1.dp,
+                        if (isPreviewing) AmbientAmber.copy(alpha = 0.50f) else AmbientBorder,
+                    ),
+                    shape = cellShape,
+                ),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = cellShape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "${row.displayNumber}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = if (isPreviewing) AmbientAmber else AmbientTextMuted,
+                    maxLines = 1,
+                    modifier = Modifier.width(24.dp),
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(AmbientLogoTileBg)
+                        .border(1.dp, AmbientBorder, RoundedCornerShape(8.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NexTVAsyncImage(
+                        url = row.channel.logoUrl,
+                        contentDescription = null,
+                        fallbackLabel = rowDisplay.displayName,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.Medium,
+                        containerColor = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(3.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = rowDisplay.displayName,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                        ),
+                        color = if (isChannelFocused) Color.White else AmbientTextPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (isPreviewing || rowDisplay.qualityBadges.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (isPreviewing) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(AmbientAmber),
+                                )
+                            }
+                            rowDisplay.qualityBadges.take(2).forEach { badge ->
+                                TheaterMutedBadgePill(label = badge, compact = true)
+                            }
+                        }
+                    }
+                }
+                if (row.channel.isFavorite) {
+                    Icon(
+                        imageVector = Icons.Rounded.Star,
+                        contentDescription = "Favorite",
+                        tint = AmbientAmber,
+                        modifier = Modifier.size(12.dp),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.width(LiveTimelineLayout.TIMELINE_COL_GAP))
+
+        // Right clipped timeline lane
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clipToBounds(),
+        ) {
+            if (positionedCells.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clip(cellShape)
+                        .background(AmbientGlassSurface)
+                        .border(1.dp, AmbientBorder, cellShape)
+                        .padding(horizontal = 16.dp),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Text(
+                        text = "Live Broadcast",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = AmbientTextMuted,
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .wrapContentWidth(align = Alignment.Start, unbounded = true)
+                        .offset(x = -scrollOffsetDp),
+                ) {
+                    positionedCells.forEachIndexed { cellIndex, positioned ->
+                        val cell = positioned.cell
+                        val isLive = cell.isLiveNow && !cell.isPlaceholder
+                        val isFuture = cell.isFuture
+                        var isCellFocused by remember { mutableStateOf(false) }
+
+                        Surface(
+                            onClick = {
+                                if (isFuture && !cell.isPlaceholder) {
+                                    onFutureCellSelected(cell)
+                                } else {
+                                    onLivePrimaryAction()
+                                }
+                            },
+                            modifier = Modifier
+                                .offset(x = positioned.startOffsetDp.dp)
+                                .width(positioned.widthDp.dp)
+                                .fillMaxHeight()
+                                .focusRequester(cellRequesters[cellIndex])
+                                .focusProperties {
+                                    this.canFocus = canFocus
+                                    if (upRequester != null) up = upRequester
+                                    left = if (cellIndex == 0) channelRequester else cellRequesters[cellIndex - 1]
+                                    right = if (cellIndex < cellRequesters.lastIndex) {
+                                        cellRequesters[cellIndex + 1]
+                                    } else {
+                                        rightEdgeRequester ?: FocusRequester.Cancel
+                                    }
+                                }
+                                .tvLongPressAndMenu(onTrigger = onLongPress)
+                                .onFocusChanged { state ->
+                                    isCellFocused = state.isFocused
+                                    if (state.isFocused) onCellFocused(positioned)
+                                },
+                            shape = ClickableSurfaceDefaults.shape(shape = cellShape),
+                            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                            colors = ClickableSurfaceDefaults.colors(
+                                containerColor = when {
+                                    isLive -> AmbientGlassLiveCell
+                                    else -> AmbientGlassSurface
+                                },
+                                contentColor = if (cell.isPlaceholder) AmbientTextMuted else AmbientTextPrimary,
+                                focusedContainerColor = AmbientGlassFocused,
+                                focusedContentColor = Color.White,
+                            ),
+                            border = ClickableSurfaceDefaults.border(
+                                border = Border(
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isLive && isPreviewing) AmbientAmber.copy(alpha = 0.45f) else AmbientBorder,
+                                    ),
+                                    shape = cellShape,
+                                ),
+                                focusedBorder = Border(
+                                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                    shape = cellShape,
+                                ),
+                            ),
+                            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(horizontal = 12.dp),
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = if (cell.isPlaceholder) "Live Broadcast" else cell.title,
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontSize = 12.5.sp,
+                                        fontWeight = when {
+                                            isCellFocused || isLive -> FontWeight.SemiBold
+                                            else -> FontWeight.Medium
+                                        },
+                                    ),
+                                    color = when {
+                                        isCellFocused -> Color.White
+                                        cell.isPlaceholder -> AmbientTextMuted
+                                        isLive -> AmbientTextPrimary
+                                        else -> AmbientTextSecondary
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (isLive && row.progressFraction > 0f) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(3.dp)
+                                            .clip(CircleShape)
+                                            .background(AmbientTrackBg),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(row.progressFraction.coerceIn(0.02f, 1f))
+                                                .fillMaxHeight()
+                                                .background(AmbientAmber),
+                                        )
+                                    }
+                                } else if (isFuture && !cell.isPlaceholder && positioned.widthDp >= 140f) {
+                                    val startTime = remember(cell.startEpoch) {
+                                        Instant.ofEpochMilli(cell.startEpoch)
+                                            .atZone(ZoneId.systemDefault())
+                                            .format(TimelineRulerFormatter)
+                                    }
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = startTime,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                        color = AmbientTextMuted,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun LiveCompactChannelRow(
+    row: LiveTvChannelRowUi,
     isPreviewing: Boolean,
     canFocus: Boolean,
     entryRequester: FocusRequester?,
@@ -1566,7 +2318,6 @@ private fun LiveTheaterChannelRow(
     onOpenGroupsRail: () -> Unit,
     onRowOrCellFocused: (EpgProgramCell?) -> Unit,
     onLivePrimaryAction: () -> Unit,
-    onFutureCellSelected: (EpgProgramCell) -> Unit,
     onLongPress: () -> Unit,
 ) {
     val rowShape = RoundedCornerShape(12.dp)
@@ -1610,16 +2361,16 @@ private fun LiveTheaterChannelRow(
         shape = ClickableSurfaceDefaults.shape(shape = rowShape),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
         colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isPreviewing) TheaterSurfacePreview else TheaterSurface,
-            contentColor = TheaterTextPrimary,
-            focusedContainerColor = TheaterSurfaceFocused,
+            containerColor = if (isPreviewing) AmbientGlassPreview else AmbientGlassSurface,
+            contentColor = AmbientTextPrimary,
+            focusedContainerColor = AmbientGlassFocused,
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
                     1.dp,
-                    if (isPreviewing) TheaterAmber.copy(alpha = 0.45f) else TheaterBorder,
+                    if (isPreviewing) AmbientAmber.copy(alpha = 0.48f) else AmbientBorder,
                 ),
                 shape = rowShape,
             ),
@@ -1649,7 +2400,7 @@ private fun LiveTheaterChannelRow(
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
-                    color = if (isPreviewing) TheaterAmber else TheaterTextMuted,
+                    color = if (isPreviewing) AmbientAmber else AmbientTextMuted,
                     maxLines = 1,
                     modifier = Modifier.width(28.dp),
                 )
@@ -1657,8 +2408,8 @@ private fun LiveTheaterChannelRow(
                     modifier = Modifier
                         .size(34.dp)
                         .clip(RoundedCornerShape(8.dp))
-                        .background(TheaterLogoTileBg)
-                        .border(1.dp, TheaterBorder, RoundedCornerShape(8.dp)),
+                        .background(AmbientLogoTileBg)
+                        .border(1.dp, AmbientBorder, RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center,
                 ) {
                     NexTVAsyncImage(
@@ -1683,7 +2434,7 @@ private fun LiveTheaterChannelRow(
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = if (isFocused) Color.White else TheaterTextPrimary,
+                        color = if (isFocused) Color.White else AmbientTextPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1697,7 +2448,7 @@ private fun LiveTheaterChannelRow(
                                     modifier = Modifier
                                         .size(5.dp)
                                         .clip(CircleShape)
-                                        .background(TheaterAmber),
+                                        .background(AmbientAmber),
                                 )
                                 Text(
                                     text = "LIVE",
@@ -1706,7 +2457,7 @@ private fun LiveTheaterChannelRow(
                                         fontWeight = FontWeight.Bold,
                                         letterSpacing = 0.5.sp,
                                     ),
-                                    color = TheaterAmber,
+                                    color = AmbientAmber,
                                     maxLines = 1,
                                 )
                             }
@@ -1720,7 +2471,7 @@ private fun LiveTheaterChannelRow(
                     Icon(
                         imageVector = Icons.Rounded.Star,
                         contentDescription = "Favorite",
-                        tint = TheaterAmber,
+                        tint = AmbientAmber,
                         modifier = Modifier.size(13.dp),
                     )
                 }
@@ -1731,7 +2482,7 @@ private fun LiveTheaterChannelRow(
                 modifier = Modifier
                     .width(1.dp)
                     .fillMaxHeight(0.60f)
-                    .background(TheaterHairline),
+                    .background(AmbientHairline),
             )
 
             if (!row.hasGuideData) {
@@ -1749,7 +2500,7 @@ private fun LiveTheaterChannelRow(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Normal,
                         ),
-                        color = TheaterTextMuted,
+                        color = AmbientTextMuted,
                         maxLines = 1,
                     )
                 }
@@ -1779,15 +2530,15 @@ private fun LiveTheaterChannelRow(
                                 .fillMaxWidth(0.78f)
                                 .height(3.dp)
                                 .clip(CircleShape)
-                                .background(TheaterTrackBg),
+                                .background(AmbientTrackBg),
                         ) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth(row.progressFraction.coerceIn(0.02f, 1f))
                                     .fillMaxHeight()
                                     .background(
-                                        if (isFocused || isPreviewing) TheaterAmber
-                                        else TheaterAmber.copy(alpha = 0.72f),
+                                        if (isFocused || isPreviewing) AmbientAmber
+                                        else AmbientAmber.copy(alpha = 0.72f),
                                     ),
                             )
                         }
@@ -1799,7 +2550,7 @@ private fun LiveTheaterChannelRow(
                     modifier = Modifier
                         .width(1.dp)
                         .fillMaxHeight(0.60f)
-                        .background(TheaterHairline),
+                        .background(AmbientHairline),
                 )
 
                 // Zone 3 (Right ~26%): Up Next title only (clean, muted)
@@ -1818,7 +2569,7 @@ private fun LiveTheaterChannelRow(
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.Normal,
                             ),
-                            color = TheaterTextSecondary,
+                            color = AmbientTextSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1891,8 +2642,8 @@ private fun GroupsSlideOverRail(
                 .width(248.dp)
                 .fillMaxHeight()
                 .clip(drawerShape)
-                .background(Color(0xF5111215))
-                .border(1.dp, TheaterBorder, drawerShape)
+                .background(Color(0xF0111216))
+                .border(1.dp, AmbientBorder, drawerShape)
                 .onFocusChanged { railHasFocus = it.hasFocus }
                 .pointerInput(Unit) { detectTapGestures { } }
                 .padding(horizontal = 12.dp, vertical = 14.dp),
@@ -1911,12 +2662,12 @@ private fun GroupsSlideOverRail(
                         fontSize = 16.sp,
                         fontWeight = FontWeight.SemiBold,
                     ),
-                    color = TheaterTextPrimary,
+                    color = AmbientTextPrimary,
                 )
                 Text(
                     text = "Hold OK to edit",
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                    color = TheaterTextMuted,
+                    color = AmbientTextMuted,
                 )
             }
 
@@ -1977,15 +2728,15 @@ private fun GroupsSlideOverRail(
                         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                         colors = ClickableSurfaceDefaults.colors(
                             containerColor = if (isSelected) Color(0x1EE5A93C) else Color.Transparent,
-                            contentColor = if (isSelected) TheaterTextPrimary else TheaterTextSecondary,
-                            focusedContainerColor = TheaterSurfaceFocused,
+                            contentColor = if (isSelected) AmbientTextPrimary else AmbientTextSecondary,
+                            focusedContainerColor = AmbientGlassFocused,
                             focusedContentColor = Color.White,
                         ),
                         border = ClickableSurfaceDefaults.border(
                             border = Border(
                                 border = BorderStroke(
                                     1.dp,
-                                    if (isSelected) TheaterAmber.copy(alpha = 0.45f) else Color.Transparent,
+                                    if (isSelected) AmbientAmber.copy(alpha = 0.45f) else Color.Transparent,
                                 ),
                                 shape = shape,
                             ),
@@ -2006,27 +2757,27 @@ private fun GroupsSlideOverRail(
                                         .width(3.dp)
                                         .height(16.dp)
                                         .clip(CircleShape)
-                                        .background(TheaterAmber),
+                                        .background(AmbientAmber),
                                 )
                             } else if (cat.isCustomGroup) {
                                 Icon(
                                     imageVector = Icons.Rounded.Bookmarks,
                                     contentDescription = "Custom Group",
-                                    tint = TheaterAmber.copy(alpha = 0.85f),
+                                    tint = AmbientAmber.copy(alpha = 0.85f),
                                     modifier = Modifier.size(13.dp),
                                 )
                             } else if (cat.id == LiveTvUiState.RECENT_CATEGORY_ID) {
                                 Icon(
                                     imageVector = Icons.Rounded.History,
                                     contentDescription = "Recent",
-                                    tint = TheaterTextMuted,
+                                    tint = AmbientTextMuted,
                                     modifier = Modifier.size(13.dp),
                                 )
                             } else if (cat.isPinned) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
                                     contentDescription = "Pinned",
-                                    tint = TheaterAmber.copy(alpha = 0.85f),
+                                    tint = AmbientAmber.copy(alpha = 0.85f),
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
@@ -2043,7 +2794,7 @@ private fun GroupsSlideOverRail(
                             Text(
                                 text = "${cat.channelCount}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = TheaterTextMuted,
+                                color = AmbientTextMuted,
                                 maxLines = 1,
                             )
                         }
@@ -2084,13 +2835,13 @@ private fun GroupsSlideOverRail(
                 shape = ClickableSurfaceDefaults.shape(shape = manageShape),
                 scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
                 colors = ClickableSurfaceDefaults.colors(
-                    containerColor = TheaterPillBg,
-                    contentColor = TheaterTextPrimary,
+                    containerColor = AmbientGlassElevated,
+                    contentColor = AmbientTextPrimary,
                     focusedContainerColor = Color.White,
-                    focusedContentColor = TheaterObsidianGround,
+                    focusedContentColor = AmbientObsidianCanvas,
                 ),
                 border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, TheaterBorder), shape = manageShape),
+                    border = Border(border = BorderStroke(1.dp, AmbientBorder), shape = manageShape),
                     focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = manageShape),
                 ),
                 glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
@@ -2129,9 +2880,9 @@ private fun TheaterMutedBadgePill(
     isAccent: Boolean = false,
 ) {
     val shape = RoundedCornerShape(4.dp)
-    val bgColor = if (isAccent) Color(0x1EE5A93C) else TheaterBadgeBg
-    val borderColor = if (isAccent) TheaterAmber.copy(alpha = 0.35f) else TheaterBorder
-    val textColor = if (isAccent) TheaterAmber else TheaterBadgeText
+    val bgColor = if (isAccent) Color(0x1EE5A93C) else AmbientBadgeBg
+    val borderColor = if (isAccent) AmbientAmber.copy(alpha = 0.35f) else AmbientBorder
+    val textColor = if (isAccent) AmbientAmber else AmbientTextMuted
     Box(
         modifier = Modifier
             .clip(shape)
@@ -2222,7 +2973,7 @@ private fun LiveTvSyncingState(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     CircularProgressIndicator(
-                        color = TheaterAmber,
+                        color = AmbientAmber,
                         strokeWidth = 2.5.dp,
                         modifier = Modifier.size(22.dp),
                     )
@@ -2237,7 +2988,7 @@ private fun LiveTvSyncingState(
                             Text(
                                 text = profileName,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                                color = TheaterAmber,
+                                color = AmbientAmber,
                                 maxLines = 1,
                             )
                         }
@@ -2253,7 +3004,7 @@ private fun LiveTvSyncingState(
                     text = "View details in Settings",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
-                    color = TheaterAmber,
+                    color = AmbientAmber,
                 )
             }
         }

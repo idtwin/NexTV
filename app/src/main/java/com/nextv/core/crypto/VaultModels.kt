@@ -17,6 +17,12 @@ enum class LiveStreamFormat {
 }
 
 @Serializable
+enum class LiveGuideLayout {
+    TIMELINE,
+    COMPACT,
+}
+
+@Serializable
 enum class SubtitleScale {
     SMALL,
     MEDIUM,
@@ -208,6 +214,7 @@ data class PlaybackPrefs(
     val subtitleBottomPaddingFraction: Float = 0.08f,
     val defaultAspectRatio: VideoAspectRatioMode = VideoAspectRatioMode.FIT,
     val pinnedLiveCategories: List<String> = emptyList(),
+    val liveGuideLayout: LiveGuideLayout = LiveGuideLayout.TIMELINE,
     val autoEpgFallbackEnabled: Boolean = true,
     val customBackupEpgUrls: List<String> = emptyList(),
     val favoriteVodKeys: Set<String> = emptySet(),

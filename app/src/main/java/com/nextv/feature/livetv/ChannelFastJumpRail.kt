@@ -53,7 +53,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.ui.theme.CinematicGlass
 
-private val RailObsidianDark = Color(0xFF08090B)
+private val RailObsidianDark = Color(0xFF090A0D)
 private val RailActiveAmber = Color(0xFFE5A93C)
 private val RailActiveAmberFill = Color(0x1AE5A93C)
 private val RailTextMuted = Color.White.copy(alpha = 0.35f)

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.data.cache.LiveLineupOrganizerState
 import com.nextv.data.cache.LiveLineupOrganizerStore
@@ -206,6 +207,7 @@ data class LiveTvUiState(
     val hiddenCategoryCount: Int = 0,
     val alphaJumpLetter: String? = null,
     val sqlAlphaBuckets: List<String> = emptyList(),
+    val guideLayout: LiveGuideLayout = LiveGuideLayout.TIMELINE,
 ) {
     companion object {
         const val ALL_CATEGORY_ID = -1L
@@ -985,13 +987,20 @@ class LiveTvViewModel internal constructor(
         )
     }.flowOn(Dispatchers.Default)
 
+    private val guideLayoutFlow = vaultRepository?.playbackPrefs
+        ?.map { it.liveGuideLayout }
+        ?.distinctUntilChanged()
+        ?: flowOf(LiveGuideLayout.TIMELINE)
+
     val uiState: StateFlow<LiveTvUiState> = combine(
         baseUiStateFlow,
         browseMemory,
-    ) { base, memory ->
+        guideLayoutFlow,
+    ) { base, memory, layout ->
         base.copy(
             lastFocusedChannelId = memory.lastFocusedChannelId,
             categoryPositions = memory.categoryPositions,
+            guideLayout = layout,
         )
     }.onEach { state ->
         warmTabStateStore?.saveLiveTvUiState(state)

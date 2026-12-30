@@ -50,7 +50,7 @@ import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.appleTvFocusBloom
 
 private val PipAmberAccent = Color(0xFFE5A93C)
-private val PipObsidianDark = Color(0xFF0B0C0E)
+private val PipObsidianDark = Color(0xFF090A0D)
 
 /**
  * Compact button-free left-anchored mini PiP preview strip rendered cleanly below
@@ -85,14 +85,14 @@ fun LiveMiniPipStrip(
             .clip(containerShape)
             .background(
                 Brush.horizontalGradient(
-                    0.0f to Color(0xFF141519),
-                    0.55f to Color(0xFF111215),
-                    1.0f to Color(0xFF0E0F12),
+                    0.0f to Color(0xD417191F),
+                    0.55f to Color(0xCC14161B),
+                    1.0f to Color(0xC4111217),
                 ),
             )
             .border(
                 1.dp,
-                Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.09f),
                 containerShape,
             )
             .padding(horizontal = 10.dp, vertical = 7.dp),

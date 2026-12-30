@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
 import com.nextv.core.crypto.IptvProfileSecret
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.core.crypto.LiveStreamFormat
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
@@ -520,6 +521,12 @@ class SettingsViewModel @Inject constructor(
     fun restoreAllHiddenChannels() {
         viewModelScope.launch {
             channelDao.restoreAllHidden()
+        }
+    }
+
+    fun setLiveGuideLayout(layout: LiveGuideLayout) {
+        viewModelScope.launch {
+            vaultRepository.updatePlaybackPrefs { it.copy(liveGuideLayout = layout) }
         }
     }
 

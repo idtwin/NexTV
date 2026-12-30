@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.VaultRepository
@@ -431,10 +432,68 @@ class LiveTvViewModelTest {
         }
     }
 
+    @Test
+    fun guideLayout_defaultsToTimeline_andUpdatesReactivelyWithoutDroppingCategories() = runBlocking {
+        val sourceId = database.iptvSourceDao().insert(
+            IptvSourceEntity(
+                name = "Layout Source",
+                type = "XTREAM",
+                serverUrl = "https://mock.example.invalid",
+                createdAtEpoch = 1_700_000_000L,
+            ),
+        )
+        val catId = database.categoryDao().insert(
+            CategoryEntity(sourceId = sourceId, externalId = "news", name = "News", type = "LIVE", sortOrder = 1),
+        )
+        database.channelDao().insertAll(
+            listOf(
+                ChannelEntity(
+                    sourceId = sourceId,
+                    categoryId = catId,
+                    externalId = "ch-1",
+                    name = "News HD",
+                    streamUrl = "https://mock.example.invalid/1.ts",
+                    channelNumber = 1,
+                    sortOrder = 1,
+                ),
+            ),
+        )
+        val fakeVault = FakeLiveTvVault(VaultSecrets())
+        val vm = LiveTvViewModel(
+            channelDao = database.channelDao(),
+            categoryDao = database.categoryDao(),
+            epgProgramDao = database.epgProgramDao(),
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = { 1_700_000_000_000L },
+            iptvSourceDao = database.iptvSourceDao(),
+            vaultRepository = fakeVault,
+        )
+
+        val initial = withTimeout(5_000L) {
+            vm.uiState.first { it.channels.size == 1 }
+        }
+        assertEquals(LiveGuideLayout.TIMELINE, initial.guideLayout)
+        assertEquals(listOf("All Channels", "Favorites", "News"), initial.categories.map { it.name })
+
+        fakeVault.updatePlaybackPrefs { it.copy(liveGuideLayout = LiveGuideLayout.COMPACT) }
+        val compact = withTimeout(5_000L) {
+            vm.uiState.first { it.guideLayout == LiveGuideLayout.COMPACT }
+        }
+        assertEquals(1, compact.channels.size)
+        assertEquals(listOf("All Channels", "Favorites", "News"), compact.categories.map { it.name })
+
+        fakeVault.updatePlaybackPrefs { it.copy(liveGuideLayout = LiveGuideLayout.TIMELINE) }
+        val timelineAgain = withTimeout(5_000L) {
+            vm.uiState.first { it.guideLayout == LiveGuideLayout.TIMELINE }
+        }
+        assertEquals(1, timelineAgain.channels.size)
+    }
+
     private class FakeLiveTvVault(initial: VaultSecrets) : VaultRepository {
         private val _secrets = MutableStateFlow(initial)
+        private val _prefs = MutableStateFlow(PlaybackPrefs())
         override val secrets: Flow<VaultSecrets> = _secrets
-        override val playbackPrefs: Flow<PlaybackPrefs> = MutableStateFlow(PlaybackPrefs())
+        override val playbackPrefs: Flow<PlaybackPrefs> = _prefs
         override suspend fun currentSecrets(): VaultSecrets = _secrets.value
         override suspend fun setActiveIptvProfile(profileId: String?) {
             _secrets.value = _secrets.value.copy(activeIptvProfileId = profileId)
@@ -450,6 +509,8 @@ class LiveTvViewModelTest {
         override suspend fun addAddonManifestUrl(rawUrl: String) = Unit
         override suspend fun setAddonEnabled(addonId: String, enabled: Boolean) = Unit
         override suspend fun removeAddon(addonId: String, manifestUrl: String) = Unit
-        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) = Unit
+        override suspend fun updatePlaybackPrefs(transform: (PlaybackPrefs) -> PlaybackPrefs) {
+            _prefs.value = transform(_prefs.value)
+        }
     }
 }

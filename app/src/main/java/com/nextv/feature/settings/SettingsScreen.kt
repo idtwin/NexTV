@@ -2,6 +2,7 @@ package com.nextv.feature.settings
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -60,6 +62,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.core.crypto.AutoPlayNextMode
 import com.nextv.core.crypto.IptvMode
+import com.nextv.core.crypto.LiveGuideLayout
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.SecretMasker
 import com.nextv.core.crypto.SkipIntroMode
@@ -304,6 +307,7 @@ fun SettingsScreen(
                         syncProgress = uiState.iptvSyncProgress,
                         syncedChannelCount = uiState.syncedChannelCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
+                        liveGuideLayout = uiState.playbackPrefs.liveGuideLayout,
                         autoEpgFallbackEnabled = uiState.playbackPrefs.autoEpgFallbackEnabled,
                         hiddenChannelCount = uiState.hiddenChannels.size,
                         pinnedCategoryCount = uiState.playbackPrefs.pinnedLiveCategories.size,
@@ -312,6 +316,7 @@ fun SettingsScreen(
                         entryFocusRequester = paneEntryFocusRequester,
                         onHelperChange = { helperText = it },
                         onSyncNow = viewModel::syncIptvNow,
+                        onLiveGuideLayoutSelected = viewModel::setLiveGuideLayout,
                         onAutoEpgFallbackChanged = viewModel::setAutoEpgFallbackEnabled,
                         onOpenHiddenChannels = { trigger ->
                             lastOverlayTriggerRequester = trigger
@@ -1076,6 +1081,7 @@ private fun LiveTvGuidePane(
     syncProgress: IptvSyncProgress?,
     syncedChannelCount: Int,
     lastSyncedEpoch: Long?,
+    liveGuideLayout: LiveGuideLayout,
     autoEpgFallbackEnabled: Boolean,
     hiddenChannelCount: Int,
     pinnedCategoryCount: Int,
@@ -1084,6 +1090,7 @@ private fun LiveTvGuidePane(
     entryFocusRequester: FocusRequester,
     onHelperChange: (String) -> Unit,
     onSyncNow: () -> Unit,
+    onLiveGuideLayoutSelected: (LiveGuideLayout) -> Unit,
     onAutoEpgFallbackChanged: (Boolean) -> Unit,
     onOpenHiddenChannels: (FocusRequester) -> Unit,
     onOpenPinnedCategories: (FocusRequester) -> Unit,
@@ -1168,6 +1175,17 @@ private fun LiveTvGuidePane(
             )
         }
         item {
+            SettingsGuideLayoutRow(
+                selectedLayout = liveGuideLayout,
+                onSelect = onLiveGuideLayoutSelected,
+                leftFocusRequester = categoryFocusRequester,
+                onFocused = {
+                    isSyncRowFocused = false
+                    onHelperChange("Choose between the scrollable time-ruler guide or compact Now & Next rows.")
+                },
+            )
+        }
+        item {
             SettingsHairlineToggleRow(
                 title = "Smart Auto-EPG",
                 checked = autoEpgFallbackEnabled,
@@ -1223,6 +1241,146 @@ private fun LiveTvGuidePane(
                 },
             )
         }
+    }
+}
+
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun SettingsGuideLayoutRow(
+    selectedLayout: LiveGuideLayout,
+    onSelect: (LiveGuideLayout) -> Unit,
+    leftFocusRequester: FocusRequester,
+    onFocused: () -> Unit,
+) {
+    val shape = RoundedCornerShape(10.dp)
+    val pillShape = RoundedCornerShape(8.dp)
+    val segmentShape = RoundedCornerShape(6.dp)
+    var isFocused by remember { mutableStateOf(false) }
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
+            onClick = {
+                val next = if (selectedLayout == LiveGuideLayout.TIMELINE) {
+                    LiveGuideLayout.COMPACT
+                } else {
+                    LiveGuideLayout.TIMELINE
+                }
+                onSelect(next)
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .appleTvFocusBloom(
+                    isFocused = isFocused,
+                    cornerRadius = 10.dp,
+                    focusedScale = 1.015f,
+                    maxAlpha = 0.18f,
+                    spread = 7.dp,
+                )
+                .height(60.dp)
+                .focusProperties {
+                    left = leftFocusRequester
+                    right = FocusRequester.Cancel
+                }
+                .onFocusChanged { state ->
+                    isFocused = state.isFocused
+                    if (state.isFocused) onFocused()
+                },
+            shape = ClickableSurfaceDefaults.shape(shape = shape),
+            scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+            colors = ClickableSurfaceDefaults.colors(
+                containerColor = Color.Transparent,
+                contentColor = ObsidianSettingsTokens.TitlePrimary,
+                focusedContainerColor = ObsidianSettingsTokens.RowFocused,
+                focusedContentColor = Color.White,
+            ),
+            border = ClickableSurfaceDefaults.border(
+                border = Border(border = BorderStroke(0.dp, Color.Transparent), shape = shape),
+                focusedBorder = Border(
+                    border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                    shape = shape,
+                ),
+            ),
+            glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = "Guide Layout",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 14.sp,
+                            fontWeight = if (isFocused) FontWeight.Medium else FontWeight.Normal,
+                        ),
+                        color = ObsidianSettingsTokens.TitlePrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = "Choose between the scrollable time-ruler guide or compact Now & Next rows.",
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.5.sp),
+                        color = ObsidianSettingsTokens.HelperText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(pillShape)
+                        .background(Color(0xFF14161B))
+                        .border(1.dp, Color.White.copy(alpha = 0.09f), pillShape)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        LiveGuideLayout.TIMELINE to "Timeline",
+                        LiveGuideLayout.COMPACT to "Compact",
+                    ).forEach { (layout, label) ->
+                        val active = layout == selectedLayout
+                        Box(
+                            modifier = Modifier
+                                .clip(segmentShape)
+                                .background(if (active) Color(0x26E5A93C) else Color.Transparent)
+                                .border(
+                                    width = if (active) 1.dp else 0.dp,
+                                    color = if (active) ObsidianSettingsTokens.SwitchAmber else Color.Transparent,
+                                    shape = segmentShape,
+                                )
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (active) ObsidianSettingsTokens.SwitchAmber else ObsidianSettingsTokens.ValueMuted,
+                                maxLines = 1,
+                                softWrap = false,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(0.75.dp)
+                .background(if (isFocused) Color.Transparent else ObsidianSettingsTokens.Hairline),
+        )
     }
 }
 
