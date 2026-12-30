@@ -253,9 +253,9 @@ class AutoEpgCatalogTest {
             categoryDao = database.categoryDao(),
             channelDao = database.channelDao(),
             epgProgramDao = object : com.nextv.data.db.dao.EpgProgramDao by database.epgProgramDao() {
-                override suspend fun insertAll(programs: List<com.nextv.data.db.entity.EpgProgramEntity>): List<Long> {
+                override suspend fun insertAll(programs: List<com.nextv.data.db.entity.EpgProgramEntity>) {
                     wasOpenDuringDbInsert = epgStreamOpen
-                    return database.epgProgramDao().insertAll(programs)
+                    database.epgProgramDao().insertAll(programs)
                 }
             },
             xtreamApiClient = XtreamApiClient(dummyHttp, json),

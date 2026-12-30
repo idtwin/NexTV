@@ -29,12 +29,14 @@ import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -188,27 +190,59 @@ class EpgViewModel internal constructor(
         val pinnedCategories: List<String>,
     )
 
-    val uiState: StateFlow<EpgUiState> = combine(
-        channelDao.getAll(),
-        epgProgramDao.observeCount(),
-        focusState,
-        interactiveFilter,
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val scopedChannelsFlow = combine(
         scopeFilterFlow,
-    ) { rawChannels, _, currentFocus, filterInputs, scopeData ->
+        interactiveFilter,
+    ) { scopeData, filterInputs ->
+        scopeData to filterInputs
+    }.flatMapLatest { (scopeData, filterInputs) ->
+        val activeScope = ActiveIptvFilter.resolveSqlSourceScope(scopeData.sources, scopeData.activeProfileId)
+        val allScope = ActiveIptvFilter.resolveSqlSourceScope(scopeData.sources, null)
+        val allEnabledCountFlow = if (allScope.isEmptyMatch) {
+            flowOf(0)
+        } else {
+            channelDao.observeVisibleChannelCount(allScope.useSourceFilter, allScope.sourceIds)
+        }
+        val channelsFlow = if (activeScope.isEmptyMatch) {
+            flowOf(emptyList())
+        } else {
+            val cleanQuery = filterInputs.searchQuery.trim()
+            val catId = filterInputs.categoryId.takeIf { it > 0L }
+            when {
+                cleanQuery.isNotEmpty() -> channelDao.searchVisibleChannels(
+                    useSourceFilter = activeScope.useSourceFilter,
+                    sourceIds = activeScope.sourceIds,
+                    categoryId = catId,
+                    favoritesOnly = if (filterInputs.favoritesOnly || filterInputs.categoryId == LiveTvUiState.FAVORITES_CATEGORY_ID) 1 else 0,
+                    query = cleanQuery,
+                    limit = MAX_EPG_DISPLAY_CHANNELS,
+                )
+                filterInputs.favoritesOnly || filterInputs.categoryId == LiveTvUiState.FAVORITES_CATEGORY_ID ->
+                    channelDao.observeVisibleFavorites(activeScope.useSourceFilter, activeScope.sourceIds, MAX_EPG_DISPLAY_CHANNELS)
+                catId != null ->
+                    channelDao.observeVisibleByCategory(catId, activeScope.useSourceFilter, activeScope.sourceIds, MAX_EPG_DISPLAY_CHANNELS)
+                else ->
+                    channelDao.observeVisibleAllCapped(activeScope.useSourceFilter, activeScope.sourceIds, MAX_EPG_DISPLAY_CHANNELS)
+            }
+        }
+        combine(channelsFlow, allEnabledCountFlow) { rawChannels, allEnabledCount ->
+            Triple(rawChannels, allEnabledCount, scopeData to filterInputs)
+        }
+    }
+
+    // DB/EPG work is completely decoupled from D-pad focusState so moving arrows never re-queries SQLite.
+    private val baseUiStateFlow = combine(
+        scopedChannelsFlow,
+        epgProgramDao.observeCount(),
+    ) { (rawChannels, allEnabledCount, scopeAndFilter), _ ->
+        val (scopeData, filterInputs) = scopeAndFilter
         val sources = scopeData.sources
         val categories = scopeData.categories
         val activeProfileId = scopeData.activeProfileId
         val pinnedCategories = scopeData.pinnedCategories
         val nowMs = nowProvider()
         val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
-        val anchorEpochMs = currentFocus.anchorEpochMs ?: nowMs
-
-        val allEnabledCount = ActiveIptvFilter.filter(
-            sources = sources,
-            categories = categories,
-            channels = rawChannels,
-            activeProfileId = null,
-        ).channels.size
 
         val allEpgIds = rawChannels.mapNotNull { it.effectiveEpgChannelId }.distinct()
         val programsByEpgId = if (allEpgIds.isEmpty()) {
@@ -255,57 +289,56 @@ class EpgViewModel internal constructor(
             searchQuery = filterInputs.searchQuery,
             pinnedCategories = pinnedCategories,
         )
-        val channels = filterResult.matchingChannels.map { it.channel }
+        val channels = filterResult.matchingChannels.map { it.channel }.distinctBy { it.id }
         val profileOptions = LiveTvFilterEngine.buildProfileOptions(sources)
 
-        if (channels.isEmpty()) {
-            return@combine EpgUiState(
-                timeline = timeline,
-                rows = emptyList(),
-                totalUnfilteredChannelCount = allEnabledCount,
-                anchorEpochMs = anchorEpochMs,
-                futureNotice = currentFocus.futureNotice,
-                searchQuery = filterInputs.searchQuery,
-                filterState = filterState.copy(categoryId = filterResult.resolvedCategoryId),
-                profileOptions = profileOptions,
-            )
-        }
-
-        val rows = withContext(Dispatchers.Default) {
-            channels.map { channel ->
-                val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
-                EpgChannelRow(
-                    channel = channel,
-                    cells = EpgGridBuilder.buildRowCells(
-                        channelId = channel.id,
-                        programs = programs,
-                        window = timeline,
-                    ),
-                )
+        val rows = if (channels.isEmpty()) {
+            emptyList()
+        } else {
+            withContext(Dispatchers.Default) {
+                channels.map { channel ->
+                    val programs = channel.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
+                    EpgChannelRow(
+                        channel = channel,
+                        cells = EpgGridBuilder.buildRowCells(
+                            channelId = channel.id,
+                            programs = programs,
+                            window = timeline,
+                        ),
+                    )
+                }
             }
-        }
-
-        val activeRow = rows.firstOrNull { it.channel.id == currentFocus.focusedChannelId }
-            ?: rows.firstOrNull()
-        val activeCell = activeRow?.let { row ->
-            row.cells.firstOrNull { it.cellKey == currentFocus.focusedCellKey }
-                ?: row.cells.getOrNull(EpgGridBuilder.findBestCellIndexForAnchor(row.cells, anchorEpochMs))
         }
 
         EpgUiState(
             timeline = timeline,
             rows = rows,
             totalUnfilteredChannelCount = allEnabledCount,
-            focusedChannel = activeRow?.channel,
-            focusedCell = activeCell,
-            anchorEpochMs = anchorEpochMs,
-            futureNotice = currentFocus.futureNotice,
+            anchorEpochMs = nowMs,
             searchQuery = filterInputs.searchQuery,
             filterState = filterState.copy(categoryId = filterResult.resolvedCategoryId),
             profileOptions = profileOptions,
         )
+    }.flowOn(Dispatchers.Default)
+
+    val uiState: StateFlow<EpgUiState> = combine(
+        baseUiStateFlow,
+        focusState,
+    ) { base, currentFocus ->
+        val anchorEpochMs = currentFocus.anchorEpochMs ?: base.anchorEpochMs
+        val activeRow = base.rows.firstOrNull { it.channel.id == currentFocus.focusedChannelId }
+            ?: base.rows.firstOrNull()
+        val activeCell = activeRow?.let { row ->
+            row.cells.firstOrNull { it.cellKey == currentFocus.focusedCellKey }
+                ?: row.cells.getOrNull(EpgGridBuilder.findBestCellIndexForAnchor(row.cells, anchorEpochMs))
+        }
+        base.copy(
+            focusedChannel = activeRow?.channel,
+            focusedCell = activeCell,
+            anchorEpochMs = anchorEpochMs,
+            futureNotice = currentFocus.futureNotice,
+        )
     }
-        .flowOn(Dispatchers.Default)
         .onEach { state ->
             warmTabStateStore?.saveEpgUiState(state)
         }
@@ -445,4 +478,8 @@ class EpgViewModel internal constructor(
                 limit = 200,
             )
         }
+
+    private companion object {
+        const val MAX_EPG_DISPLAY_CHANNELS = 200
+    }
 }

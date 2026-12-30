@@ -61,6 +61,9 @@ data class NormalizedChannelDescriptor(
  */
 object EpgChannelMatcher {
     const val FUZZY_THRESHOLD = 0.88
+    internal const val MAX_TOKEN_BUCKET_SIZE = 120
+    internal const val MAX_FUZZY_POOL_SIZE = 80
+    internal const val MAX_FUZZY_MATCH_CHANNELS = 4_000
 
     private val LEADING_REGION_PREFIX_REGEX = Regex(
         """^\s*(?:[\[(]([A-Za-z]{2,3})[\])]|([A-Za-z]{2,3})\s*(?:\||:| -|–|—|/))\s*""",
@@ -232,7 +235,8 @@ object EpgChannelMatcher {
         }
 
         // Pass 2: Normalized name match with strict region & feed-variant tie-breakers
-        val afterPass2 = ArrayList<EpgMatchCandidate>()
+        // Cache normalized descriptors so Pass 3 never re-normalizes any candidate.
+        val afterPass2 = ArrayList<Pair<EpgMatchCandidate, NormalizedChannelDescriptor>>()
         for (candidate in afterPass1) {
             val candDesc = normalizeChannelName(
                 rawName = candidate.name,
@@ -250,21 +254,15 @@ object EpgChannelMatcher {
             if (best != null) {
                 recordMatch(candidate, best.entry.id, EpgMatchPass.NORMALIZED_NAME, 0.97)
             } else {
-                afterPass2.add(candidate)
+                afterPass2.add(candidate to candDesc)
             }
         }
 
-        // Pass 3: Broadcast alias match & pruned fuzzy token/Levenshtein similarity (>= threshold)
+        // Pass 3: Broadcast alias match (O(1) for all channels) & bounded fuzzy Levenshtein
+        val runLevenshtein = afterPass2.size <= MAX_FUZZY_MATCH_CHANNELS
         val scratchPrev = ScratchIntBuffer()
         val scratchCurr = ScratchIntBuffer()
-        for (candidate in afterPass2) {
-            val candDesc = normalizeChannelName(
-                rawName = candidate.name,
-                rawTvgId = candidate.tvgId,
-                rawGroupTitle = candidate.groupTitle,
-            )
-            if (candDesc.compactName.isEmpty()) continue
-
+        for ((candidate, candDesc) in afterPass2) {
             val candAliases = resolveAliasKeys(candDesc)
             if (candAliases.isNotEmpty()) {
                 val aliasPool = LinkedHashSet<IndexedXmltvEntry>()
@@ -278,16 +276,30 @@ object EpgChannelMatcher {
                 }
             }
 
-            // Build focused candidate pool via inverted token index + single-word first-char fallback
+            if (!runLevenshtein) continue
+
+            // Build focused candidate pool via bounded inverted token index + single-word fallback
             val fuzzyPool = LinkedHashSet<IndexedXmltvEntry>()
             val candSingleToken = candDesc.tokens.size == 1
             for (token in candDesc.tokens) {
+                if (fuzzyPool.size >= MAX_FUZZY_POOL_SIZE) break
                 if (token.length >= 2 || candSingleToken) {
-                    byToken[token]?.let { fuzzyPool.addAll(it) }
+                    val bucket = byToken[token] ?: continue
+                    if (bucket.size > MAX_TOKEN_BUCKET_SIZE) continue
+                    for (entry in bucket) {
+                        fuzzyPool.add(entry)
+                        if (fuzzyPool.size >= MAX_FUZZY_POOL_SIZE) break
+                    }
                 }
             }
-            if (candDesc.tokens.size <= 1 || fuzzyPool.isEmpty()) {
-                byFirstChar[candDesc.compactName[0]]?.let { fuzzyPool.addAll(it) }
+            if ((candDesc.tokens.size <= 1 || fuzzyPool.isEmpty()) && fuzzyPool.size < MAX_FUZZY_POOL_SIZE) {
+                val bucket = byFirstChar[candDesc.compactName[0]]
+                if (bucket != null && bucket.size <= MAX_TOKEN_BUCKET_SIZE) {
+                    for (entry in bucket) {
+                        fuzzyPool.add(entry)
+                        if (fuzzyPool.size >= MAX_FUZZY_POOL_SIZE) break
+                    }
+                }
             }
             if (fuzzyPool.isEmpty()) continue
 

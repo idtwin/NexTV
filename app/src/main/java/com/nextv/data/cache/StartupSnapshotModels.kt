@@ -2,6 +2,11 @@ package com.nextv.data.cache
 
 import com.nextv.data.db.entity.normalizeVodMediaType
 import com.nextv.data.db.entity.vodMediaKey
+import com.nextv.feature.home.HOME_BYW_MAX_ITEMS_PER_ROW
+import com.nextv.feature.home.HOME_BYW_MAX_SEED_ROWS
+import com.nextv.feature.home.HOME_SPOTLIGHT_MAX_ITEMS
+import com.nextv.feature.home.HOME_TOP_TEN_MAX_ITEMS
+import com.nextv.feature.home.HomeBecauseYouWatchedRow
 import com.nextv.feature.home.HomeOnDemandItem
 import com.nextv.feature.vod.VodPosterItem
 import com.nextv.feature.vod.formatTmdbRating
@@ -133,11 +138,44 @@ fun HomeOnDemandItem.toCachedVodCard(): CachedVodCard = CachedVodCard(
 )
 
 @Serializable
+data class CachedBecauseYouWatchedRow(
+    val seedTmdbId: Long,
+    val seedMediaType: String,
+    val seedTitle: String,
+    val items: List<CachedVodCard> = emptyList(),
+) {
+    fun toHomeBecauseYouWatchedRow(): HomeBecauseYouWatchedRow = HomeBecauseYouWatchedRow(
+        seedTmdbId = seedTmdbId,
+        seedMediaType = normalizeVodMediaType(seedMediaType),
+        seedTitle = seedTitle,
+        items = items.take(HOME_BYW_MAX_ITEMS_PER_ROW).map { it.toHomeOnDemandItem() },
+    )
+}
+
+fun HomeBecauseYouWatchedRow.toCachedBecauseYouWatchedRow(): CachedBecauseYouWatchedRow =
+    CachedBecauseYouWatchedRow(
+        seedTmdbId = seedTmdbId,
+        seedMediaType = normalizeVodMediaType(seedMediaType),
+        seedTitle = seedTitle,
+        items = items.take(HOME_BYW_MAX_ITEMS_PER_ROW).map { it.toCachedVodCard() },
+    )
+
+@Serializable
 data class HomeCatalogSnapshot(
     val items: List<CachedVodCard> = emptyList(),
     val topMovieBackdropUrl: String? = null,
     val topMovieOverview: String? = null,
+    val spotlightItems: List<CachedVodCard> = emptyList(),
+    val topTenItems: List<CachedVodCard> = emptyList(),
+    val becauseYouWatchedRows: List<CachedBecauseYouWatchedRow> = emptyList(),
+    val clearLogosByKey: Map<String, String> = emptyMap(),
 )
+
+const val MAX_SNAPSHOT_HOME_SPOTLIGHT = HOME_SPOTLIGHT_MAX_ITEMS
+const val MAX_SNAPSHOT_HOME_TOP_TEN = HOME_TOP_TEN_MAX_ITEMS
+const val MAX_SNAPSHOT_HOME_BYW_ROWS = HOME_BYW_MAX_SEED_ROWS
+const val MAX_SNAPSHOT_HOME_BYW_ITEMS = HOME_BYW_MAX_ITEMS_PER_ROW
+const val MAX_SNAPSHOT_HOME_CLEAR_LOGOS = 12
 
 @Serializable
 data class CachedVodShelf(

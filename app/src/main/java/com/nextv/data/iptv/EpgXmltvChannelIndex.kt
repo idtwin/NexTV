@@ -34,6 +34,9 @@ class EpgXmltvChannelIndex @Inject constructor() {
         entriesByIdLower.clear()
     }
 
+    fun findCanonicalId(idLower: String): String? =
+        entriesByIdLower[idLower.trim().lowercase()]?.id
+
     fun allEntries(): List<XmltvChannelEntry> =
         entriesByIdLower.values.sortedBy { it.displayNames.firstOrNull()?.lowercase() ?: it.id.lowercase() }
 

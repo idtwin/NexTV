@@ -16,14 +16,12 @@ import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.db.entity.SeriesEpisodeCacheEntity
+import com.nextv.data.db.entity.VodFavoriteEntity
 import com.nextv.data.db.entity.WatchProgressEntity
 import com.nextv.data.db.entity.WatchedItemEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.WatchTrackingRepository
-import com.nextv.feature.vod.HomeMediaFilter
-import com.nextv.feature.vod.VodFilterState
-import com.nextv.feature.vod.VodSortOption
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
@@ -44,7 +42,6 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -78,7 +75,7 @@ class HomeViewModelTest {
     }
 
     @Test
-    fun emptySources_exposesCleanEmptyStatesWithoutTmdbOrIptvData() = runBlocking {
+    fun emptySources_exposesCleanEmptyStateAndZeroRows() = runBlocking {
         val vault = FakeHomeVaultRepository(VaultSecrets())
         val tmdbClient = createMockTmdbClient { respondJson("{}") }
 
@@ -93,43 +90,82 @@ class HomeViewModelTest {
         )
 
         val state = withTimeout(5_000L) {
-            viewModel.uiState.first { it.epgPreview.slotLabels.size == 3 }
+            viewModel.uiState.first()
         }
 
         assertFalse(state.isIptvConfigured)
         assertFalse(state.hasTmdbKey)
-        assertNull(state.liveHero)
-        assertNull(state.streamingHero)
-        assertTrue(state.nowOnAirChannels.isEmpty())
-        assertTrue(state.onDemandItems.isEmpty())
-        // Empty watch_progress keeps TRENDING_RECOMMENDED as Row #1
-        assertEquals(
-            listOf(
-                HomeRowType.TRENDING_RECOMMENDED,
-                HomeRowType.LIVE_IPTV,
-                HomeRowType.EPG_PREVIEW,
+        assertTrue(state.spotlightItems.isEmpty())
+        assertTrue(state.quickJumpLiveChannels.isEmpty())
+        assertTrue(state.topTenItems.isEmpty())
+        assertTrue(state.newEpisodeItems.isEmpty())
+        assertTrue(state.becauseYouWatchedRows.isEmpty())
+        assertTrue(state.rowOrder.isEmpty())
+        assertTrue(
+            shouldShowHomeEmptySetupState(
+                hasTmdbKey = state.hasTmdbKey,
+                isIptvConfigured = state.isIptvConfigured,
+                hasQuickJumpLiveChannels = state.quickJumpLiveChannels.isNotEmpty(),
+                hasSpotlightItems = state.spotlightItems.isNotEmpty(),
+                hasContinueWatching = state.continueWatchingItems.isNotEmpty(),
             ),
-            state.rowOrder,
         )
-        assertTrue(state.watchlistItems.isEmpty())
-        assertFalse(HomeRowType.MY_WATCHLIST in state.rowOrder)
-        assertTrue(state.epgPreview.rows.isEmpty())
     }
 
     @Test
-    fun myWatchlist_isHiddenWhenEmpty_andPositionedBetweenContinueWatchingAndTrending() = runBlocking {
+    fun newEpisodesRow_replacesFullWatchlistDump_andHidesWhenNoNewEpisodes() = runBlocking {
         val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
         val vault = FakeHomeVaultRepository(VaultSecrets())
         val tmdbClient = createMockTmdbClient { respondJson("{}") }
+        val watchRepo = WatchTrackingRepository(
+            watchedItemDao = database.watchedItemDao(),
+            seriesEpisodeCacheDao = database.seriesEpisodeCacheDao(),
+            vodFavoriteDao = database.vodFavoriteDao(),
+            watchProgressDao = database.watchProgressDao(),
+            tmdbApiClient = tmdbClient,
+            vaultRepository = vault,
+            nowProvider = { nowMs },
+            todayIsoDateProvider = { "2026-12-18" },
+            ioDispatcher = Dispatchers.Unconfined,
+        )
 
-        database.watchProgressDao().upsert(
-            WatchProgressEntity(
-                mediaKey = "movie:10",
+        // Saved movie (must NOT appear in New Episodes)
+        database.vodFavoriteDao().upsert(
+            VodFavoriteEntity(
+                mediaKey = "movie:777",
+                tmdbId = 777L,
                 mediaType = "movie",
-                title = "In Progress Film",
-                positionMs = 600_000L,
-                durationMs = 3_600_000L,
-                updatedAtEpoch = nowMs,
+                title = "Saved Feature",
+                addedAtEpoch = nowMs,
+            ),
+        )
+        // Saved series with 0 new episodes (must NOT appear in New Episodes)
+        database.vodFavoriteDao().upsert(
+            VodFavoriteEntity(
+                mediaKey = "tv:111",
+                tmdbId = 111L,
+                mediaType = "tv",
+                title = "Caught Up Show",
+                addedAtEpoch = nowMs,
+            ),
+        )
+        // Saved series with 3 new episodes (MUST appear in New Episodes)
+        database.vodFavoriteDao().upsert(
+            VodFavoriteEntity(
+                mediaKey = "tv:222",
+                tmdbId = 222L,
+                mediaType = "tv",
+                title = "Fresh Episodes Show",
+                addedAtEpoch = nowMs,
+            ),
+        )
+        database.seriesEpisodeCacheDao().upsert(
+            SeriesEpisodeCacheEntity(
+                tmdbId = 222,
+                totalAiredEpisodes = 3,
+                latestSeasonNumber = 1,
+                latestEpisodeNumber = 3,
+                lastSyncedEpoch = nowMs,
             ),
         )
 
@@ -142,54 +178,22 @@ class HomeViewModelTest {
             epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
             nowProvider = { nowMs },
             vodFavoriteDao = database.vodFavoriteDao(),
+            watchTrackingRepository = watchRepo,
         )
 
-        val emptyWatchlistState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.continueWatchingItems.size == 1 }
+        val state = withTimeout(5_000L) {
+            viewModel.uiState.first { it.newEpisodeItems.size == 1 }
         }
-        assertTrue(emptyWatchlistState.watchlistItems.isEmpty())
-        assertFalse(HomeRowType.MY_WATCHLIST in emptyWatchlistState.rowOrder)
+        assertEquals(listOf("Fresh Episodes Show"), state.newEpisodeItems.map { it.title })
+        assertEquals(3, state.newEpisodeItems.first().newEpisodeCount)
+        assertEquals(listOf(HomeRowType.NEW_EPISODES), state.rowOrder)
 
-        val savedItem = HomeOnDemandItem(
-            key = "movie:777",
-            tmdbId = 777L,
-            mediaType = "movie",
-            title = "Saved Feature",
-            mediaTypeLabel = "MOVIE",
-            yearLabel = "2026",
-            ratingLabel = "★ 8.2",
-            posterUrl = "https://image.tmdb.org/t/p/w500/saved.jpg",
-            backdropUrl = "https://image.tmdb.org/t/p/w1280/saved_bg.jpg",
-            playbackRequest = com.nextv.player.PlaybackRequest.VodStream(
-                mediaKey = "movie:777",
-                title = "Saved Feature",
-                streamUrl = "",
-                mediaType = "movie",
-            ),
-            rawRating = 8.2,
-        )
-
-        viewModel.toggleWatchlist(savedItem)
-        val populatedState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.watchlistItems.size == 1 }
+        // Removing the show hides New Episodes row cleanly
+        viewModel.toggleWatchlist(state.newEpisodeItems.first())
+        val cleared = withTimeout(5_000L) {
+            viewModel.uiState.first { it.newEpisodeItems.isEmpty() }
         }
-        assertEquals(
-            listOf(
-                HomeRowType.CONTINUE_WATCHING,
-                HomeRowType.MY_WATCHLIST,
-                HomeRowType.TRENDING_RECOMMENDED,
-                HomeRowType.LIVE_IPTV,
-                HomeRowType.EPG_PREVIEW,
-            ),
-            populatedState.rowOrder,
-        )
-        assertEquals("Saved Feature", populatedState.watchlistItems.first().title)
-
-        viewModel.toggleWatchlist(savedItem)
-        val clearedState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.watchlistItems.isEmpty() }
-        }
-        assertFalse(HomeRowType.MY_WATCHLIST in clearedState.rowOrder)
+        assertFalse(HomeRowType.NEW_EPISODES in cleared.rowOrder)
     }
 
     @Test
@@ -346,12 +350,11 @@ class HomeViewModelTest {
             viewModel.uiState.first { it.continueWatchingItems.isEmpty() }
         }
         assertTrue(afterRemove.continueWatchingItems.isEmpty())
-        // watched_items must remain untouched
         assertNotNull(database.watchedItemDao().getByMediaKey("movie:999"))
     }
 
     @Test
-    fun populatedSources_loadsLiveHeroTmdbOnDemandAndEpgPreview() = runBlocking {
+    fun populatedSources_buildsCuratedTheaterRowOrderAndEnrichesLiveEpgAndByw() = runBlocking {
         val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
         val vault = FakeHomeVaultRepository(
             VaultSecrets(
@@ -453,6 +456,27 @@ class HomeViewModelTest {
                     }
                     """.trimIndent(),
                 )
+                "/3/movie/550/recommendations" -> respondJson(
+                    """
+                    {
+                      "page": 1,
+                      "results": [
+                        {
+                          "id": 101,
+                          "title": "Orbital Horizon",
+                          "poster_path": "/orbital.jpg"
+                        },
+                        {
+                          "id": 909,
+                          "title": "Quiet Orbit",
+                          "release_date": "2026-02-01",
+                          "vote_average": 7.8,
+                          "poster_path": "/quiet.jpg"
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                )
                 else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
             }
         }
@@ -469,162 +493,32 @@ class HomeViewModelTest {
 
         val state = withTimeout(5_000L) {
             viewModel.uiState.first {
-                it.liveHero != null &&
-                    it.streamingHero is HomeStreamingHero.ContinueWatching &&
-                    it.onDemandItems.size == 2 &&
-                    it.epgPreview.rows.size == 2
+                it.continueWatchingItems.isNotEmpty() &&
+                    it.quickJumpLiveChannels.size == 2 &&
+                    it.topTenItems.size == 2 &&
+                    it.becauseYouWatchedRows.size == 1
             }
         }
 
-        // Favorite channel is promoted to LIVE NOW hero card
-        val liveHero = state.liveHero
-        assertNotNull(liveHero)
-        assertEquals("Favorite Cinema", liveHero?.channel?.name)
-        assertEquals("Live Documentary", liveHero?.programTitle)
-
-        // Most recent watch_progress populates STREAMING NOW hero
-        val streamingHero = state.streamingHero as HomeStreamingHero.ContinueWatching
-        assertEquals("Resumed Feature Film", streamingHero.title)
-        assertEquals(0.25f, streamingHero.progressFraction, 0.01f)
-
-        // TMDB On-Demand cards use honest media type / year / rating labels
-        assertEquals(listOf("MOVIE", "SERIES"), state.onDemandItems.map { it.mediaTypeLabel })
-        assertEquals("★ 8.4", state.onDemandItems[0].ratingLabel)
-        assertEquals("2026", state.onDemandItems[0].yearLabel)
-        assertEquals(2, tmdbRequestCount.get())
-
-        // EPG preview strip contains 3 half-hour slots + live documentary entry
-        assertEquals(3, state.epgPreview.slotLabels.size)
-        assertEquals("Live Documentary", state.epgPreview.rows.first().cells.first().programTitle)
-    }
-
-    @Test
-    fun spotlightSelection_watchlistToggle_andFilterBrowse_workCorrectly() = runBlocking {
-        val nowMs = Instant.parse("2026-12-18T10:15:00Z").toEpochMilli()
-        val vault = FakeHomeVaultRepository(VaultSecrets(tmdbApiKey = "mock_tmdb_v3_key"))
-
-        val requestedPaths = mutableListOf<String>()
-        val tmdbClient = createMockTmdbClient { request ->
-            requestedPaths.add(request.url.encodedPath)
-            when (request.url.encodedPath) {
-                "/3/trending/movie/week" -> respondJson(
-                    """
-                    {
-                      "page": 1,
-                      "results": [
-                        {
-                          "id": 101,
-                          "title": "Orbital Horizon",
-                          "overview": "Sci-fi voyage.",
-                          "release_date": "2026-08-14",
-                          "vote_average": 8.4,
-                          "genre_ids": [878, 12],
-                          "poster_path": "/orbital.jpg",
-                          "backdrop_path": "/orbital_bg.jpg"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                )
-                "/3/trending/tv/week" -> respondJson(
-                    """
-                    {
-                      "page": 1,
-                      "results": [
-                        {
-                          "id": 202,
-                          "name": "Night Shift",
-                          "overview": "Late-night drama.",
-                          "first_air_date": "2026-05-01",
-                          "vote_average": 7.9,
-                          "genre_ids": [18],
-                          "poster_path": "/shift.jpg"
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                )
-                "/3/discover/movie" -> {
-                    assertEquals("878", request.url.parameters["with_genres"])
-                    assertEquals("7.0", request.url.parameters["vote_average.gte"])
-                    respondJson(
-                        """
-                        {
-                          "page": 1,
-                          "results": [
-                            {
-                              "id": 303,
-                              "title": "Starbound",
-                              "overview": "Filtered sci-fi movie.",
-                              "release_date": "2026-11-02",
-                              "vote_average": 8.9,
-                              "genre_ids": [878],
-                              "poster_path": "/starbound.jpg",
-                              "backdrop_path": "/starbound_bg.jpg"
-                            }
-                          ]
-                        }
-                        """.trimIndent(),
-                    )
-                }
-                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
-            }
-        }
-
-        val viewModel = HomeViewModel(
-            channelDao = database.channelDao(),
-            epgProgramDao = database.epgProgramDao(),
-            watchProgressDao = database.watchProgressDao(),
-            vaultRepository = vault,
-            tmdbApiClient = tmdbClient,
-            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
-            nowProvider = { nowMs },
-            vodFavoriteDao = database.vodFavoriteDao(),
-        )
-
-        val initialState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.onDemandItems.size == 2 }
-        }
-        assertEquals("Orbital Horizon", initialState.spotlightItem?.title)
-        assertEquals(listOf("Sci-Fi", "Adventure"), initialState.spotlightItem?.genreNames)
-
-        // Switching spotlight updates hero item reactively
-        val seriesItem = initialState.onDemandItems[1]
-        viewModel.selectSpotlight(seriesItem.key)
-        val spotlightState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.spotlightItem?.key == seriesItem.key }
-        }
-        assertEquals("Night Shift", spotlightState.spotlightItem?.title)
-
-        // Toggle watchlist persists and removes in Room VodFavoriteDao
-        viewModel.toggleWatchlist(seriesItem)
-        val savedState = withTimeout(5_000L) {
-            viewModel.uiState.first { seriesItem.favoriteKey in it.favoriteVodKeys }
-        }
-        assertTrue(seriesItem.favoriteKey in savedState.favoriteVodKeys)
-
-        viewModel.toggleWatchlist(seriesItem)
-        val removedState = withTimeout(5_000L) {
-            viewModel.uiState.first { seriesItem.favoriteKey !in it.favoriteVodKeys }
-        }
-        assertFalse(seriesItem.favoriteKey in removedState.favoriteVodKeys)
-
-        // Applying Movie + Sci-Fi + 7.0+ filter queries only /discover/movie
-        requestedPaths.clear()
-        viewModel.applyFilter(
-            VodFilterState(
-                sort = VodSortOption.TOP_RATED,
-                mediaFilter = HomeMediaFilter.MOVIES,
-                genreLabel = "Sci-Fi",
-                minRating = 7.0,
+        assertEquals(
+            listOf(
+                HomeRowType.CONTINUE_WATCHING,
+                HomeRowType.QUICK_JUMP_LIVE,
+                HomeRowType.TOP_TEN,
+                HomeRowType.BECAUSE_YOU_WATCHED,
             ),
+            state.rowOrder,
         )
-        val filteredState = withTimeout(5_000L) {
-            viewModel.uiState.first { it.onDemandItems.singleOrNull()?.tmdbId == 303L }
-        }
-        assertEquals(listOf("/3/discover/movie"), requestedPaths)
-        assertEquals("Starbound", filteredState.spotlightItem?.title)
-        assertEquals("Movies • Top Rated • Sci-Fi • ★ 7.0+", filteredState.filterState.summaryLabel(true))
+        // Favorite channel promoted first with Now Playing EPG title
+        assertEquals("Favorite Cinema", state.quickJumpLiveChannels.first().channel.name)
+        assertEquals("Live Documentary", state.quickJumpLiveChannels.first().programTitle)
+        // Blended Trending Spotlight & Top 10
+        assertEquals(listOf("MOVIE", "SERIES"), state.topTenItems.map { it.mediaTypeLabel })
+        assertEquals("Orbital Horizon", state.spotlightItems.first().title)
+        // BYW deduplicates Orbital Horizon (already in Top 10) and keeps Quiet Orbit
+        assertEquals("Because You Watched Resumed Feature Film", state.becauseYouWatchedRows.first().headerTitle)
+        assertEquals(listOf("Quiet Orbit"), state.becauseYouWatchedRows.first().items.map { it.title })
+        assertTrue(tmdbRequestCount.get() >= 3)
     }
 
     private fun createMockTmdbClient(

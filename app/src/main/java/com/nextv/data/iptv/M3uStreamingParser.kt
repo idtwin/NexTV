@@ -42,6 +42,24 @@ class M3uStreamingParser @Inject constructor() {
         onHeaderEpgUrls: ((List<String>) -> Unit)? = null,
         onBatch: suspend (List<ParsedM3uChannel>) -> Unit,
     ): Int = withContext(Dispatchers.IO) {
+        parseOnCurrentContext(
+            inputStream = inputStream,
+            batchSize = batchSize,
+            onHeaderEpgUrls = onHeaderEpgUrls,
+            onBatch = onBatch,
+        )
+    }
+
+    /**
+     * Parses an M3U / M3U_PLUS stream on the caller's coroutine dispatcher so callers running
+     * inside Room's `database.withTransaction { ... }` never hop off the pinned transaction thread.
+     */
+    suspend fun parseOnCurrentContext(
+        inputStream: InputStream,
+        batchSize: Int = DEFAULT_BATCH_SIZE,
+        onHeaderEpgUrls: ((List<String>) -> Unit)? = null,
+        onBatch: suspend (List<ParsedM3uChannel>) -> Unit,
+    ): Int {
         require(batchSize > 0) { "batchSize must be > 0" }
 
         val decompressed = GzipStreamDetector.wrapIfGzipped(inputStream)
@@ -120,7 +138,7 @@ class M3uStreamingParser @Inject constructor() {
             batch.clear()
         }
 
-        totalCount
+        return totalCount
     }
 
     fun extractHeaderEpgUrls(extM3uLine: String): List<String> {

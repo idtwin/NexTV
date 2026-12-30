@@ -30,7 +30,9 @@ class KtorStreamingHttpFetcher @Inject constructor(
         url: String,
         block: suspend (statusCode: Int, inputStream: InputStream) -> T,
     ): T = withContext(Dispatchers.IO) {
-        httpClient.prepareGet(url) {
+        val cleanUrl = IptvUrlSanitizer.sanitize(url)
+        require(cleanUrl.isNotBlank()) { "URL is empty." }
+        httpClient.prepareGet(cleanUrl) {
             timeout {
                 connectTimeoutMillis = 20_000L
                 socketTimeoutMillis = 120_000L

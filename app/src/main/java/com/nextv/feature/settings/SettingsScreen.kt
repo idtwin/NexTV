@@ -73,6 +73,7 @@ import com.nextv.core.pairing.PairingFocusSection
 import com.nextv.core.update.AppUpdateState
 import com.nextv.data.db.entity.AddonEntity
 import com.nextv.data.debrid.RealDebridAccountState
+import com.nextv.data.iptv.IptvSyncProgress
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.ui.components.MinimalFilterMenuOption
 import com.nextv.ui.components.ObsidianActionSheetDialog
@@ -300,6 +301,7 @@ fun SettingsScreen(
                     SettingsCategory.LIVE_TV_GUIDE -> LiveTvGuidePane(
                         profiles = uiState.iptvProfiles,
                         syncState = uiState.iptvSyncState,
+                        syncProgress = uiState.iptvSyncProgress,
                         syncedChannelCount = uiState.syncedChannelCount,
                         lastSyncedEpoch = uiState.lastSyncedEpoch,
                         autoEpgFallbackEnabled = uiState.playbackPrefs.autoEpgFallbackEnabled,
@@ -1071,6 +1073,7 @@ private fun SetupAndAccountsPane(
 private fun LiveTvGuidePane(
     profiles: List<IptvProfileUiItem>,
     syncState: IptvSyncState,
+    syncProgress: IptvSyncProgress?,
     syncedChannelCount: Int,
     lastSyncedEpoch: Long?,
     autoEpgFallbackEnabled: Boolean,
@@ -1092,10 +1095,13 @@ private fun LiveTvGuidePane(
     val hiddenRequester = remember { FocusRequester() }
     val pinnedRequester = remember { FocusRequester() }
     val advancedRequester = remember { FocusRequester() }
+    var isSyncRowFocused by remember { mutableStateOf(false) }
 
     val syncStatusText = when (syncState) {
-        is IptvSyncState.SyncingChannels -> "Syncing channels…"
-        is IptvSyncState.SyncingEpg -> "Syncing guide…"
+        is IptvSyncState.SyncingChannels ->
+            syncProgress?.detail?.takeIf { it.isNotBlank() } ?: "Syncing channels…"
+        is IptvSyncState.SyncingEpg ->
+            syncProgress?.detail?.takeIf { it.isNotBlank() } ?: "Syncing guide…"
         is IptvSyncState.Error -> "Sync error"
         is IptvSyncState.Success -> {
             val timeStr = formatEpochMillis(syncState.syncedAtEpochMillis)
@@ -1106,6 +1112,36 @@ private fun LiveTvGuidePane(
             syncedChannelCount > 0 -> "${numFmt.format(syncedChannelCount)} ch"
             hasEnabledProfile -> "Ready"
             else -> "No playlists"
+        }
+    }
+
+    val formatSyncDetail: () -> String = {
+        when (syncState) {
+            is IptvSyncState.SyncingChannels,
+            is IptvSyncState.SyncingEpg,
+            -> {
+                val p = syncProgress
+                if (p != null) {
+                    val prefix = p.profileName.takeIf { it.isNotBlank() }?.let { "$it • " }.orEmpty()
+                    val body = listOf(p.stage, p.detail).filter { it.isNotBlank() }.joinToString(": ")
+                    "$prefix$body".ifBlank { "Syncing live channels and TV guide data…" }
+                } else {
+                    "Syncing live channels and TV guide data…"
+                }
+            }
+            is IptvSyncState.Error -> syncState.message
+            is IptvSyncState.Success -> {
+                val matchPart = syncState.epgMatchSummary?.let { " • $it" }.orEmpty()
+                syncState.warning?.let { "$it$matchPart" }
+                    ?: "Loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs$matchPart."
+            }
+            else -> "Refreshes live channels and TV guide data while keeping your favorites and edits."
+        }
+    }
+
+    LaunchedEffect(isSyncRowFocused, syncState, syncProgress) {
+        if (isSyncRowFocused) {
+            onHelperChange(formatSyncDetail())
         }
     }
 
@@ -1126,16 +1162,8 @@ private fun LiveTvGuidePane(
                 leftFocusRequester = categoryFocusRequester,
                 onClick = onSyncNow,
                 onFocused = {
-                    val detail = when (syncState) {
-                        is IptvSyncState.Error -> syncState.message
-                        is IptvSyncState.Success -> {
-                            val matchPart = syncState.epgMatchSummary?.let { " • $it" }.orEmpty()
-                            syncState.warning?.let { "$it$matchPart" }
-                                ?: "Loaded ${numFmt.format(syncState.channelCount)} channels and ${numFmt.format(syncState.programCount)} programs$matchPart."
-                        }
-                        else -> "Refreshes live channels and TV guide data while keeping your favorites and edits."
-                    }
-                    onHelperChange(detail)
+                    isSyncRowFocused = true
+                    onHelperChange(formatSyncDetail())
                 },
             )
         }
@@ -1145,7 +1173,10 @@ private fun LiveTvGuidePane(
                 checked = autoEpgFallbackEnabled,
                 onCheckedChange = onAutoEpgFallbackChanged,
                 leftFocusRequester = categoryFocusRequester,
-                onFocused = { onHelperChange("Fills missing TV guide listings automatically using regional feeds.") },
+                onFocused = {
+                    isSyncRowFocused = false
+                    onHelperChange("Fills missing TV guide listings automatically using regional feeds.")
+                },
             )
         }
         item {
@@ -1155,7 +1186,10 @@ private fun LiveTvGuidePane(
                 focusRequester = hiddenRequester,
                 leftFocusRequester = categoryFocusRequester,
                 onClick = { onOpenHiddenChannels(hiddenRequester) },
-                onFocused = { onHelperChange("Bring back channels you removed from Live TV or the TV Guide.") },
+                onFocused = {
+                    isSyncRowFocused = false
+                    onHelperChange("Bring back channels you removed from Live TV or the TV Guide.")
+                },
             )
         }
         item {
@@ -1165,7 +1199,10 @@ private fun LiveTvGuidePane(
                 focusRequester = pinnedRequester,
                 leftFocusRequester = categoryFocusRequester,
                 onClick = { onOpenPinnedCategories(pinnedRequester) },
-                onFocused = { onHelperChange("Manage Live TV categories pinned near the top of your list.") },
+                onFocused = {
+                    isSyncRowFocused = false
+                    onHelperChange("Manage Live TV categories pinned near the top of your list.")
+                },
             )
         }
 
@@ -1180,7 +1217,10 @@ private fun LiveTvGuidePane(
                 leftFocusRequester = categoryFocusRequester,
                 showBottomDivider = false,
                 onClick = { onOpenAdvancedGuide(advancedRequester) },
-                onFocused = { onHelperChange("Custom backup XMLTV URLs, manual channel/EPG editor, and playlist cleanup.") },
+                onFocused = {
+                    isSyncRowFocused = false
+                    onHelperChange("Custom backup XMLTV URLs, manual channel/EPG editor, and playlist cleanup.")
+                },
             )
         }
     }

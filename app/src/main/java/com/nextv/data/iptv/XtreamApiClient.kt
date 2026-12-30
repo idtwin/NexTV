@@ -1,22 +1,30 @@
 package com.nextv.data.iptv
 
 import com.nextv.core.crypto.LiveStreamFormat
+import com.nextv.core.network.IptvUrlSanitizer
 import io.ktor.client.HttpClient
 import io.ktor.client.request.get
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.encodeURLPathPart
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.jvm.javaio.toInputStream
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 import java.util.Base64
+import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -31,17 +39,8 @@ class XtreamApiClient @Inject constructor(
 ) {
 
     fun normalizeServerUrl(rawUrl: String): String {
-        val trimmed = rawUrl.trim()
-        if (trimmed.isEmpty()) return ""
-
-        val withScheme = if (
-            trimmed.startsWith("http://", ignoreCase = true) ||
-            trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            trimmed
-        } else {
-            "http://$trimmed"
-        }
+        val withScheme = IptvUrlSanitizer.sanitize(rawUrl)
+        if (withScheme.isEmpty()) return ""
 
         val withoutQuery = withScheme
             .substringBefore('#')
@@ -174,32 +173,118 @@ class XtreamApiClient @Inject constructor(
         }
     }
 
+    /**
+     * Streams `get_live_streams` directly to a temporary file inside [cacheDir] without buffering
+     * the JSON body in memory. Caller owns deleting the returned file (e.g. in a `finally` block).
+     */
+    suspend fun downloadLiveStreamsToTempFile(
+        serverUrl: String,
+        username: String,
+        password: String,
+        cacheDir: File,
+        onBytesDownloaded: ((Long) -> Unit)? = null,
+    ): File = withContext(Dispatchers.IO) {
+        val base = normalizeServerUrl(serverUrl)
+        require(base.isNotBlank()) { "Xtream server URL is empty." }
+        if (!cacheDir.exists()) {
+            cacheDir.mkdirs()
+        }
+        val tempFile = File(cacheDir, "xtream_live_${UUID.randomUUID()}.json")
+        try {
+            httpClient.prepareGet("$base/player_api.php") {
+                parameter("username", username.trim())
+                parameter("password", password.trim())
+                parameter("action", "get_live_streams")
+            }.execute { response ->
+                if (!response.status.isSuccess()) {
+                    throw IllegalStateException("Xtream server returned HTTP ${response.status.value}.")
+                }
+                response.bodyAsChannel().toInputStream().use { input ->
+                    tempFile.outputStream().buffered(64 * 1024).use { output ->
+                        val buffer = ByteArray(64 * 1024)
+                        var totalBytes = 0L
+                        var lastReportedBytes = 0L
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            totalBytes += read
+                            if (onBytesDownloaded != null && totalBytes - lastReportedBytes >= DOWNLOAD_PROGRESS_STEP_BYTES) {
+                                lastReportedBytes = totalBytes
+                                onBytesDownloaded(totalBytes)
+                            }
+                        }
+                        output.flush()
+                        if (onBytesDownloaded != null && totalBytes > lastReportedBytes) {
+                            onBytesDownloaded(totalBytes)
+                        }
+                    }
+                }
+            }
+            tempFile
+        } catch (t: Throwable) {
+            runCatching { tempFile.delete() }
+            throw t
+        }
+    }
+
+    suspend fun streamLiveStreams(
+        serverUrl: String,
+        username: String,
+        password: String,
+        cacheDir: File,
+        batchSize: Int = XtreamStreamingParser.DEFAULT_BATCH_SIZE,
+        onBatch: suspend (List<XtreamLiveStream>) -> Unit,
+    ): Int {
+        val tempFile = downloadLiveStreamsToTempFile(
+            serverUrl = serverUrl,
+            username = username,
+            password = password,
+            cacheDir = cacheDir,
+        )
+        return try {
+            withContext(Dispatchers.IO) {
+                tempFile.inputStream().use { input ->
+                    XtreamStreamingParser.parseLiveStreamsBatched(
+                        inputStream = input,
+                        batchSize = batchSize,
+                        onBatch = onBatch,
+                    )
+                }
+            }
+        } finally {
+            runCatching { tempFile.delete() }
+        }
+    }
+
     suspend fun getLiveStreams(
         serverUrl: String,
         username: String,
         password: String,
-    ): List<XtreamLiveStream> {
-        val array = executePlayerApi(
-            serverUrl = serverUrl,
-            username = username,
-            password = password,
-            action = "get_live_streams",
-        ) as? JsonArray ?: return emptyList()
+    ): List<XtreamLiveStream> = withContext(Dispatchers.IO) {
+        val base = normalizeServerUrl(serverUrl)
+        require(base.isNotBlank()) { "Xtream server URL is empty." }
 
-        return array.mapNotNull { element ->
-            val obj = element as? JsonObject ?: return@mapNotNull null
-            val streamId = obj.optFlexibleString("stream_id") ?: return@mapNotNull null
-            val name = obj.optFlexibleString("name") ?: return@mapNotNull null
-            XtreamLiveStream(
-                streamId = streamId,
-                name = name,
-                num = obj.optFlexibleInt("num"),
-                streamIcon = obj.optFlexibleString("stream_icon"),
-                epgChannelId = obj.optFlexibleString("epg_channel_id"),
-                categoryId = obj.optFlexibleString("category_id"),
-                streamType = obj.optFlexibleString("stream_type"),
-            )
+        val results = ArrayList<XtreamLiveStream>()
+        httpClient.prepareGet("$base/player_api.php") {
+            parameter("username", username.trim())
+            parameter("password", password.trim())
+            parameter("action", "get_live_streams")
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                throw IllegalStateException("Xtream server returned HTTP ${response.status.value}.")
+            }
+            response.bodyAsChannel().toInputStream().use { input ->
+                XtreamStreamingParser.parseLiveStreamsBatched(
+                    inputStream = input,
+                    batchSize = XtreamStreamingParser.DEFAULT_BATCH_SIZE,
+                ) { batch ->
+                    results.addAll(batch)
+                }
+            }
         }
+        results
     }
 
     suspend fun getShortEpg(
@@ -275,6 +360,7 @@ class XtreamApiClient @Inject constructor(
 
     private companion object {
         const val PLAYER_API_SUFFIX = "/player_api.php"
+        const val DOWNLOAD_PROGRESS_STEP_BYTES = 256L * 1024L
         val BASE64_REGEX = Regex("^[A-Za-z0-9+/]+=*$")
     }
 }

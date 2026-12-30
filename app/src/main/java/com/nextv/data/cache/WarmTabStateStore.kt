@@ -3,6 +3,7 @@ package com.nextv.data.cache
 import com.nextv.data.addons.StremioCatalogOption
 import com.nextv.feature.epg.EpgUiState
 import com.nextv.feature.favorites.FavoritesUiState
+import com.nextv.feature.home.HomeBecauseYouWatchedRow
 import com.nextv.feature.home.HomeOnDemandItem
 import com.nextv.feature.home.HomeUiState
 import com.nextv.feature.livetv.LiveTvPersistedBrowseState
@@ -26,6 +27,10 @@ data class WarmHomeCatalog(
     val topMovieBackdropUrl: String?,
     val topMovieOverview: String?,
     val cachedAtEpochMs: Long,
+    val spotlightItems: List<HomeOnDemandItem> = emptyList(),
+    val topTenItems: List<HomeOnDemandItem> = emptyList(),
+    val becauseYouWatchedRows: List<HomeBecauseYouWatchedRow> = emptyList(),
+    val clearLogosByKey: Map<String, String> = emptyMap(),
 )
 
 data class WarmVodPageEntry(

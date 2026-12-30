@@ -11,7 +11,7 @@ import java.util.zip.GZIPInputStream
 object GzipStreamDetector {
     private const val GZIP_MAGIC_BYTE_0 = 0x1F
     private const val GZIP_MAGIC_BYTE_1 = 0x8B
-    private const val BUFFER_BYTES = 16 * 1024
+    private const val BUFFER_BYTES = 64 * 1024
 
     fun wrapIfGzipped(inputStream: InputStream): InputStream {
         val buffered = if (inputStream is BufferedInputStream) {

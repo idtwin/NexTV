@@ -122,7 +122,20 @@ class StartupSnapshotCache internal constructor(
         configFingerprint: String,
         cachedAtEpochMs: Long = nowProvider(),
     ): Boolean {
-        val capped = snapshot.copy(items = snapshot.items.take(MAX_SNAPSHOT_HOME_ITEMS))
+        val cappedLogos = snapshot.clearLogosByKey
+            .asSequence()
+            .filter { (k, v) -> k.isNotBlank() && v.isNotBlank() }
+            .take(MAX_SNAPSHOT_HOME_CLEAR_LOGOS)
+            .associate { (k, v) -> k to v }
+        val capped = snapshot.copy(
+            items = snapshot.items.take(MAX_SNAPSHOT_HOME_ITEMS),
+            spotlightItems = snapshot.spotlightItems.take(MAX_SNAPSHOT_HOME_SPOTLIGHT),
+            topTenItems = snapshot.topTenItems.take(MAX_SNAPSHOT_HOME_TOP_TEN),
+            becauseYouWatchedRows = snapshot.becauseYouWatchedRows
+                .take(MAX_SNAPSHOT_HOME_BYW_ROWS)
+                .map { row -> row.copy(items = row.items.take(MAX_SNAPSHOT_HOME_BYW_ITEMS)) },
+            clearLogosByKey = cappedLogos,
+        )
         return write(
             key = KEY_HOME_CATALOG,
             serializer = HomeCatalogSnapshot.serializer(),

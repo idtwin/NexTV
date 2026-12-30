@@ -427,14 +427,15 @@ class PlayerViewModel @Inject constructor(
                 }
             }
         }
+        val allHidden = channelDao.getHiddenChannels()
         viewModelScope.launch {
-            channelDao.getAll().collect { visibleChannels ->
+            allHidden.collect { hiddenChannels ->
                 val state = _uiState.value
-                if (!state.isLive || state.liveChannels.isEmpty()) return@collect
-                val visibleIds = visibleChannels.mapTo(HashSet(visibleChannels.size)) { it.id }
-                val filteredLive = state.liveChannels.filter { it.id in visibleIds }
+                if (!state.isLive || state.liveChannels.isEmpty() || hiddenChannels.isEmpty()) return@collect
+                val hiddenIds = hiddenChannels.mapTo(HashSet(hiddenChannels.size)) { it.id }
+                val filteredLive = state.liveChannels.filterNot { it.id in hiddenIds }
                 if (filteredLive.size == state.liveChannels.size) return@collect
-                previousChannelHistory.pruneNotIn(visibleIds)
+                previousChannelHistory.pruneNotIn(filteredLive.mapTo(HashSet(filteredLive.size)) { it.id })
                 val updatedIdx = state.currentLiveChannel?.let { active ->
                     filteredLive.indexOfFirst { it.id == active.id }.coerceAtLeast(0)
                 } ?: 0
@@ -482,35 +483,49 @@ class PlayerViewModel @Inject constructor(
         liveReconnectPolicy.reset()
         vodProgressPolicy.reset()
 
-        val allChannels = runCatching { channelDao.getAll().first() }.getOrDefault(emptyList())
-        val byId = allChannels.associateBy { it.id }
-        val orderedList = if (request.channelIdsOrder.isNotEmpty()) {
-            val picked = request.channelIdsOrder.mapNotNull { byId[it] }
-            if (picked.any { it.id == request.channelId }) picked else allChannels
-        } else {
-            allChannels
-        }
-        val activeChannel = byId[request.channelId] ?: ChannelEntity(
-            id = request.channelId,
-            sourceId = 0L,
-            categoryId = request.categoryId,
-            externalId = request.channelId.toString(),
-            name = request.channelName,
-            logoUrl = request.logoUrl,
-            streamUrl = request.streamUrl,
-        )
-        val channelList = if (orderedList.isEmpty()) {
+        val requestedIds = request.channelIdsOrder
+        val scopedChannels = runCatching {
+            when {
+                requestedIds.isNotEmpty() -> {
+                    val centerIdx = requestedIds.indexOf(request.channelId).takeIf { it >= 0 } ?: 0
+                    val windowSize = 250
+                    val windowStart = (centerIdx - (windowSize / 2)).coerceAtLeast(0)
+                    val windowEnd = (windowStart + windowSize).coerceAtMost(requestedIds.size)
+                    val windowIds = requestedIds.subList(windowStart, windowEnd)
+                    val fetched = channelDao.getByIds(windowIds)
+                    val fetchedById = fetched.associateBy { it.id }
+                    windowIds.mapNotNull { fetchedById[it] }
+                }
+                request.categoryId != null && request.categoryId > 0L ->
+                    channelDao.getByCategory(request.categoryId).first().take(250)
+                else ->
+                    channelDao.observeVisibleAllCapped(0, listOf(-1L), 250).first()
+            }
+        }.getOrDefault(emptyList())
+        val byId = scopedChannels.associateBy { it.id }
+        val activeChannel = byId[request.channelId]
+            ?: runCatching { channelDao.getById(request.channelId) }.getOrNull()
+            ?: ChannelEntity(
+                id = request.channelId,
+                sourceId = 0L,
+                categoryId = request.categoryId,
+                externalId = request.channelId.toString(),
+                name = request.channelName,
+                logoUrl = request.logoUrl,
+                streamUrl = request.streamUrl,
+            )
+        val channelList = if (scopedChannels.isEmpty()) {
             listOf(activeChannel)
-        } else if (orderedList.any { it.id == activeChannel.id }) {
-            orderedList
+        } else if (scopedChannels.any { it.id == activeChannel.id }) {
+            scopedChannels
         } else {
-            listOf(activeChannel) + orderedList
+            listOf(activeChannel) + scopedChannels
         }
         val currentIdx = channelList.indexOfFirst { it.id == activeChannel.id }.coerceAtLeast(0)
 
         currentStreamUrl = activeChannel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
-        previousChannelHistory.pruneNotIn(allChannels.mapTo(HashSet(allChannels.size)) { it.id })
+        previousChannelHistory.pruneNotIn(channelList.mapTo(HashSet(channelList.size)) { it.id })
         previousChannelHistory.onChannelStarted(activeChannel)
         val normalizedRequest = request.copy(
             channelId = activeChannel.id,
@@ -518,7 +533,7 @@ class PlayerViewModel @Inject constructor(
             channelName = activeChannel.effectiveName,
             logoUrl = activeChannel.logoUrl,
             categoryId = activeChannel.categoryId ?: request.categoryId,
-            channelIdsOrder = channelList.map { it.id },
+            channelIdsOrder = windowLiveChannelIds(channelList, currentIdx),
         )
         val canReuseLivePlayer = livePiPController.canReuseActiveStream(normalizedRequest)
         val reusedExo = if (canReuseLivePlayer) playerController.getActivePlayer() else null
@@ -835,7 +850,7 @@ class PlayerViewModel @Inject constructor(
             logoUrl = activeChannel.logoUrl,
             currentProgramTitle = state.currentLiveInfo?.currentTitle ?: state.subtitleText,
             categoryId = activeChannel.categoryId,
-            channelIdsOrder = state.liveChannels.map { it.id },
+            channelIdsOrder = windowLiveChannelIds(state.liveChannels, state.currentLiveChannelIndex),
         )
         handedOffToEpgPip = true
         cancelAsyncPlaybackWork()
@@ -928,7 +943,7 @@ class PlayerViewModel @Inject constructor(
             channelName = channel.effectiveName,
             logoUrl = channel.logoUrl,
             categoryId = channel.categoryId,
-            channelIdsOrder = _uiState.value.liveChannels.map { it.id },
+            channelIdsOrder = windowLiveChannelIds(_uiState.value.liveChannels, index),
         )
         livePiPController.updateActiveLiveChannel(
             request = liveReq,
@@ -2669,7 +2684,20 @@ class PlayerViewModel @Inject constructor(
             )
         }
 
+    private fun windowLiveChannelIds(
+        channels: List<ChannelEntity>,
+        centerIndex: Int,
+        maxWindow: Int = MAX_ZAP_ORDER_WINDOW,
+    ): List<Long> {
+        if (channels.isEmpty()) return emptyList()
+        if (channels.size <= maxWindow) return channels.map { it.id }
+        val safeCenter = centerIndex.coerceIn(0, channels.lastIndex)
+        val start = (safeCenter - (maxWindow / 2)).coerceIn(0, channels.size - maxWindow)
+        return channels.subList(start, start + maxWindow).map { it.id }
+    }
+
     companion object {
+        private const val MAX_ZAP_ORDER_WINDOW = 120
         private const val POSITION_POLL_INTERVAL_MS = 1_000L
         private const val LIVE_BANNER_TIMEOUT_MS = 4_000L
         private const val SKIP_TOAST_DURATION_MS = 2_000L

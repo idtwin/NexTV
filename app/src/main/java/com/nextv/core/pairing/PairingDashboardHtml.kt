@@ -421,6 +421,7 @@ internal object PairingDashboardHtml {
                           <button type="button" class="btn btn-sm btn-danger" onclick="bulkCategoryVisibility(true)">Hide All</button>
                         </div>
                       </div>
+                      <input type="text" id="edCategorySearch" placeholder="Filter groups..." oninput="renderEditorCategories()" style="margin-bottom:8px;width:100%" />
                       <div id="editorCategories" class="cat-list"><p>Select a synced profile.</p></div>
                     </div>
 
@@ -1157,23 +1158,32 @@ internal object PairingDashboardHtml {
                   loadEditorChannels();
                 }
 
+                var editorCategoriesCache = [];
+
+                function renderEditorCategories() {
+                  var box = document.getElementById('editorCategories');
+                  var qEl = document.getElementById('edCategorySearch');
+                  var q = qEl ? (qEl.value || '').trim().toLowerCase() : '';
+                  var html = '<div class="cat-item ' + (selectedEditorCategoryId === '' ? 'selected' : '') + '" onclick="selectEditorCategory(\'\')">' +
+                    '<span class="cat-name">All Categories</span></div>';
+                  for (var i = 0; i < editorCategoriesCache.length; i++) {
+                    var c = editorCategoriesCache[i];
+                    if (q && String(c.name || '').toLowerCase().indexOf(q) === -1) continue;
+                    var cls = 'cat-item' + (String(c.id) === String(selectedEditorCategoryId) ? ' selected' : '') + (c.isHidden ? ' hidden-item' : '');
+                    html += '<div class="' + cls + '" onclick="selectEditorCategory(\'' + esc(c.id) + '\')">' +
+                      '<span class="cat-name">' + esc(c.name) + ' (' + esc(c.channelCount) + ')</span>' +
+                      '<button type="button" class="btn btn-sm" onclick="event.stopPropagation();toggleCategoryHidden(' + c.id + ',' + (!c.isHidden) + ')">' + (c.isHidden ? 'Show' : 'Hide') + '</button>' +
+                    '</div>';
+                  }
+                  box.innerHTML = html;
+                }
+
                 function loadEditorCategories() {
                   var pid = document.getElementById('edProfileSelect').value;
                   if (!pid) return;
                   apiGet('/api/iptv/editor/categories?profileId=' + encodeURIComponent(pid)).then(function(d) {
-                    var box = document.getElementById('editorCategories');
-                    var cats = (d && d.categories) || [];
-                    var html = '<div class="cat-item ' + (selectedEditorCategoryId === '' ? 'selected' : '') + '" onclick="selectEditorCategory(\'\')">' +
-                      '<span class="cat-name">All Categories</span></div>';
-                    for (var i = 0; i < cats.length; i++) {
-                      var c = cats[i];
-                      var cls = 'cat-item' + (String(c.id) === String(selectedEditorCategoryId) ? ' selected' : '') + (c.isHidden ? ' hidden-item' : '');
-                      html += '<div class="' + cls + '" onclick="selectEditorCategory(\'' + esc(c.id) + '\')">' +
-                        '<span class="cat-name">' + esc(c.name) + ' (' + esc(c.channelCount) + ')</span>' +
-                        '<button type="button" class="btn btn-sm" onclick="event.stopPropagation();toggleCategoryHidden(' + c.id + ',' + (!c.isHidden) + ')">' + (c.isHidden ? 'Show' : 'Hide') + '</button>' +
-                      '</div>';
-                    }
-                    box.innerHTML = html;
+                    editorCategoriesCache = (d && d.categories) || [];
+                    renderEditorCategories();
                   });
                 }
 

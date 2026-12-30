@@ -25,11 +25,14 @@ import com.nextv.player.LivePiPController
 import com.nextv.player.LivePiPState
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -109,19 +112,21 @@ class ShellViewModel @Inject constructor(
         }
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     private val activeChannelCountFlow = combine(
         iptvSourceDao.getAll(),
-        categoryDao.getAll(),
-        channelDao.getAll(),
         vaultRepository.secrets.map { it.activeIptvProfileId }.distinctUntilChanged(),
-    ) { sources, categories, channels, activeProfileId ->
-        ActiveIptvFilter.filter(
-            sources = sources,
-            categories = categories,
-            channels = channels,
-            activeProfileId = activeProfileId,
-        ).channels.size
-    }.flowOn(Dispatchers.Default)
+    ) { sources, activeProfileId ->
+        ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+    }.distinctUntilChanged()
+        .flatMapLatest { scope ->
+            if (scope.isEmptyMatch) {
+                flowOf(0)
+            } else {
+                channelDao.observeVisibleChannelCount(scope.useSourceFilter, scope.sourceIds)
+            }
+        }
+        .distinctUntilChanged()
 
     private val activeAddonCountFlow = addonDao.getEnabled()
         .map { it.size }

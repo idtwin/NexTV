@@ -39,16 +39,22 @@ import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.debrid.RealDebridAccountManager
 import com.nextv.data.debrid.RealDebridAccountState
 import com.nextv.data.iptv.IptvSyncManager
+import com.nextv.data.iptv.IptvSyncProgress
 import com.nextv.data.iptv.IptvSyncState
 import com.nextv.data.metadata.TmdbApiClient
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -91,16 +97,26 @@ data class EpgEditorUiState(
     val channels: List<ChannelEntity> = emptyList(),
 )
 
+private data class EditorQueryResult(
+    val profileId: String? = null,
+    val selectedCategoryId: Long? = null,
+    val categories: List<CategoryEntity> = emptyList(),
+    val categoryChannelCounts: Map<Long, Int> = emptyMap(),
+    val channels: List<ChannelEntity> = emptyList(),
+)
+
 private data class IptvSyncSummary(
     val syncState: IptvSyncState = IptvSyncState.Idle,
+    val syncProgress: IptvSyncProgress? = null,
     val syncingProfileId: String? = null,
     val channelCount: Int = 0,
     val programCount: Int = 0,
     val lastSyncedEpoch: Long? = null,
     val sourceStatus: String? = null,
     val sources: List<com.nextv.data.db.entity.IptvSourceEntity> = emptyList(),
-    val allChannels: List<ChannelEntity> = emptyList(),
-    val allCategories: List<CategoryEntity> = emptyList(),
+    val sourceChannelCounts: Map<Long, Int> = emptyMap(),
+    val hiddenChannels: List<ChannelEntity> = emptyList(),
+    val editorData: EditorQueryResult = EditorQueryResult(),
 )
 
 private data class AddonHealthSummary(
@@ -134,6 +150,7 @@ data class SettingsUiState(
     val busyAddonIds: Set<String> = emptySet(),
     val pairingState: PairingServerState = PairingServerState.Idle,
     val iptvSyncState: IptvSyncState = IptvSyncState.Idle,
+    val iptvSyncProgress: IptvSyncProgress? = null,
     val iptvProfiles: List<IptvProfileUiItem> = emptyList(),
     val activeIptvProfileId: String? = null,
     val syncedChannelCount: Int = 0,
@@ -210,32 +227,80 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    private val iptvCatalogFlow = combine(
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val editorDataFlow = combine(
         iptvSourceDao.getAll(),
         categoryDao.getAll(),
-        channelDao.getAllIncludingHidden(),
-    ) { sources, categories, allChannels ->
-        Triple(sources, categories, allChannels)
+        vaultRepository.secrets.map { it.effectiveIptvProfiles() to it.activeIptvProfileId }.distinctUntilChanged(),
+        _editorSelection,
+    ) { sources, allCategories, (profiles, activeProfileId), selection ->
+        val sourcesByPid = sources.associateBy { it.profileId }
+        val resolvedEditorPid = selection.first?.takeIf { id -> profiles.any { it.id == id } }
+            ?: activeProfileId?.takeIf { id -> profiles.any { it.id == id } }
+            ?: profiles.firstOrNull()?.id
+        val editorSourceId = resolvedEditorPid?.let { sourcesByPid[it]?.id }
+        val editorCategories = if (editorSourceId != null) {
+            allCategories.filter { it.sourceId == editorSourceId }
+        } else {
+            emptyList()
+        }
+        val validCatId = selection.second?.takeIf { cid -> editorCategories.any { it.id == cid } }
+        Triple(resolvedEditorPid to editorSourceId, validCatId, editorCategories)
+    }.flatMapLatest { (pidAndSource, validCatId, editorCategories) ->
+        val (resolvedEditorPid, editorSourceId) = pidAndSource
+        if (editorSourceId == null) {
+            flowOf(EditorQueryResult(profileId = resolvedEditorPid))
+        } else {
+            combine(
+                channelDao.observeCategoryCountsBySource(editorSourceId),
+                channelDao.observeBySourceFilteredCapped(
+                    sourceId = editorSourceId,
+                    categoryId = validCatId,
+                    limit = EDITOR_CHANNELS_CAP,
+                ),
+            ) { counts, channels ->
+                EditorQueryResult(
+                    profileId = resolvedEditorPid,
+                    selectedCategoryId = validCatId,
+                    categories = editorCategories,
+                    categoryChannelCounts = counts.associate { it.categoryId to it.channelCount },
+                    channels = channels,
+                )
+            }
+        }
+    }
+
+    private val iptvCatalogFlow = combine(
+        iptvSourceDao.getAll(),
+        channelDao.countAll(),
+        channelDao.observeSourceChannelCounts(),
+        channelDao.getHiddenChannels(),
+        editorDataFlow,
+    ) { sources, visibleCount, sourceCounts, hiddenChannels, editorData ->
+        IptvSyncSummary(
+            channelCount = visibleCount,
+            sources = sources,
+            sourceChannelCounts = sourceCounts.associate { it.sourceId to it.channelCount },
+            hiddenChannels = hiddenChannels,
+            editorData = editorData,
+        )
     }
 
     private val iptvSummaryFlow = combine(
         iptvSyncManager.syncState,
+        iptvSyncManager.syncProgress,
         iptvSyncManager.syncingProfileId,
         epgProgramDao.observeCount(),
         iptvCatalogFlow,
-    ) { syncState, syncingProfileId, programCount, (sources, categories, allChannels) ->
-        val primarySource = sources.firstOrNull()
-        val visibleCount = allChannels.count { !it.isHidden }
-        IptvSyncSummary(
+    ) { syncState, syncProgress, syncingProfileId, programCount, catalog ->
+        val primarySource = catalog.sources.firstOrNull()
+        catalog.copy(
             syncState = syncState,
+            syncProgress = syncProgress,
             syncingProfileId = syncingProfileId,
-            channelCount = visibleCount,
             programCount = programCount,
-            lastSyncedEpoch = sources.mapNotNull { it.lastSyncedEpoch }.maxOrNull() ?: primarySource?.lastSyncedEpoch,
+            lastSyncedEpoch = catalog.sources.mapNotNull { it.lastSyncedEpoch }.maxOrNull() ?: primarySource?.lastSyncedEpoch,
             sourceStatus = primarySource?.status,
-            sources = sources,
-            allChannels = allChannels,
-            allCategories = categories,
         )
     }
 
@@ -285,7 +350,7 @@ class SettingsViewModel @Inject constructor(
         }
         val profiles = secrets.effectiveIptvProfiles()
         val sourcesByPid = backend.iptv.sources.associateBy { it.profileId }
-        val channelCountsBySource = backend.iptv.allChannels.groupingBy { it.sourceId }.eachCount()
+        val channelCountsBySource = backend.iptv.sourceChannelCounts
 
         val profileItems = profiles.map { profile ->
             val src = sourcesByPid[profile.id]
@@ -300,32 +365,7 @@ class SettingsViewModel @Inject constructor(
             )
         }
 
-        val requestedEditorPid = backend.editorSelection.first
-        val resolvedEditorPid = requestedEditorPid?.takeIf { id -> profiles.any { it.id == id } }
-            ?: secrets.activeIptvProfileId?.takeIf { id -> profiles.any { it.id == id } }
-            ?: profiles.firstOrNull()?.id
-        val editorSourceId = resolvedEditorPid?.let { sourcesByPid[it]?.id }
-        val editorCategories = if (editorSourceId != null) {
-            backend.iptv.allCategories.filter { it.sourceId == editorSourceId }
-        } else {
-            emptyList()
-        }
-        val editorAllChannels = if (editorSourceId != null) {
-            backend.iptv.allChannels.filter { it.sourceId == editorSourceId }
-        } else {
-            emptyList()
-        }
-        val editorCatCounts = editorAllChannels
-            .mapNotNull { it.categoryId }
-            .groupingBy { it }
-            .eachCount()
-        val requestedCatId = backend.editorSelection.second
-        val validCatId = requestedCatId?.takeIf { cid -> editorCategories.any { it.id == cid } }
-        val editorFilteredChannels = if (validCatId != null) {
-            editorAllChannels.filter { it.categoryId == validCatId }
-        } else {
-            editorAllChannels
-        }
+        val editorData = backend.iptv.editorData
 
         SettingsUiState(
             secrets = secrets,
@@ -336,19 +376,20 @@ class SettingsViewModel @Inject constructor(
             busyAddonIds = backend.addonHealth.busyIds,
             pairingState = pairingState,
             iptvSyncState = backend.iptv.syncState,
+            iptvSyncProgress = backend.iptv.syncProgress,
             iptvProfiles = profileItems,
             activeIptvProfileId = secrets.activeIptvProfileId,
             syncedChannelCount = backend.iptv.channelCount,
             syncedProgramCount = backend.iptv.programCount,
             lastSyncedEpoch = backend.iptv.lastSyncedEpoch,
             iptvSourceStatus = backend.iptv.sourceStatus,
-            hiddenChannels = backend.iptv.allChannels.filter { it.isHidden }.sortedBy { it.effectiveName.lowercase() },
+            hiddenChannels = backend.iptv.hiddenChannels.sortedBy { it.effectiveName.lowercase() },
             editorState = EpgEditorUiState(
-                profileId = resolvedEditorPid,
-                selectedCategoryId = validCatId,
-                categories = editorCategories,
-                categoryChannelCounts = editorCatCounts,
-                channels = editorFilteredChannels,
+                profileId = editorData.profileId,
+                selectedCategoryId = editorData.selectedCategoryId,
+                categories = editorData.categories,
+                categoryChannelCounts = editorData.categoryChannelCounts,
+                channels = editorData.channels,
             ),
             realDebridState = backend.realDebridState,
             tmdbVerifyState = backend.tmdbVerifyState,
@@ -862,5 +903,9 @@ class SettingsViewModel @Inject constructor(
     override fun onCleared() {
         localPairingServer.stop()
         super.onCleared()
+    }
+
+    private companion object {
+        const val EDITOR_CHANNELS_CAP = 200
     }
 }

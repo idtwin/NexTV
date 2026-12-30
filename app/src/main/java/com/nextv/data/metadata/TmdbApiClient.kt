@@ -52,6 +52,10 @@ class TmdbApiClient internal constructor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TmdbSeasonDetailDto>?): Boolean =
             size > MAX_SEASON_CACHE_ENTRIES
     }
+    private val recommendationsCache = object : LinkedHashMap<String, List<TmdbMediaSummaryDto>>(36, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, List<TmdbMediaSummaryDto>>?): Boolean =
+            size > MAX_RECOMMENDATIONS_CACHE_ENTRIES
+    }
 
     fun isBearerCredential(apiKeyOrToken: String): Boolean {
         val trimmed = apiKeyOrToken.trim()
@@ -439,6 +443,69 @@ class TmdbApiClient internal constructor(
         return dto
     }
 
+    suspend fun getMovieRecommendations(
+        apiKeyOrToken: String,
+        movieId: Long,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/movie/$movieId/recommendations",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getTvRecommendations(
+        apiKeyOrToken: String,
+        tvId: Long,
+        page: Int = 1,
+    ): TmdbPagedResponse<TmdbMediaSummaryDto> {
+        val body = executeGet(
+            credential = apiKeyOrToken,
+            path = "/tv/$tvId/recommendations",
+            queryParams = mapOf("page" to page.coerceAtLeast(1).toString()),
+        )
+        return decodeJson(body)
+    }
+
+    suspend fun getRecommendationsCached(
+        apiKeyOrToken: String,
+        mediaType: String,
+        tmdbId: Long,
+        page: Int = 1,
+    ): List<TmdbMediaSummaryDto> {
+        if (tmdbId <= 0L || apiKeyOrToken.isBlank()) return emptyList()
+        val normalizedType = normalizeTmdbType(mediaType)
+        val safePage = page.coerceAtLeast(1)
+        val cacheKey = "$normalizedType:$tmdbId:$safePage"
+        synchronized(recommendationsCache) {
+            recommendationsCache[cacheKey]?.let { return it }
+        }
+        return try {
+            val response = if (normalizedType == "tv") {
+                getTvRecommendations(apiKeyOrToken, tmdbId, safePage)
+            } else {
+                getMovieRecommendations(apiKeyOrToken, tmdbId, safePage)
+            }
+            val normalizedResults = response.results.map { dto ->
+                if (dto.mediaType.isNullOrBlank()) {
+                    dto.copy(mediaType = normalizedType)
+                } else {
+                    dto
+                }
+            }
+            synchronized(recommendationsCache) {
+                recommendationsCache[cacheKey] = normalizedResults
+            }
+            normalizedResults
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     suspend fun getSeasonDetail(
         apiKeyOrToken: String,
         tvId: Long,
@@ -695,6 +762,7 @@ class TmdbApiClient internal constructor(
         const val MOVIE_DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images,release_dates"
         const val TV_DETAIL_APPEND_TO_RESPONSE = "external_ids,credits,recommendations,similar,videos,images,content_ratings"
         const val MAX_SEASON_CACHE_ENTRIES = 40
+        const val MAX_RECOMMENDATIONS_CACHE_ENTRIES = 30
     }
 }
 

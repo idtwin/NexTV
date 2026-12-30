@@ -17,6 +17,8 @@ import com.nextv.data.metadata.WatchTrackingKeys
 import com.nextv.feature.epg.EpgChannelRow
 import com.nextv.feature.epg.EpgGridBuilder
 import com.nextv.feature.epg.EpgUiState
+import com.nextv.feature.home.deriveSpotlightItems
+import com.nextv.feature.home.deriveTopTenItems
 import com.nextv.feature.favorites.ContinueWatchingCardUi
 import com.nextv.feature.favorites.FavoriteChannelCardUi
 import com.nextv.feature.favorites.FavoritesUiState
@@ -104,13 +106,27 @@ class StartupWarmupCoordinator @Inject constructor(
 
         snapshotCache.readHomeCatalog(fingerprint)?.let { cached ->
             if (cached.payload.items.isNotEmpty() && warmTabStateStore.getHomeCatalog(fingerprint) == null) {
+                val baseItems = cached.payload.items.map { it.toHomeOnDemandItem() }
+                val spotlight = cached.payload.spotlightItems
+                    .takeIf { it.isNotEmpty() }
+                    ?.map { it.toHomeOnDemandItem() }
+                    ?: deriveSpotlightItems(baseItems)
+                val topTen = cached.payload.topTenItems
+                    .takeIf { it.isNotEmpty() }
+                    ?.map { it.toHomeOnDemandItem() }
+                    ?: deriveTopTenItems(baseItems)
+                val bywRows = cached.payload.becauseYouWatchedRows.map { it.toHomeBecauseYouWatchedRow() }
                 warmTabStateStore.saveHomeCatalog(
                     WarmHomeCatalog(
                         configFingerprint = fingerprint,
-                        items = cached.payload.items.map { it.toHomeOnDemandItem() },
+                        items = baseItems,
                         topMovieBackdropUrl = cached.payload.topMovieBackdropUrl,
                         topMovieOverview = cached.payload.topMovieOverview,
                         cachedAtEpochMs = cached.cachedAtEpochMs,
+                        spotlightItems = spotlight,
+                        topTenItems = topTen,
+                        becauseYouWatchedRows = bywRows,
+                        clearLogosByKey = cached.payload.clearLogosByKey,
                     ),
                 )
             }
@@ -194,26 +210,36 @@ class StartupWarmupCoordinator @Inject constructor(
         val nowMs = System.currentTimeMillis()
         val sources = iptvSourceDao.getAllOnce()
         val categories = categoryDao.getAll().first()
-        val channels = channelDao.getAll().first()
         val secrets = vaultRepository.currentSecrets()
         val prefs = vaultRepository.playbackPrefs.first()
         val activeProfileId = secrets.activeIptvProfileId
-        val needLive = warmTabStateStore.getLiveTvUiState() == null && channels.isNotEmpty()
-        val needEpg = warmTabStateStore.getEpgUiState() == null && channels.isNotEmpty()
-        val allEnabledCount = if (needLive || needEpg) {
-            withContext(Dispatchers.Default) {
-                ActiveIptvFilter.filter(
-                    sources = sources,
-                    categories = categories,
-                    channels = channels,
-                    activeProfileId = null,
-                ).channels.size
-            }
-        } else {
+        val activeScope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+        val allScope = ActiveIptvFilter.resolveSqlSourceScope(sources, null)
+        val allEnabledCount = if (allScope.isEmptyMatch) {
             0
+        } else {
+            channelDao.observeVisibleChannelCount(allScope.useSourceFilter, allScope.sourceIds).first()
+        }
+        val activeVisibleCount = if (activeScope.isEmptyMatch) {
+            0
+        } else if (activeScope == allScope) {
+            allEnabledCount
+        } else {
+            channelDao.observeVisibleChannelCount(activeScope.useSourceFilter, activeScope.sourceIds).first()
+        }
+        val needLive = warmTabStateStore.getLiveTvUiState() == null && activeVisibleCount > 0
+        val needEpg = warmTabStateStore.getEpgUiState() == null && activeVisibleCount > 0 && activeVisibleCount <= MAX_EPG_PREWARM_CHANNEL_TOTAL
+        val channels = if (needLive || needEpg) {
+            channelDao.observeVisibleAllCapped(
+                useSourceFilter = activeScope.useSourceFilter,
+                sourceIds = activeScope.sourceIds,
+                limit = MAX_ROOM_PREWARM_CHANNELS,
+            ).first()
+        } else {
+            emptyList()
         }
 
-        if (needLive) {
+        if (needLive && channels.isNotEmpty()) {
             yield()
             val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
             val programsByEpgId = if (epgIds.isEmpty()) {
@@ -268,7 +294,7 @@ class StartupWarmupCoordinator @Inject constructor(
                     )
                 }
                 LiveTvUiState(
-                    totalChannelCount = result.profileChannels.size,
+                    totalChannelCount = activeVisibleCount,
                     totalUnfilteredChannelCount = allEnabledCount,
                     categories = result.categoryItems,
                     selectedCategoryId = result.resolvedCategoryId,
@@ -280,7 +306,7 @@ class StartupWarmupCoordinator @Inject constructor(
             warmTabStateStore.saveLiveTvUiState(liveState)
         }
 
-        if (needEpg) {
+        if (needEpg && channels.isNotEmpty()) {
             yield()
             val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
             val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
@@ -487,5 +513,7 @@ class StartupWarmupCoordinator @Inject constructor(
 
     private companion object {
         const val MAX_EPG_WARM_ROWS = 40
+        const val MAX_ROOM_PREWARM_CHANNELS = 60
+        const val MAX_EPG_PREWARM_CHANNEL_TOTAL = 200
     }
 }

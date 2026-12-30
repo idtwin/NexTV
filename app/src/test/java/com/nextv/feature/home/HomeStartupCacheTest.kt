@@ -290,6 +290,121 @@ class HomeStartupCacheTest {
         assertTrue(requests.get() > countAfterFirst)
     }
 
+    @Test
+    fun legacySnapshotWithoutCuratedFields_deserializesAndDerivesSpotlightAndTopTen() = runBlocking {
+        val now = AtomicLong(1_700_000_000_000L)
+        val secrets = VaultSecrets(tmdbApiKey = "mock_key_legacy")
+        val fp = StartupConfigFingerprint.fromSecrets(secrets)
+        val snapsDir = File(tempFolder.root, "legacy_snaps").apply { mkdirs() }
+        File(snapsDir, "${StartupSnapshotCache.KEY_HOME_CATALOG}.json").writeText(
+            """
+            {
+              "schemaVersion": 1,
+              "cachedAtEpochMs": ${now.get() - 60_000L},
+              "configFingerprint": "$fp",
+              "payload": {
+                "items": [
+                  {"tmdbId": 10, "mediaType": "movie", "title": "Legacy One", "yearLabel": "2026"},
+                  {"tmdbId": 20, "mediaType": "tv", "title": "Legacy Show", "yearLabel": "2025"}
+                ],
+                "topMovieOverview": "Legacy overview."
+              }
+            }
+            """.trimIndent(),
+            Charsets.UTF_8,
+        )
+
+        val cache = StartupSnapshotCache(snapsDir, json, now::get)
+        val requests = AtomicInteger(0)
+        val tmdbClient = createMockTmdbClient {
+            requests.incrementAndGet()
+            respondJson("""{"page":1,"results":[]}""")
+        }
+
+        val vm = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = FakeVault(secrets),
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = now::get,
+            startupSnapshotCache = cache,
+            warmTabStateStore = WarmTabStateStore(),
+        )
+
+        val state = withTimeout(5_000L) {
+            vm.uiState.first { it.topTenItems.size == 2 }
+        }
+        assertEquals(listOf("Legacy One", "Legacy Show"), state.spotlightItems.map { it.title })
+        assertEquals(listOf("Legacy One", "Legacy Show"), state.topTenItems.map { it.title })
+        assertEquals(0, requests.get())
+    }
+
+    @Test
+    fun curatedSnapshot_roundTripsBywAndClearLogos_withZeroNetworkWhenFresh() = runBlocking {
+        val now = AtomicLong(1_700_000_000_000L)
+        val secrets = VaultSecrets(tmdbApiKey = "mock_key_curated")
+        val fp = StartupConfigFingerprint.fromSecrets(secrets)
+        val cache = StartupSnapshotCache(File(tempFolder.root, "curated_snaps"), json, now::get)
+        cache.writeHomeCatalog(
+            snapshot = HomeCatalogSnapshot(
+                items = listOf(CachedVodCard(tmdbId = 1L, mediaType = "movie", title = "Top Film")),
+                spotlightItems = listOf(CachedVodCard(tmdbId = 1L, mediaType = "movie", title = "Top Film")),
+                topTenItems = listOf(CachedVodCard(tmdbId = 1L, mediaType = "movie", title = "Top Film")),
+                becauseYouWatchedRows = listOf(
+                    com.nextv.data.cache.CachedBecauseYouWatchedRow(
+                        seedTmdbId = 55L,
+                        seedMediaType = "movie",
+                        seedTitle = "Seed Film",
+                        items = listOf(CachedVodCard(tmdbId = 77L, mediaType = "movie", title = "Rec Film")),
+                    ),
+                ),
+                clearLogosByKey = mapOf("tmdb:movie:1" to "https://image.tmdb.org/t/p/w500/logo.png"),
+            ),
+            configFingerprint = fp,
+            cachedAtEpochMs = now.get() - 60_000L,
+        )
+
+        database.watchProgressDao().upsert(
+            com.nextv.data.db.entity.WatchProgressEntity(
+                mediaKey = "movie:55",
+                mediaType = "movie",
+                title = "Seed Film",
+                positionMs = 100_000L,
+                durationMs = 3_600_000L,
+                updatedAtEpoch = now.get(),
+                isCompleted = true,
+            ),
+        )
+
+        val requests = AtomicInteger(0)
+        val tmdbClient = createMockTmdbClient {
+            requests.incrementAndGet()
+            respondJson("""{"page":1,"results":[]}""")
+        }
+
+        val vm = HomeViewModel(
+            channelDao = database.channelDao(),
+            epgProgramDao = database.epgProgramDao(),
+            watchProgressDao = database.watchProgressDao(),
+            vaultRepository = FakeVault(secrets),
+            tmdbApiClient = tmdbClient,
+            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+            nowProvider = now::get,
+            startupSnapshotCache = cache,
+            warmTabStateStore = WarmTabStateStore(),
+        )
+
+        val state = withTimeout(5_000L) {
+            vm.uiState.first { it.becauseYouWatchedRows.isNotEmpty() && it.topTenItems.isNotEmpty() }
+        }
+        assertEquals("https://image.tmdb.org/t/p/w500/logo.png", state.heroClearLogos["tmdb:movie:1"])
+        assertEquals("Because You Watched Seed Film", state.becauseYouWatchedRows.first().headerTitle)
+        assertEquals("Rec Film", state.becauseYouWatchedRows.first().items.first().title)
+        assertEquals(0, requests.get())
+    }
+
     private fun createMockTmdbClient(
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(
             io.ktor.client.request.HttpRequestData,

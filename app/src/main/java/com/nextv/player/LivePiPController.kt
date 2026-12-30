@@ -223,10 +223,23 @@ class LivePiPController internal constructor(
         )
     }
 
-    fun swapChannelInPiP(request: PlaybackRequest.LiveChannel) {
-        if (_state.value.mode != LivePiPMode.EPG_PIP) return
+    /**
+     * Starts Mini PiP preview directly from [LivePiPMode.NONE] or swaps the stream when already
+     * in [LivePiPMode.EPG_PIP]. No-op if the exact same healthy channel stream is already playing.
+     */
+    fun startOrSwapPiP(request: PlaybackRequest.LiveChannel) {
         val cleanUrl = request.streamUrl.trim()
         val normalized = request.copy(streamUrl = cleanUrl)
+        val current = _state.value
+        if (current.isEpgPipActive &&
+            current.channelId == normalized.channelId &&
+            current.streamUrl == cleanUrl &&
+            cleanUrl.isNotEmpty() &&
+            current.errorMessage == null &&
+            backend.hasActivePlayer()
+        ) {
+            return
+        }
         _state.value = LivePiPState(
             mode = LivePiPMode.EPG_PIP,
             activeRequest = normalized,
@@ -249,6 +262,11 @@ class LivePiPController internal constructor(
             )
             _activePlayer.value = exo
         }
+    }
+
+    fun swapChannelInPiP(request: PlaybackRequest.LiveChannel) {
+        if (_state.value.mode != LivePiPMode.EPG_PIP) return
+        startOrSwapPiP(request)
     }
 
     fun onVodPlaybackStarting() {

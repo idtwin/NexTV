@@ -683,7 +683,9 @@ fun EpgScreen(
                 ) {
                     itemsIndexed(
                         items = uiState.rows,
-                        key = { _, row -> row.channel.id },
+                        key = { idx, row ->
+                            if (row.channel.id > 0L) "epg_ch_${row.channel.id}" else "epg_idx_${idx}_${row.channel.externalId}"
+                        },
                     ) { rowIndex, row ->
                         val isChannelFocused = uiState.focusedChannel?.id == row.channel.id
 

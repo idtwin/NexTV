@@ -1031,8 +1031,16 @@ class LocalPairingServer internal constructor(
                 val mode = parseRequestedMode(req.string("mode")) ?: existingProfile?.mode ?: IptvMode.XTREAM
                 val rawExtra = req.string("extraXmltvUrls")
                 val parsedExtra = when {
-                    rawExtra != null -> rawExtra.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.distinct().toList()
-                    else -> req.stringList("extraXmltvUrls").ifEmpty { existingProfile?.extraXmltvUrls.orEmpty() }
+                    rawExtra != null -> rawExtra.lineSequence()
+                        .map { com.nextv.core.network.IptvUrlSanitizer.sanitize(it) }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .toList()
+                    else -> req.stringList("extraXmltvUrls")
+                        .map { com.nextv.core.network.IptvUrlSanitizer.sanitize(it) }
+                        .filter { it.isNotEmpty() }
+                        .distinct()
+                        .ifEmpty { existingProfile?.extraXmltvUrls.orEmpty() }
                 }
                 val offsetMinutes = req.int("epgTimeOffsetMinutes") ?: existingProfile?.epgTimeOffsetMinutes ?: 0
                 val rawServer = req.string("serverUrl").orEmpty().trim()
@@ -1041,15 +1049,15 @@ class LocalPairingServer internal constructor(
                 ) {
                     existingProfile.serverUrl
                 } else {
-                    rawServer
+                    com.nextv.core.network.IptvUrlSanitizer.sanitize(rawServer)
                 }
-                val xmltvInput = req.string("xmltvUrl").orEmpty().trim()
+                val xmltvInput = com.nextv.core.network.IptvUrlSanitizer.sanitize(req.string("xmltvUrl").orEmpty())
                 val resolvedXmltv = if (xmltvInput.isEmpty() && existingProfile != null) {
                     existingProfile.xmltvUrl
                 } else {
                     xmltvInput
                 }
-                val submittedM3uUrl = req.string("m3uUrl").orEmpty().trim()
+                val submittedM3uUrl = com.nextv.core.network.IptvUrlSanitizer.sanitize(req.string("m3uUrl").orEmpty())
                 val keepExistingLocalM3u = mode == IptvMode.M3U &&
                     submittedM3uUrl.isEmpty() &&
                     existingProfile?.mode == IptvMode.M3U &&
@@ -1202,8 +1210,8 @@ class LocalPairingServer internal constructor(
                     return false
                 }
                 val categories = categoryDao.getBySourceOnce(source.id)
-                val channels = channelDao.getBySourceOnce(source.id)
-                val counts = channels.mapNotNull { it.categoryId }.groupingBy { it }.eachCount()
+                val counts = channelDao.getCategoryCountsBySourceOnce(source.id)
+                    .associate { it.categoryId to it.channelCount }
                 val catsJson = buildJsonArray {
                     categories.forEach { cat ->
                         add(
@@ -1263,16 +1271,18 @@ class LocalPairingServer internal constructor(
                     )
                     return false
                 }
-                val filtered = channelDao.getBySourceOnce(source.id).filter { ch ->
-                    val matchesCat = categoryId == null || ch.categoryId == categoryId
-                    val matchesQuery = query.isEmpty() ||
-                        ch.name.contains(query, ignoreCase = true) ||
-                        ch.customName.orEmpty().contains(query, ignoreCase = true) ||
-                        ch.epgChannelId.orEmpty().contains(query, ignoreCase = true) ||
-                        ch.customEpgChannelId.orEmpty().contains(query, ignoreCase = true)
-                    matchesCat && matchesQuery
-                }
-                val paged = filtered.drop(page * pageSize).take(pageSize)
+                val totalFiltered = channelDao.countBySourceFiltered(
+                    sourceId = source.id,
+                    categoryId = categoryId,
+                    query = query,
+                )
+                val paged = channelDao.getBySourceFilteredPage(
+                    sourceId = source.id,
+                    categoryId = categoryId,
+                    query = query,
+                    limit = pageSize,
+                    offset = page * pageSize,
+                )
                 val channelsJson = buildJsonArray {
                     paged.forEach { ch ->
                         add(
@@ -1297,7 +1307,7 @@ class LocalPairingServer internal constructor(
                     "OK",
                     buildJsonObject {
                         put("ok", true)
-                        put("total", filtered.size)
+                        put("total", totalFiltered)
                         put("channels", channelsJson)
                     },
                 )
@@ -1833,7 +1843,24 @@ class LocalPairingServer internal constructor(
                         put("hiddenChannelCount", hiddenChannelCount)
                         put("epgMatchedCount", epgMatchedCount)
                         put("manualEpgOverrideCount", manualEpgOverrideCount)
-                        put("status", source?.status ?: "READY_TO_SYNC")
+                        val rawStatus = source?.status ?: IptvSyncManager.STATUS_READY_TO_SYNC
+                        val activelySyncingThis = iptvSyncManager?.syncingProfileId?.value == profile.id
+                        val effectiveStatus = if (rawStatus == IptvSyncManager.STATUS_SYNCING && !activelySyncingThis) {
+                            if (channelCount > 0) IptvSyncManager.STATUS_CONNECTED else IptvSyncManager.STATUS_READY_TO_SYNC
+                        } else {
+                            rawStatus
+                        }
+                        val progressText = if (activelySyncingThis) {
+                            iptvSyncManager?.syncProgress?.value?.let { p ->
+                                listOf(p.stage, p.detail).filter { it.isNotBlank() }.joinToString(": ")
+                            }.orEmpty()
+                        } else {
+                            ""
+                        }
+                        put("status", effectiveStatus)
+                        if (progressText.isNotEmpty()) {
+                            put("syncProgressText", progressText)
+                        }
                     },
                 )
             }

@@ -490,6 +490,177 @@ class IptvSyncManagerTest {
         }
     }
 
+    @Test
+    fun resolveAdaptiveEpgWindow_tightensHorizonAboveLargePlaylistThreshold() {
+        val small = resolveAdaptiveEpgWindow(5_000)
+        assertEquals(XmltvStreamingParser.TWO_PASS_PAST_WINDOW_MILLIS, small.pastWindowMillis)
+        assertEquals(XmltvStreamingParser.TWO_PASS_FUTURE_WINDOW_MILLIS, small.futureWindowMillis)
+
+        val large = resolveAdaptiveEpgWindow(5_001)
+        assertEquals(2L * 60L * 60L * 1_000L, large.pastWindowMillis)
+        assertEquals(24L * 60L * 60L * 1_000L, large.futureWindowMillis)
+    }
+
+    @Test
+    fun shouldRunAutoEpgFallback_skipsWhenProviderAlreadyPopulatedSufficientGuide() {
+        assertFalse(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = false,
+                providerOrCustomAttempted = false,
+                matchedChannelCount = 0,
+                visibleChannelCount = 100,
+                programsImported = 0,
+            ),
+        )
+        assertFalse(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = true,
+                providerOrCustomAttempted = true,
+                matchedChannelCount = 1_000,
+                visibleChannelCount = 43_000,
+                programsImported = 50_000,
+            ),
+        )
+        assertFalse(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = true,
+                providerOrCustomAttempted = true,
+                matchedChannelCount = 50,
+                visibleChannelCount = 100,
+                programsImported = 500,
+            ),
+        )
+        assertTrue(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = true,
+                providerOrCustomAttempted = true,
+                matchedChannelCount = 49,
+                visibleChannelCount = 100,
+                programsImported = 500,
+            ),
+        )
+        assertTrue(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = true,
+                providerOrCustomAttempted = true,
+                matchedChannelCount = 0,
+                visibleChannelCount = 100,
+                programsImported = 0,
+            ),
+        )
+        assertTrue(
+            shouldRunAutoEpgFallback(
+                autoEpgEnabled = true,
+                providerOrCustomAttempted = false,
+                matchedChannelCount = 0,
+                visibleChannelCount = 100,
+                programsImported = 0,
+            ),
+        )
+    }
+
+    @Test
+    fun autoEpgStage3_skippedWhenProviderMatchesHalf_andRunsWhenProviderReturns404() = runTest {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="espn.us" group-title="US",US| ESPN HD
+            https://streams.example.invalid/espn.m3u8
+            #EXTINF:-1 group-title="US",US| Unmatched Local
+            https://streams.example.invalid/local.m3u8
+        """.trimIndent()
+        val providerXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <tv>
+              <channel id="espn.us"><display-name>ESPN</display-name></channel>
+              <programme start="20261218113000 +0000" stop="20261218130000 +0000" channel="espn.us">
+                <title>SportsCenter</title>
+              </programme>
+            </tv>
+        """.trimIndent()
+
+        vaultRepository.setPlaybackPrefs(PlaybackPrefs(autoEpgFallbackEnabled = true))
+        vaultRepository.setSecrets(
+            VaultSecrets(
+                iptvProfiles = listOf(
+                    IptvProfileSecret(
+                        id = "prof-stage3-gate",
+                        name = "US List",
+                        mode = IptvMode.M3U,
+                        m3uUrl = "https://cdn.example.invalid/us.m3u",
+                        xmltvUrl = "https://cdn.example.invalid/provider.xml",
+                        enabled = true,
+                    ),
+                ),
+            ),
+        )
+
+        var requestedUrls = mutableListOf<String>()
+        val managerCovered = createSyncManager { request ->
+            val url = request.url.toString()
+            requestedUrls.add(url)
+            when (request.url.encodedPath) {
+                "/us.m3u" -> respond(
+                    content = m3u,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                )
+                "/provider.xml" -> respondXml(providerXml)
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+        managerCovered.syncProfile("prof-stage3-gate")
+        val coveredState = managerCovered.syncState.value as IptvSyncState.Success
+        assertEquals(1, coveredState.matchedChannelCount)
+        assertEquals(2, coveredState.visibleChannelCount)
+        assertEquals(1, coveredState.programCount)
+        assertFalse(requestedUrls.any { it.contains("epgshare01.online") })
+
+        requestedUrls = mutableListOf()
+        val managerFallback = createSyncManager { request ->
+            val url = request.url.toString()
+            requestedUrls.add(url)
+            when {
+                request.url.encodedPath == "/us.m3u" -> respond(
+                    content = m3u,
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Plain.toString()),
+                )
+                request.url.encodedPath == "/provider.xml" -> respond(content = "Missing", status = HttpStatusCode.NotFound)
+                url.contains("epgshare01.online/epgshare01/epg_ripper_US2.xml.gz") -> respondXml(providerXml)
+                else -> respond(content = "Not Found", status = HttpStatusCode.NotFound)
+            }
+        }
+        managerFallback.syncProfile("prof-stage3-gate")
+        val fallbackState = managerFallback.syncState.value as IptvSyncState.Success
+        assertTrue(requestedUrls.any { it.contains("epgshare01.online") })
+        assertEquals(1, fallbackState.programCount)
+    }
+
+    @Test
+    fun cleanupOrphanedSyncTempFiles_deletesOnlyKnownSyncTempArtifacts() {
+        val tempDir = File(
+            ApplicationProvider.getApplicationContext<Context>().cacheDir,
+            "orphan_cleanup_test_${System.nanoTime()}",
+        ).apply { mkdirs() }
+        try {
+            val m3u = File(tempDir, "m3u_sync_123.m3u").apply { writeText("m3u") }
+            val epg = File(tempDir, "epg_feed_456.tmp").apply { writeText("epg") }
+            val xtream = File(tempDir, "xtream_live_789.json").apply { writeText("[]") }
+            val keep = File(tempDir, "keep_me.dat").apply { writeText("keep") }
+            val nestedDir = File(tempDir, "m3u_sync_dir.m3u").apply { mkdirs() }
+
+            cleanupOrphanedSyncTempFiles(tempDir)
+
+            assertFalse(m3u.exists())
+            assertFalse(epg.exists())
+            assertFalse(xtream.exists())
+            assertTrue(keep.exists())
+            assertTrue(nestedDir.exists())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
     private fun createSyncManager(
         localM3uPlaylistStore: LocalM3uPlaylistStore? = null,
         handler: suspend io.ktor.client.engine.mock.MockRequestHandleScope.(

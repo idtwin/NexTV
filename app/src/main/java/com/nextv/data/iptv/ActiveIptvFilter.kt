@@ -9,11 +9,43 @@ data class FilteredIptvData(
     val channels: List<ChannelEntity>,
 )
 
+data class SqlSourceScope(
+    val useSourceFilter: Int,
+    val sourceIds: List<Long>,
+    val isEmptyMatch: Boolean,
+) {
+    companion object {
+        val UNSCOPED = SqlSourceScope(
+            useSourceFilter = 0,
+            sourceIds = listOf(-1L),
+            isEmptyMatch = false,
+        )
+    }
+}
+
 /**
  * Applies active IPTV profile scoping plus category/channel hidden flags uniformly across
  * Live TV, EPG, and Home screens.
  */
 object ActiveIptvFilter {
+    fun resolveSqlSourceScope(
+        sources: List<IptvSourceEntity>,
+        activeProfileId: String?,
+    ): SqlSourceScope {
+        if (sources.isEmpty()) return SqlSourceScope.UNSCOPED
+        val cleanProfileId = activeProfileId?.trim()?.takeIf { it.isNotEmpty() }
+        val matchingIds = if (cleanProfileId == null) {
+            sources.filter { it.isEnabled }.map { it.id }
+        } else {
+            sources.filter { it.profileId == cleanProfileId && it.isEnabled }.map { it.id }
+        }
+        return if (matchingIds.isEmpty()) {
+            SqlSourceScope(useSourceFilter = 1, sourceIds = listOf(-1L), isEmptyMatch = true)
+        } else {
+            SqlSourceScope(useSourceFilter = 1, sourceIds = matchingIds, isEmptyMatch = false)
+        }
+    }
+
     fun filter(
         sources: List<IptvSourceEntity>,
         categories: List<CategoryEntity>,

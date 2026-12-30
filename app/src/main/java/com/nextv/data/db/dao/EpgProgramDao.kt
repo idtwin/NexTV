@@ -10,7 +10,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface EpgProgramDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAll(programs: List<EpgProgramEntity>): List<Long>
+    suspend fun insertAll(programs: List<EpgProgramEntity>)
 
     @Query(
         """
