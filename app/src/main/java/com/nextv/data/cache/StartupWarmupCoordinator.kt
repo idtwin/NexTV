@@ -14,9 +14,7 @@ import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.metadata.TmdbApiClient
 import com.nextv.data.metadata.WatchTrackingKeys
-import com.nextv.feature.epg.EpgChannelRow
 import com.nextv.feature.epg.EpgGridBuilder
-import com.nextv.feature.epg.EpgUiState
 import com.nextv.feature.home.deriveSpotlightItems
 import com.nextv.feature.home.deriveTopTenItems
 import com.nextv.feature.favorites.ContinueWatchingCardUi
@@ -49,7 +47,7 @@ import javax.inject.Singleton
  * Low-priority startup warmup coordinator:
  * 1. [preloadDiskSnapshotsAsync] reads `filesDir/startup_snapshots/` into [WarmTabStateStore]
  *    on `Dispatchers.IO` during app creation so frame 1 paints cached Home/Movies/Series immediately.
- * 2. [warmPostFirstFrameAsync] runs quietly after frame 1 to pre-warm Live TV, EPG, and Watchlist
+ * 2. [warmPostFirstFrameAsync] runs quietly after frame 1 to pre-warm Live TV and Watchlist
  *    from Room, run TTL-gated [IptvSyncManager.syncIfStale], and seed missing Movies/Series
  *    disk snapshots on first-ever launch without delaying startup or competing for UI thread time.
  */
@@ -228,8 +226,7 @@ class StartupWarmupCoordinator @Inject constructor(
             channelDao.observeVisibleChannelCount(activeScope.useSourceFilter, activeScope.sourceIds).first()
         }
         val needLive = warmTabStateStore.getLiveTvUiState() == null && activeVisibleCount > 0
-        val needEpg = warmTabStateStore.getEpgUiState() == null && activeVisibleCount > 0 && activeVisibleCount <= MAX_EPG_PREWARM_CHANNEL_TOTAL
-        val channels = if (needLive || needEpg) {
+        val channels = if (needLive) {
             channelDao.observeVisibleAllCapped(
                 useSourceFilter = activeScope.useSourceFilter,
                 sourceIds = activeScope.sourceIds,
@@ -304,65 +301,6 @@ class StartupWarmupCoordinator @Inject constructor(
                 )
             }
             warmTabStateStore.saveLiveTvUiState(liveState)
-        }
-
-        if (needEpg && channels.isNotEmpty()) {
-            yield()
-            val timeline = EpgGridBuilder.buildTimelineWindow(nowMs = nowMs)
-            val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
-            val programsByEpgId = if (epgIds.isEmpty()) {
-                emptyMap()
-            } else {
-                epgQueryHelper.loadProgramsInWindow(
-                    epgChannelIds = epgIds,
-                    windowStartEpoch = timeline.windowStartMs,
-                    windowEndEpoch = timeline.windowEndMs,
-                )
-            }
-            val epgState = withContext(Dispatchers.Default) {
-                val activeTitles = HashMap<Long, String>(channels.size)
-                channels.forEach { ch ->
-                    val epgId = ch.effectiveEpgChannelId ?: return@forEach
-                    programsByEpgId[epgId].orEmpty().firstOrNull { nowMs in it.startEpoch until it.endEpoch }?.let {
-                        activeTitles[ch.id] = it.title
-                    }
-                }
-                val filterState = LiveTvFilterState(profileId = activeProfileId)
-                val result = LiveTvFilterEngine.filterAndSort(
-                    sources = sources,
-                    categories = categories,
-                    channels = channels,
-                    activeProgramTitlesByChannelId = activeTitles,
-                    filter = filterState,
-                    searchQuery = "",
-                    pinnedCategories = prefs.pinnedLiveCategories,
-                )
-                val rows = result.matchingChannels.take(MAX_EPG_WARM_ROWS).map { item ->
-                    val ch = item.channel
-                    val programs = ch.effectiveEpgChannelId?.let { programsByEpgId[it].orEmpty() }.orEmpty()
-                    EpgChannelRow(
-                        channel = ch,
-                        cells = EpgGridBuilder.buildRowCells(
-                            channelId = ch.id,
-                            programs = programs,
-                            window = timeline,
-                        ),
-                    )
-                }
-                val activeRow = rows.firstOrNull()
-                val activeCell = activeRow?.cells?.getOrNull(EpgGridBuilder.findBestCellIndexForAnchor(activeRow.cells, nowMs))
-                EpgUiState(
-                    timeline = timeline,
-                    rows = rows,
-                    totalUnfilteredChannelCount = allEnabledCount,
-                    focusedChannel = activeRow?.channel,
-                    focusedCell = activeCell,
-                    anchorEpochMs = nowMs,
-                    filterState = filterState.copy(categoryId = result.resolvedCategoryId),
-                    profileOptions = LiveTvFilterEngine.buildProfileOptions(sources),
-                )
-            }
-            warmTabStateStore.saveEpgUiState(epgState)
         }
 
         if (warmTabStateStore.getFavoritesUiState() == null) {
@@ -512,8 +450,6 @@ class StartupWarmupCoordinator @Inject constructor(
     }
 
     private companion object {
-        const val MAX_EPG_WARM_ROWS = 40
         const val MAX_ROOM_PREWARM_CHANNELS = 60
-        const val MAX_EPG_PREWARM_CHANNEL_TOTAL = 200
     }
 }

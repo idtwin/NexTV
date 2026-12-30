@@ -7,23 +7,14 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.focusable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -36,7 +27,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
@@ -57,12 +47,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.compose.ContentFrame
-import androidx.tv.material3.MaterialTheme
-import androidx.tv.material3.Text
 import com.nextv.core.crypto.VideoAspectRatioMode
+import com.nextv.data.iptv.ChannelDisplayFormatter
 import com.nextv.player.ui.CinematicChannelDrawer
 import com.nextv.player.ui.CinematicErrorOverlay
-import com.nextv.player.ui.CinematicGlassTokens
 import com.nextv.player.ui.CinematicLiveInfoBanner
 import com.nextv.player.ui.CinematicNextEpisodePickerSheet
 import com.nextv.player.ui.CinematicPlayerHud
@@ -76,7 +64,7 @@ import com.nextv.player.ui.CinematicUpNextCard
 import com.nextv.player.ui.CompactRebufferIndicator
 import com.nextv.player.ui.GlassStatusPill
 import com.nextv.player.ui.NexTVCinemaCurtain
-import com.nextv.ui.theme.NexTVLiveRed
+import com.nextv.ui.components.ChannelBackupPickerDialog
 import kotlinx.coroutines.delay
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -85,7 +73,6 @@ fun PlayerScreen(
     request: PlaybackRequest,
     onExit: () -> Unit,
     onChannelHiddenExit: () -> Unit = onExit,
-    onOpenTvGuide: () -> Unit = {},
     retainLiveAsMiniPipOnExit: Boolean = false,
     onRegisterBackHandler: ((() -> Unit)?) -> Unit = {},
     modifier: Modifier = Modifier,
@@ -460,18 +447,20 @@ fun PlayerScreen(
                 viewModel.zapRelative(action.delta)
                 true
             }
+            PlayerKeyAction.CommitPendingSurf -> {
+                viewModel.commitPendingSurf()
+                true
+            }
+            PlayerKeyAction.CancelPendingSurf -> {
+                viewModel.cancelPendingSurf()
+                true
+            }
             PlayerKeyAction.FlipPreviousChannel -> {
                 viewModel.flipToPreviousChannel()
                 true
             }
             PlayerKeyAction.OpenChannelSwitcher -> {
                 viewModel.toggleChannelDrawer(true)
-                true
-            }
-            PlayerKeyAction.OpenTvGuide -> {
-                if (viewModel.minimizeToEpgPiP()) {
-                    onOpenTvGuide()
-                }
                 true
             }
             PlayerKeyAction.CloseOverlay -> {
@@ -517,6 +506,7 @@ fun PlayerScreen(
         uiMode == PlayerUiMode.HUD_HIDDEN
 
     val handleBackPress: () -> Unit = {
+        val hasPendingSurf = uiState.isLive && uiState.pendingSurfChannel != null
         val action = PlayerBackDispatchGuard.resolveBackAction(
             showCinemaCurtain = showCinemaCurtain,
             mode = uiMode,
@@ -524,8 +514,9 @@ fun PlayerScreen(
             focusedHudTarget = focusedHudTarget,
             upNextCardVisible = uiState.showUpNextCard,
             skipIntroButtonVisible = showSkipIntroButton,
+            hasPendingLiveSurf = hasPendingSurf,
         )
-        if (showCinemaCurtain) {
+        if (showCinemaCurtain && !hasPendingSurf) {
             resetSeekPreview()
             viewModel.exitPlayback()
             onExit()
@@ -568,9 +559,28 @@ fun PlayerScreen(
                     }
                     return@onPreviewKeyEvent false
                 }
+                val hasPendingLiveSurf = uiState.isLive && uiState.pendingSurfChannel != null
                 if (showCinemaCurtain) {
-                    return@onPreviewKeyEvent keyEvent.type == KeyEventType.KeyDown ||
-                        keyEvent.type == KeyEventType.KeyUp
+                    val allowLiveSurfDuringCurtain = uiState.isLive && when (playerKey) {
+                        PlayerKey.DPAD_UP,
+                        PlayerKey.DPAD_DOWN,
+                        PlayerKey.CHANNEL_UP,
+                        PlayerKey.CHANNEL_DOWN,
+                        PlayerKey.DPAD_LEFT,
+                        PlayerKey.DPAD_RIGHT,
+                        PlayerKey.LAST_CHANNEL,
+                        PlayerKey.GUIDE,
+                        PlayerKey.MENU,
+                        -> true
+                        PlayerKey.DPAD_CENTER,
+                        PlayerKey.ENTER,
+                        -> hasPendingLiveSurf
+                        else -> false
+                    }
+                    if (!allowLiveSurfDuringCurtain) {
+                        return@onPreviewKeyEvent keyEvent.type == KeyEventType.KeyDown ||
+                            keyEvent.type == KeyEventType.KeyUp
+                    }
                 }
                 if (keyEvent.type == KeyEventType.KeyUp) {
                     if (activeSeekKey == keyEvent.key) {
@@ -594,6 +604,7 @@ fun PlayerScreen(
                         focusedHudTarget = focusedHudTarget,
                         upNextCardVisible = uiState.showUpNextCard,
                         skipIntroButtonVisible = showSkipIntroButton,
+                        hasPendingLiveSurf = hasPendingLiveSurf,
                     ),
                     key = playerKey,
                 )
@@ -617,139 +628,65 @@ fun PlayerScreen(
                 .focusable(),
         )
 
-        val isSidePip = uiState.isLive && uiState.showChannelDrawer
-        val pipStartPadding by animateDpAsState(
-            targetValue = if (isSidePip) 424.dp else 0.dp,
-            animationSpec = tween(durationMillis = 260),
-            label = "pipStartPadding",
-        )
-        val pipEndPadding by animateDpAsState(
-            targetValue = if (isSidePip) 28.dp else 0.dp,
-            animationSpec = tween(durationMillis = 260),
-            label = "pipEndPadding",
-        )
-        val pipCornerRadius by animateDpAsState(
-            targetValue = if (isSidePip) 16.dp else 0.dp,
-            animationSpec = tween(durationMillis = 260),
-            label = "pipCornerRadius",
-        )
-
-        BoxWithConstraints(
+        // Full-bleed video viewport stays completely unsqueezed behind the translucent left channel drawer.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(if (isSidePip) Color(0xFF08090C) else Color.Black),
-            contentAlignment = Alignment.Center,
+                .background(Color.Black),
         ) {
-            val pipVerticalPadding by animateDpAsState(
-                targetValue = if (isSidePip) {
-                    val availableWidth = (maxWidth - 452.dp).coerceAtLeast(240.dp)
-                    val targetHeight = availableWidth * 9f / 16f
-                    ((maxHeight - targetHeight) / 2f).coerceAtLeast(28.dp)
-                } else {
-                    0.dp
-                },
-                animationSpec = tween(durationMillis = 260),
-                label = "pipVerticalPadding",
-            )
-            val pipShape = RoundedCornerShape(pipCornerRadius)
-
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(
-                        start = pipStartPadding,
-                        end = pipEndPadding,
-                        top = pipVerticalPadding,
-                        bottom = pipVerticalPadding,
-                    )
-                    .clip(pipShape)
-                    .then(
-                        if (isSidePip) {
-                            Modifier.border(1.5.dp, CinematicGlassTokens.GlassBorderSelected, pipShape)
-                        } else {
-                            Modifier
-                        },
-                    ),
-            ) {
-                if (activePlayer != null) {
-                    ContentFrame(
-                        player = activePlayer,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .focusProperties { canFocus = false },
-                        contentScale = if (isSidePip) {
-                            ContentScale.Fit
-                        } else {
-                            uiState.aspectRatioMode.toContentScale()
-                        },
-                        keepContentOnReset = false,
-                        shutter = {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black),
-                            )
-                        },
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black),
-                    )
-                }
-
-                // Unique NexTV Cinema Curtain scoped strictly inside the video/PiP viewport.
-                // Seed metadata from request so frame 0 renders exact artwork with zero flash.
-                val seedTitle = when (request) {
-                    is PlaybackRequest.VodStream -> request.title
-                    is PlaybackRequest.LiveChannel -> request.channelName
-                }
-                val seedSubtitle = when (request) {
-                    is PlaybackRequest.LiveChannel -> request.currentProgramTitle
-                    is PlaybackRequest.VodStream -> null
-                }
-                val seedBackdrop = when (request) {
-                    is PlaybackRequest.VodStream -> request.backdropUrl ?: request.posterUrl
-                    is PlaybackRequest.LiveChannel -> request.logoUrl
-                }
-                val seedClearLogo = (request as? PlaybackRequest.VodStream)?.clearLogoUrl
-                NexTVCinemaCurtain(
-                    visible = showCinemaCurtain,
-                    title = uiState.title.ifBlank { seedTitle },
-                    subtitle = uiState.subtitleText ?: seedSubtitle,
-                    backdropUrl = uiState.backdropUrl ?: uiState.logoOrArtworkUrl ?: seedBackdrop,
-                    clearLogoUrl = uiState.clearLogoUrl ?: seedClearLogo,
-                    stage = uiState.curtainStage,
-                )
-
-                if (isSidePip) {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(14.dp)
-                            .clip(CinematicGlassTokens.PillShape)
-                            .background(CinematicGlassTokens.GlassPanelBackdropSoft)
-                            .border(1.dp, CinematicGlassTokens.GlassBorder, CinematicGlassTokens.PillShape)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+            if (activePlayer != null) {
+                ContentFrame(
+                    player = activePlayer,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .focusProperties { canFocus = false },
+                    contentScale = uiState.aspectRatioMode.toContentScale(),
+                    keepContentOnReset = false,
+                    shutter = {
                         Box(
                             modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(NexTVLiveRed),
+                                .fillMaxSize()
+                                .background(Color.Black),
                         )
-                        Text(
-                            text = "LIVE • ${uiState.title}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            maxLines = 1,
-                        )
-                    }
-                }
+                    },
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color.Black),
+                )
             }
+
+            // Unique NexTV Cinema Curtain scoped strictly inside the video viewport.
+            // Seed metadata from request so frame 0 renders exact artwork with zero flash.
+            val seedTitle = when (request) {
+                is PlaybackRequest.VodStream -> request.title
+                is PlaybackRequest.LiveChannel -> request.channelName
+            }
+            val seedSubtitle = when (request) {
+                is PlaybackRequest.LiveChannel -> request.currentProgramTitle
+                is PlaybackRequest.VodStream -> null
+            }
+            val seedBackdrop = when (request) {
+                is PlaybackRequest.VodStream -> request.backdropUrl ?: request.posterUrl
+                is PlaybackRequest.LiveChannel -> request.logoUrl
+            }
+            val seedClearLogo = (request as? PlaybackRequest.VodStream)?.clearLogoUrl
+            val rawCurtainTitle = uiState.title.ifBlank { seedTitle }
+            val curtainTitle = if (uiState.isLive) {
+                ChannelDisplayFormatter.format(rawCurtainTitle).displayName
+            } else {
+                rawCurtainTitle
+            }
+            NexTVCinemaCurtain(
+                visible = showCinemaCurtain,
+                title = curtainTitle,
+                subtitle = uiState.subtitleText ?: seedSubtitle,
+                backdropUrl = uiState.backdropUrl ?: uiState.logoOrArtworkUrl ?: seedBackdrop,
+                clearLogoUrl = uiState.clearLogoUrl ?: seedClearLogo,
+                stage = uiState.curtainStage,
+            )
         }
 
         if (uiState.cues.isNotEmpty()) {
@@ -823,24 +760,24 @@ fun PlayerScreen(
             seekDirection = if (isSeekPreviewing) seekDirection else lastSeekDirection,
         )
 
+        val activeSurfBannerInfo = uiState.pendingSurfInfo ?: uiState.currentLiveInfo
+        val isPendingSurfBanner = uiState.pendingSurfInfo != null
         AnimatedVisibility(
-            visible = isChromeAllowed &&
-                uiState.isLive &&
-                uiState.showLiveInfoBanner &&
-                uiMode == PlayerUiMode.HUD_HIDDEN,
+            visible = uiState.isLive &&
+                uiMode == PlayerUiMode.HUD_HIDDEN &&
+                activeSurfBannerInfo != null &&
+                (isPendingSurfBanner || (isChromeAllowed && uiState.showLiveInfoBanner)),
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .padding(horizontal = 40.dp, vertical = 28.dp),
         ) {
-            uiState.currentLiveInfo?.let { info ->
-                val liveBadges = uiState.streamBadges.ifEmpty {
-                    uiState.videoAudioBadge?.split("•")?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
-                }
+            activeSurfBannerInfo?.let { info ->
                 CinematicLiveInfoBanner(
                     info = info,
-                    streamBadges = liveBadges,
+                    isPendingSurf = isPendingSurfBanner,
+                    decodedStreamBadge = if (isPendingSurfBanner) null else uiState.liveStreamSpecsBadge,
                 )
             }
         }
@@ -883,14 +820,13 @@ fun PlayerScreen(
                     )
                 },
                 onOpenChannels = { viewModel.toggleChannelDrawer(true) },
+                onToggleFavorite = {
+                    viewModel.toggleCurrentLiveChannelFavorite()
+                    hudInteractionTick += 1
+                },
                 onFlipPreviousChannel = {
                     viewModel.flipToPreviousChannel()
                     hudInteractionTick += 1
-                },
-                onOpenTvGuide = {
-                    if (viewModel.minimizeToEpgPiP()) {
-                        onOpenTvGuide()
-                    }
                 },
                 onCycleAspectRatio = {
                     viewModel.cycleAspectRatio()
@@ -973,12 +909,15 @@ fun PlayerScreen(
 
         if (uiState.showChannelDrawer) {
             CinematicChannelDrawer(
-                channels = uiState.liveChannels,
+                activeTab = uiState.liveDrawerTab,
+                groupLabel = uiState.currentLiveGroupLabel,
+                groupChannels = uiState.liveChannels,
+                favoriteChannels = uiState.liveFavoriteChannels,
+                recentChannels = uiState.liveRecentChannels,
                 activeChannelId = uiState.currentLiveChannel?.id,
-                favoritesOnly = uiState.liveDrawerFavoritesOnly,
                 nowPlayingByChannelId = uiState.liveDrawerNowPlaying,
                 drawerActiveRequester = drawerActiveRequester,
-                onToggleFavoritesOnly = viewModel::toggleLiveDrawerFavoritesOnly,
+                onSelectTab = viewModel::selectLiveDrawerTab,
                 onSelectChannel = viewModel::selectChannel,
                 onClose = {
                     viewModel.toggleChannelDrawer(false)
@@ -1076,6 +1015,11 @@ fun PlayerScreen(
                 isResolvingFailover = uiState.isResolvingFailover,
                 primaryRequester = errorPrimaryRequester,
                 onRetry = viewModel::retryPlayback,
+                onFindBackup = if (uiState.isLive && uiState.currentLiveChannel != null) {
+                    viewModel::openBackupPicker
+                } else {
+                    null
+                },
                 onHideChannel = viewModel::hideCurrentLiveChannel,
                 onTryNextSource = viewModel::tryNextSource,
                 onExit = {
@@ -1089,6 +1033,16 @@ fun PlayerScreen(
                     }
                     onExit()
                 },
+            )
+        }
+
+        if (uiState.showBackupPicker && uiState.isLive) {
+            ChannelBackupPickerDialog(
+                targetChannelName = uiState.currentLiveChannel?.effectiveName ?: uiState.title,
+                isLoading = uiState.isLoadingBackupPicker,
+                candidates = uiState.backupCandidates,
+                onSelectBackup = viewModel::selectBackupChannel,
+                onDismiss = viewModel::closeBackupPicker,
             )
         }
     }

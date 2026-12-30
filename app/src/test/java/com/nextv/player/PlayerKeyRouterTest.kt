@@ -204,7 +204,7 @@ class PlayerKeyRouterTest {
     }
 
     @Test
-    fun liveTvHudHidden_preservesInstantZapChannelSwitcherAndRightWakeHud() {
+    fun liveTvHudHidden_routesSurfDrawerLastChannelBounceAndMinimalOkHud() {
         val hiddenLive = PlayerKeyContext(mode = PlayerUiMode.HUD_HIDDEN, isLive = true)
 
         assertEquals(PlayerKeyAction.ZapChannel(-1), PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_UP))
@@ -212,13 +212,39 @@ class PlayerKeyRouterTest {
         assertEquals(PlayerKeyAction.ZapChannel(+1), PlayerKeyRouter.route(hiddenLive, PlayerKey.CHANNEL_UP))
         assertEquals(PlayerKeyAction.ZapChannel(-1), PlayerKeyRouter.route(hiddenLive, PlayerKey.CHANNEL_DOWN))
         assertEquals(PlayerKeyAction.OpenChannelSwitcher, PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_LEFT))
+        assertEquals(PlayerKeyAction.OpenChannelSwitcher, PlayerKeyRouter.route(hiddenLive, PlayerKey.GUIDE))
+        assertEquals(PlayerKeyAction.FlipPreviousChannel, PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_RIGHT))
+        assertEquals(PlayerKeyAction.FlipPreviousChannel, PlayerKeyRouter.route(hiddenLive, PlayerKey.LAST_CHANNEL))
         assertEquals(
             PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE),
-            PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_RIGHT),
+            PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_CENTER),
+        )
+        assertEquals(
+            PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE),
+            PlayerKeyRouter.route(hiddenLive, PlayerKey.ENTER),
         )
         assertEquals(
             PlayerKeyAction.TogglePlayPause(wakeHud = true),
-            PlayerKeyRouter.route(hiddenLive, PlayerKey.DPAD_CENTER),
+            PlayerKeyRouter.route(hiddenLive, PlayerKey.MEDIA_PLAY_PAUSE),
+        )
+
+        // While a pending debounced surf banner is visible, OK tunes immediately and Back cancels it.
+        val pendingSurf = PlayerKeyContext(
+            mode = PlayerUiMode.HUD_HIDDEN,
+            isLive = true,
+            hasPendingLiveSurf = true,
+        )
+        assertEquals(PlayerKeyAction.CommitPendingSurf, PlayerKeyRouter.route(pendingSurf, PlayerKey.DPAD_CENTER))
+        assertEquals(PlayerKeyAction.CommitPendingSurf, PlayerKeyRouter.route(pendingSurf, PlayerKey.ENTER))
+        assertEquals(PlayerKeyAction.CancelPendingSurf, PlayerKeyRouter.route(pendingSurf, PlayerKey.BACK))
+        assertEquals(
+            PlayerKeyAction.CancelPendingSurf,
+            PlayerBackDispatchGuard.resolveBackAction(
+                showCinemaCurtain = true,
+                mode = PlayerUiMode.HUD_HIDDEN,
+                isLive = true,
+                hasPendingLiveSurf = true,
+            ),
         )
     }
 
@@ -288,8 +314,8 @@ class PlayerKeyRouterTest {
 
         val hiddenLive = PlayerKeyContext(mode = PlayerUiMode.HUD_HIDDEN, isLive = true)
         val hudLive = PlayerKeyContext(mode = PlayerUiMode.HUD_VISIBLE, isLive = true)
-        assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hiddenLive, PlayerKey.GUIDE))
-        assertEquals(PlayerKeyAction.OpenTvGuide, PlayerKeyRouter.route(hudLive, PlayerKey.GUIDE))
+        assertEquals(PlayerKeyAction.OpenChannelSwitcher, PlayerKeyRouter.route(hiddenLive, PlayerKey.GUIDE))
+        assertEquals(PlayerKeyAction.OpenChannelSwitcher, PlayerKeyRouter.route(hudLive, PlayerKey.GUIDE))
     }
 
     @Test

@@ -25,8 +25,13 @@ import com.nextv.data.addons.SmartStreamEntry
 import com.nextv.data.addons.SmartStreamSelector
 import com.nextv.data.addons.StremioStream
 import com.nextv.data.addons.StremioSubtitleUtils
+import com.nextv.data.cache.ChannelAspectMode
+import com.nextv.data.cache.ChannelAspectRatioStore
+import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.cache.WarmTabStateStore
+import com.nextv.data.db.dao.CategoryDao
 import com.nextv.data.db.dao.ChannelDao
+import com.nextv.data.db.dao.IptvSourceDao
 import com.nextv.data.db.dao.WatchProgressDao
 import com.nextv.data.db.entity.ChannelEntity
 import com.nextv.data.db.entity.WatchProgressEntity
@@ -34,6 +39,9 @@ import com.nextv.data.debrid.DebridCandidate
 import com.nextv.data.debrid.RealDebridError
 import com.nextv.data.debrid.RealDebridResolutionException
 import com.nextv.data.debrid.RealDebridResolver
+import com.nextv.data.iptv.ActiveIptvFilter
+import com.nextv.data.iptv.ChannelBackupCandidate
+import com.nextv.data.iptv.ChannelBackupFinder
 import com.nextv.data.iptv.ChannelHealthTracker
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.isGenuineLiveStreamFailure
@@ -65,6 +73,12 @@ import javax.inject.Inject
 enum class TrackPickerTab(val label: String) {
     AUDIO("Audio"),
     SUBTITLES("Subtitles"),
+}
+
+enum class LiveDrawerTab(val label: String) {
+    CURRENT_GROUP("Group"),
+    FAVORITES("Favorites"),
+    RECENT("Recent"),
 }
 
 data class NextEpisodeStreamOption(
@@ -119,6 +133,7 @@ data class PlayerUiState(
     val videoAudioBadge: String? = null,
     val streamBadges: List<String> = emptyList(),
     val streamSpecsLine: String? = null,
+    val liveStreamSpecsBadge: String? = null,
     val aspectRatioMode: VideoAspectRatioMode = VideoAspectRatioMode.FIT,
     val subtitleScale: SubtitleScale = SubtitleScale.MEDIUM,
     val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
@@ -143,18 +158,28 @@ data class PlayerUiState(
     val showTrackPicker: Boolean = false,
     val selectedTrackTab: TrackPickerTab = TrackPickerTab.AUDIO,
     val showChannelDrawer: Boolean = false,
+    val liveDrawerTab: LiveDrawerTab = LiveDrawerTab.CURRENT_GROUP,
     val liveDrawerFavoritesOnly: Boolean = false,
     val liveChannels: List<ChannelEntity> = emptyList(),
+    val liveFavoriteChannels: List<ChannelEntity> = emptyList(),
+    val liveRecentChannels: List<ChannelEntity> = emptyList(),
+    val currentLiveGroupLabel: String = "Channels",
     val liveDrawerNowPlaying: Map<Long, FastGuideNowPlaying> = emptyMap(),
     val currentLiveChannel: ChannelEntity? = null,
     val previousLiveChannel: ChannelEntity? = null,
     val currentLiveChannelIndex: Int = 0,
     val currentLiveInfo: LiveChannelProgramSummary? = null,
+    val pendingSurfChannel: ChannelEntity? = null,
+    val pendingSurfChannelIndex: Int? = null,
+    val pendingSurfInfo: LiveChannelProgramSummary? = null,
     val showLiveInfoBanner: Boolean = false,
     val reconnectingAttempt: Int? = null,
     val reconnectingMaxAttempts: Int = LiveReconnectPolicy.DEFAULT_MAX_RETRIES,
     val pendingResumePositionMs: Long? = null,
     val errorMessage: String? = null,
+    val showBackupPicker: Boolean = false,
+    val isLoadingBackupPicker: Boolean = false,
+    val backupCandidates: List<ChannelBackupCandidate> = emptyList(),
     val liveConsecutiveFailureCount: Int = 0,
     val didHideCurrentChannel: Boolean = false,
     val isResolvingFailover: Boolean = false,
@@ -176,6 +201,8 @@ class PlayerViewModel @Inject constructor(
     private val playerController: NexTVPlayerController,
     private val livePiPController: LivePiPController,
     private val channelDao: ChannelDao,
+    private val categoryDao: CategoryDao,
+    private val iptvSourceDao: IptvSourceDao,
     private val epgQueryHelper: EpgQueryHelper,
     private val watchProgressDao: WatchProgressDao,
     private val vaultRepository: VaultRepository,
@@ -186,6 +213,8 @@ class PlayerViewModel @Inject constructor(
     private val watchTrackingRepository: WatchTrackingRepository,
     private val channelHealthTracker: ChannelHealthTracker,
     private val warmTabStateStore: WarmTabStateStore,
+    private val recentLiveChannelsStore: RecentLiveChannelsStore,
+    private val channelAspectRatioStore: ChannelAspectRatioStore,
 ) : ViewModel() {
 
     private val _player = MutableStateFlow<ExoPlayer?>(null)
@@ -205,6 +234,7 @@ class PlayerViewModel @Inject constructor(
     private val autoMarkedWatchedKeys = mutableSetOf<String>()
 
     private var autoReconnectLive: Boolean = true
+    private var defaultAspectRatioPref: VideoAspectRatioMode = VideoAspectRatioMode.FIT
     private var skipIntroMode: SkipIntroMode = SkipIntroMode.BUTTON
     private var autoPlayNextMode: AutoPlayNextMode = AutoPlayNextMode.AUTO_COUNTDOWN
     private var activeRequest: PlaybackRequest? = null
@@ -224,6 +254,23 @@ class PlayerViewModel @Inject constructor(
     private var pollJob: Job? = null
     private var reconnectJob: Job? = null
     private var liveBannerJob: Job? = null
+    private var surfEpgLoadJob: Job? = null
+    private var backupLookupJob: Job? = null
+    private val surfDebounceController = LiveSurfDebounceController(
+        scope = viewModelScope,
+        debounceMs = LIVE_SURF_DEBOUNCE_MS,
+        onCommit = { targetChannel, targetIndex ->
+            surfEpgLoadJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    pendingSurfChannel = null,
+                    pendingSurfChannelIndex = null,
+                    pendingSurfInfo = null,
+                )
+            }
+            switchLiveChannel(channel = targetChannel, index = targetIndex)
+        },
+    )
     private var failoverJob: Job? = null
     private var epgLoadJob: Job? = null
     private var drawerEpgLoadJob: Job? = null
@@ -398,6 +445,7 @@ class PlayerViewModel @Inject constructor(
         viewModelScope.launch {
             vaultRepository.playbackPrefs.collect { prefs ->
                 autoReconnectLive = prefs.autoReconnectLive
+                defaultAspectRatioPref = prefs.defaultAspectRatio
                 skipIntroMode = prefs.skipIntroMode
                 autoPlayNextMode = prefs.autoPlayNextMode
                 _uiState.update {
@@ -407,7 +455,11 @@ class PlayerViewModel @Inject constructor(
                         subtitleEdgeStyle = prefs.subtitleEdgeStyle,
                         subtitleBackgroundOpacity = prefs.subtitleBackgroundOpacity,
                         subtitleBottomPaddingFraction = prefs.subtitleBottomPaddingFraction,
-                        aspectRatioMode = if (aspectRatioOverriddenInSession) it.aspectRatioMode else prefs.defaultAspectRatio,
+                        aspectRatioMode = if (aspectRatioOverriddenInSession || it.isLive) {
+                            it.aspectRatioMode
+                        } else {
+                            prefs.defaultAspectRatio
+                        },
                         skipIntroMode = prefs.skipIntroMode,
                         autoPlayNextMode = prefs.autoPlayNextMode,
                         activeSkipSegment = if (prefs.skipIntroMode == SkipIntroMode.OFF) null else it.activeSkipSegment,
@@ -525,8 +577,27 @@ class PlayerViewModel @Inject constructor(
 
         currentStreamUrl = activeChannel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
-        previousChannelHistory.pruneNotIn(channelList.mapTo(HashSet(channelList.size)) { it.id })
         previousChannelHistory.onChannelStarted(activeChannel)
+        val persistedPrevChannel = withContext(Dispatchers.IO) {
+            runCatching { recentLiveChannelsStore.recordTuned(activeChannel.id) }
+            val currentFlip = previousChannelHistory.flipTarget()
+            if (currentFlip != null) {
+                currentFlip
+            } else {
+                val prevId = recentLiveChannelsStore.getPreviousChannelId(activeChannel.id)
+                prevId?.let { id -> runCatching { channelDao.getById(id) }.getOrNull()?.takeUnless { it.isHidden } }
+            }
+        }
+        val channelAspectOverride = withContext(Dispatchers.IO) {
+            channelAspectRatioStore.getMode(activeChannel.id)
+        }
+        val resolvedLiveAspect = when (channelAspectOverride) {
+            ChannelAspectMode.FIT -> VideoAspectRatioMode.FIT
+            ChannelAspectMode.FILL -> VideoAspectRatioMode.ZOOM
+            null -> defaultAspectRatioPref
+        }
+        aspectRatioOverriddenInSession = channelAspectOverride != null
+        val groupLabel = resolveGroupLabel(request.categoryId ?: activeChannel.categoryId)
         val normalizedRequest = request.copy(
             channelId = activeChannel.id,
             streamUrl = currentStreamUrl,
@@ -558,6 +629,8 @@ class PlayerViewModel @Inject constructor(
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
                 streamSpecsLine = null,
+                liveStreamSpecsBadge = null,
+                aspectRatioMode = resolvedLiveAspect,
                 subtitleDelayMs = 0L,
                 audioDelayMs = playerController.getAudioDelayMs(),
                 onlineSubtitles = emptyList(),
@@ -573,13 +646,22 @@ class PlayerViewModel @Inject constructor(
                 subtitleTracks = TrackSelectionHelper.extractSubtitleTracks(Tracks.EMPTY, isTextDisabled = true),
                 showTrackPicker = false,
                 showChannelDrawer = false,
+                liveDrawerTab = LiveDrawerTab.CURRENT_GROUP,
+                liveDrawerFavoritesOnly = false,
                 liveChannels = channelList,
+                currentLiveGroupLabel = groupLabel,
                 currentLiveChannel = activeChannel,
-                previousLiveChannel = previousChannelHistory.flipTarget(),
+                previousLiveChannel = persistedPrevChannel,
                 currentLiveChannelIndex = currentIdx,
+                pendingSurfChannel = null,
+                pendingSurfChannelIndex = null,
+                pendingSurfInfo = null,
                 reconnectingAttempt = null,
                 pendingResumePositionMs = null,
                 errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
+                showBackupPicker = false,
+                isLoadingBackupPicker = false,
+                backupCandidates = emptyList(),
                 liveConsecutiveFailureCount = 0,
                 didHideCurrentChannel = false,
                 isResolvingFailover = false,
@@ -597,7 +679,7 @@ class PlayerViewModel @Inject constructor(
         }
 
         updateLiveEpgInfo(channel = activeChannel, displayIndex = currentIdx)
-        refreshDrawerNowPlaying()
+        refreshDrawerListsAndNowPlaying()
         triggerLiveBannerTimeout()
 
         if (canReuseLivePlayer && reusedExo != null) {
@@ -669,6 +751,7 @@ class PlayerViewModel @Inject constructor(
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
                 streamSpecsLine = null,
+                liveStreamSpecsBadge = null,
                 subtitleDelayMs = 0L,
                 audioDelayMs = playerController.getAudioDelayMs(),
                 onlineSubtitles = activeExternalSubtitles,
@@ -688,10 +771,16 @@ class PlayerViewModel @Inject constructor(
                 currentLiveChannel = null,
                 previousLiveChannel = null,
                 currentLiveInfo = null,
+                pendingSurfChannel = null,
+                pendingSurfChannelIndex = null,
+                pendingSurfInfo = null,
                 showLiveInfoBanner = false,
                 reconnectingAttempt = null,
                 pendingResumePositionMs = candidateResumePos.takeIf { promptResume && emptyUrlError == null },
                 errorMessage = emptyUrlError,
+                showBackupPicker = false,
+                isLoadingBackupPicker = false,
+                backupCandidates = emptyList(),
                 isResolvingFailover = false,
                 failoverRemainingCount = failoverCoordinator.remainingCount,
                 nextEpisodeHint = request.nextEpisodeHint,
@@ -861,6 +950,9 @@ class PlayerViewModel @Inject constructor(
             it.copy(
                 showTrackPicker = false,
                 showChannelDrawer = false,
+                showBackupPicker = false,
+                isLoadingBackupPicker = false,
+                backupCandidates = emptyList(),
                 errorMessage = null,
                 pendingResumePositionMs = null,
                 shouldExit = false,
@@ -868,38 +960,187 @@ class PlayerViewModel @Inject constructor(
             )
         }
         _player.value = null
-        livePiPController.enterEpgPiP(request)
+        livePiPController.enterEpgPiP(
+            request = request,
+            decodedStreamBadge = state.liveStreamSpecsBadge,
+        )
         return true
     }
 
     fun zapRelative(delta: Int) {
         val state = _uiState.value
         if (!state.isLive || state.liveChannels.isEmpty()) return
-        val size = state.liveChannels.size
-        val nextIndex = ((state.currentLiveChannelIndex + delta) % size + size) % size
-        val targetChannel = state.liveChannels[nextIndex]
-        switchLiveChannel(channel = targetChannel, index = nextIndex)
+        val stepped = surfDebounceController.step(
+            channels = state.liveChannels,
+            activeChannelId = state.currentLiveChannel?.id,
+            activeIndex = state.currentLiveChannelIndex,
+            delta = delta,
+        )
+        if (stepped == null) {
+            surfEpgLoadJob?.cancel()
+            _uiState.update {
+                it.copy(
+                    pendingSurfChannel = null,
+                    pendingSurfChannelIndex = null,
+                    pendingSurfInfo = null,
+                )
+            }
+            triggerLiveBannerTimeout()
+            return
+        }
+        val (targetChannel, nextIndex) = stepped
+        surfEpgLoadJob?.cancel()
+        liveBannerJob?.cancel()
+
+        val displayNumber = targetChannel.effectiveChannelNumber ?: (nextIndex + 1)
+        val cachedNow = state.liveDrawerNowPlaying[targetChannel.id]
+        val instantSummary = LiveChannelProgramSummary(
+            channel = targetChannel,
+            displayNumber = displayNumber,
+            currentTitle = cachedNow?.programTitle?.takeIf { it.isNotBlank() } ?: "Live Broadcast",
+            currentTimeRange = cachedNow?.timeRange,
+            nextTitle = null,
+            nextTimeRange = null,
+            elapsedFraction = cachedNow?.progressFraction ?: 0f,
+            currentStartEpoch = 0L,
+            currentEndEpoch = 0L,
+        )
+
+        _uiState.update {
+            it.copy(
+                pendingSurfChannel = targetChannel,
+                pendingSurfChannelIndex = nextIndex,
+                pendingSurfInfo = instantSummary,
+                showLiveInfoBanner = true,
+            )
+        }
+
+        val epgId = targetChannel.effectiveEpgChannelId
+        if (!epgId.isNullOrBlank()) {
+            surfEpgLoadJob = viewModelScope.launch {
+                val nowMs = System.currentTimeMillis()
+                val programs = runCatching {
+                    epgQueryHelper.loadProgramsInWindow(
+                        epgChannelIds = listOf(epgId),
+                        windowStartEpoch = nowMs - EPG_WINDOW_BEFORE_MS,
+                        windowEndEpoch = nowMs + EPG_WINDOW_AFTER_MS,
+                    )[epgId].orEmpty()
+                }.getOrDefault(emptyList())
+                val active = programs.firstOrNull { nowMs in it.startEpoch until it.endEpoch }
+                val next = programs.firstOrNull { it.startEpoch >= (active?.endEpoch ?: nowMs) }
+                val elapsed = active?.let {
+                    EpgQueryHelper.computeElapsedProgress(it.startEpoch, it.endEpoch, nowMs)
+                } ?: 0f
+                _uiState.update { current ->
+                    if (current.pendingSurfChannel?.id != targetChannel.id) {
+                        current
+                    } else {
+                        current.copy(
+                            pendingSurfInfo = LiveChannelProgramSummary(
+                                channel = targetChannel,
+                                displayNumber = displayNumber,
+                                currentTitle = active?.title ?: "Live Broadcast",
+                                currentTimeRange = active?.let { prog ->
+                                    EpgQueryHelper.formatClockRange(prog.startEpoch, prog.endEpoch)
+                                },
+                                nextTitle = next?.title,
+                                nextTimeRange = next?.let { prog ->
+                                    EpgQueryHelper.formatClockRange(prog.startEpoch, prog.endEpoch)
+                                },
+                                elapsedFraction = elapsed,
+                                currentStartEpoch = active?.startEpoch ?: 0L,
+                                currentEndEpoch = active?.endEpoch ?: 0L,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun commitPendingSurf() {
+        surfEpgLoadJob?.cancel()
+        surfDebounceController.commitNow()
+    }
+
+    fun cancelPendingSurf() {
+        surfDebounceController.cancel()
+        surfEpgLoadJob?.cancel()
+        if (_uiState.value.pendingSurfChannel != null || _uiState.value.pendingSurfInfo != null) {
+            _uiState.update {
+                it.copy(
+                    pendingSurfChannel = null,
+                    pendingSurfChannelIndex = null,
+                    pendingSurfInfo = null,
+                    showLiveInfoBanner = false,
+                )
+            }
+        }
     }
 
     fun selectChannel(channel: ChannelEntity) {
         val state = _uiState.value
         if (!state.isLive) return
-        val index = state.liveChannels.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
-        switchLiveChannel(channel = channel, index = index)
-        _uiState.update { it.copy(showChannelDrawer = false) }
+        cancelPendingSurf()
+        val existingIdx = state.liveChannels.indexOfFirst { it.id == channel.id }
+        val targetList = when {
+            existingIdx >= 0 -> state.liveChannels
+            state.liveDrawerTab == LiveDrawerTab.FAVORITES && state.liveFavoriteChannels.any { it.id == channel.id } ->
+                state.liveFavoriteChannels
+            state.liveDrawerTab == LiveDrawerTab.RECENT && state.liveRecentChannels.any { it.id == channel.id } ->
+                state.liveRecentChannels
+            else -> listOf(channel) + state.liveChannels
+        }
+        val index = targetList.indexOfFirst { it.id == channel.id }.coerceAtLeast(0)
+        _uiState.update {
+            it.copy(
+                liveChannels = targetList,
+                showChannelDrawer = false,
+            )
+        }
+        switchLiveChannel(channel = targetList[index], index = index)
     }
 
     fun flipToPreviousChannel() {
         val state = _uiState.value
         if (!state.isLive) return
-        val target = previousChannelHistory.flipTarget() ?: return
-        val index = state.liveChannels.indexOfFirst { it.id == target.id }
-        if (index < 0) {
-            previousChannelHistory.removeChannel(target.id)
-            _uiState.update { it.copy(previousLiveChannel = null) }
+        cancelPendingSurf()
+        val currentId = state.currentLiveChannel?.id
+        val inMemoryPrev = previousChannelHistory.flipTarget()
+        if (inMemoryPrev != null && inMemoryPrev.id != currentId) {
+            val idx = state.liveChannels.indexOfFirst { it.id == inMemoryPrev.id }
+            if (idx >= 0) {
+                switchLiveChannel(channel = state.liveChannels[idx], index = idx)
+            } else {
+                val updated = listOf(inMemoryPrev) + state.liveChannels
+                _uiState.update { it.copy(liveChannels = updated) }
+                switchLiveChannel(channel = inMemoryPrev, index = 0)
+            }
             return
         }
-        switchLiveChannel(channel = state.liveChannels[index], index = index)
+        viewModelScope.launch {
+            val prevId = withContext(Dispatchers.IO) {
+                recentLiveChannelsStore.getPreviousChannelId(currentId)
+            }
+            val fetched = prevId?.let { id ->
+                withContext(Dispatchers.IO) {
+                    runCatching { channelDao.getById(id) }.getOrNull()?.takeUnless { it.isHidden }
+                }
+            }
+            if (fetched == null || fetched.id == currentId) {
+                showSkipToast("No previous channel yet", durationMs = NO_PREVIOUS_CHANNEL_TOAST_MS)
+                return@launch
+            }
+            val latestChannels = _uiState.value.liveChannels
+            val idx = latestChannels.indexOfFirst { it.id == fetched.id }
+            if (idx >= 0) {
+                switchLiveChannel(channel = latestChannels[idx], index = idx)
+            } else {
+                val updated = listOf(fetched) + latestChannels
+                _uiState.update { it.copy(liveChannels = updated) }
+                switchLiveChannel(channel = fetched, index = 0)
+            }
+        }
     }
 
     private fun switchLiveChannel(
@@ -907,6 +1148,9 @@ class PlayerViewModel @Inject constructor(
         index: Int,
     ) {
         reconnectJob?.cancel()
+        surfDebounceController.cancel()
+        surfEpgLoadJob?.cancel()
+        backupLookupJob?.cancel()
         liveReconnectPolicy.reset()
         subtitleDelayBuffer.clear()
         latestVideoWidth = 0
@@ -914,6 +1158,16 @@ class PlayerViewModel @Inject constructor(
         currentStreamUrl = channel.streamUrl.trim()
         resumePositionForLifecycleMs = 0L
         previousChannelHistory.onChannelStarted(channel)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { recentLiveChannelsStore.recordTuned(channel.id) }
+        }
+        val channelAspectOverride = channelAspectRatioStore.getMode(channel.id)
+        val resolvedLiveAspect = when (channelAspectOverride) {
+            ChannelAspectMode.FIT -> VideoAspectRatioMode.FIT
+            ChannelAspectMode.FILL -> VideoAspectRatioMode.ZOOM
+            null -> defaultAspectRatioPref
+        }
+        aspectRatioOverriddenInSession = channelAspectOverride != null
 
         _uiState.update {
             it.copy(
@@ -921,9 +1175,13 @@ class PlayerViewModel @Inject constructor(
                 logoOrArtworkUrl = channel.logoUrl,
                 backdropUrl = channel.logoUrl,
                 streamUrl = currentStreamUrl,
+                aspectRatioMode = resolvedLiveAspect,
                 currentLiveChannel = channel,
                 previousLiveChannel = previousChannelHistory.flipTarget(),
                 currentLiveChannelIndex = index,
+                pendingSurfChannel = null,
+                pendingSurfChannelIndex = null,
+                pendingSurfInfo = null,
                 isBuffering = true,
                 hasRenderedFirstFrame = false,
                 curtainStage = CurtainLoadStage.TUNING_CHANNEL,
@@ -931,9 +1189,13 @@ class PlayerViewModel @Inject constructor(
                 videoAudioBadge = null,
                 streamBadges = emptyList(),
                 streamSpecsLine = null,
+                liveStreamSpecsBadge = null,
                 cues = emptyList(),
                 reconnectingAttempt = null,
                 errorMessage = if (currentStreamUrl.isBlank()) "Stream URL is empty for this channel." else null,
+                showBackupPicker = false,
+                isLoadingBackupPicker = false,
+                backupCandidates = emptyList(),
             )
         }
 
@@ -963,41 +1225,202 @@ class PlayerViewModel @Inject constructor(
 
     fun toggleChannelDrawer(show: Boolean) {
         if (!_uiState.value.isLive) return
+        if (show) {
+            cancelPendingSurf()
+        }
         _uiState.update { it.copy(showChannelDrawer = show) }
         if (show) {
-            refreshDrawerNowPlaying()
+            refreshDrawerListsAndNowPlaying()
         }
     }
 
-    private fun refreshDrawerNowPlaying() {
-        val channels = _uiState.value.liveChannels
-        if (channels.isEmpty()) return
-        val epgIds = channels.mapNotNull { it.effectiveEpgChannelId }.distinct()
-        if (epgIds.isEmpty()) {
-            _uiState.update { it.copy(liveDrawerNowPlaying = emptyMap()) }
-            return
+    fun selectLiveDrawerTab(tab: LiveDrawerTab) {
+        if (!_uiState.value.isLive) return
+        _uiState.update {
+            it.copy(
+                liveDrawerTab = tab,
+                liveDrawerFavoritesOnly = tab == LiveDrawerTab.FAVORITES,
+            )
         }
+        refreshDrawerListsAndNowPlaying()
+    }
+
+    private fun refreshDrawerListsAndNowPlaying() {
         drawerEpgLoadJob?.cancel()
         drawerEpgLoadJob = viewModelScope.launch {
-            val nowMs = System.currentTimeMillis()
-            val programsByEpgId = runCatching {
-                epgQueryHelper.loadProgramsInWindow(
-                    epgChannelIds = epgIds,
-                    windowStartEpoch = nowMs - EPG_WINDOW_BEFORE_MS,
-                    windowEndEpoch = nowMs + EPG_WINDOW_AFTER_MS,
+            val activeProfileId = runCatching { vaultRepository.currentSecrets().activeIptvProfileId }.getOrNull()
+            val sources = withContext(Dispatchers.IO) {
+                runCatching { iptvSourceDao.getAllOnce() }.getOrDefault(emptyList())
+            }
+            val scope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+            val favorites = if (scope.isEmptyMatch) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        channelDao.observeVisibleFavorites(
+                            useSourceFilter = scope.useSourceFilter,
+                            sourceIds = scope.sourceIds,
+                            limit = MAX_DRAWER_TAB_CHANNELS,
+                        ).first()
+                    }.getOrDefault(emptyList())
+                }
+            }
+            val recentIds = withContext(Dispatchers.IO) {
+                recentLiveChannelsStore.recentChannelIds()
+            }
+            val recents = if (recentIds.isEmpty()) {
+                emptyList()
+            } else {
+                withContext(Dispatchers.IO) {
+                    val fetched = runCatching { channelDao.getByIds(recentIds) }.getOrDefault(emptyList())
+                    val byId = fetched.associateBy { it.id }
+                    recentIds.mapNotNull { byId[it] }
+                }
+            }
+            val activeTab = _uiState.value.liveDrawerTab
+            val effectiveTab = if (activeTab == LiveDrawerTab.RECENT && recents.isEmpty()) {
+                LiveDrawerTab.CURRENT_GROUP
+            } else {
+                activeTab
+            }
+            _uiState.update {
+                it.copy(
+                    liveDrawerTab = effectiveTab,
+                    liveDrawerFavoritesOnly = effectiveTab == LiveDrawerTab.FAVORITES,
+                    liveFavoriteChannels = favorites,
+                    liveRecentChannels = recents,
                 )
-            }.getOrDefault(emptyMap())
+            }
+            val channelsForEpg = when (effectiveTab) {
+                LiveDrawerTab.CURRENT_GROUP -> _uiState.value.liveChannels
+                LiveDrawerTab.FAVORITES -> favorites
+                LiveDrawerTab.RECENT -> recents
+            }.take(MAX_DRAWER_TAB_CHANNELS)
+
+            val epgIds = channelsForEpg.mapNotNull { it.effectiveEpgChannelId }.distinct()
+            if (epgIds.isEmpty()) return@launch
+            val nowMs = System.currentTimeMillis()
+            val programsByEpgId = withContext(Dispatchers.IO) {
+                runCatching {
+                    epgQueryHelper.loadProgramsInWindow(
+                        epgChannelIds = epgIds,
+                        windowStartEpoch = nowMs - EPG_WINDOW_BEFORE_MS,
+                        windowEndEpoch = nowMs + EPG_WINDOW_AFTER_MS,
+                    )
+                }.getOrDefault(emptyMap())
+            }
             val resolved = FastGuideNowPlayingResolver.resolve(
-                channels = channels,
+                channels = channelsForEpg,
                 programsByEpgId = programsByEpgId,
                 nowMs = nowMs,
             )
-            _uiState.update { it.copy(liveDrawerNowPlaying = resolved) }
+            _uiState.update { state ->
+                state.copy(liveDrawerNowPlaying = state.liveDrawerNowPlaying + resolved)
+            }
         }
     }
 
+    private suspend fun resolveGroupLabel(categoryId: Long?): String {
+        if (categoryId == null || categoryId <= 0L) return "Group"
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                categoryDao.getAll().first().firstOrNull { it.id == categoryId }?.name
+            }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: "Group"
+        }
+    }
+
+    fun toggleCurrentLiveChannelFavorite() {
+        val state = _uiState.value
+        val current = state.currentLiveChannel ?: return
+        if (!state.isLive || current.id <= 0L) return
+        val nextFav = !current.isFavorite
+        val updated = current.copy(isFavorite = nextFav)
+        _uiState.update { latest ->
+            latest.copy(
+                currentLiveChannel = updated,
+                currentLiveInfo = latest.currentLiveInfo?.copy(channel = updated),
+                liveChannels = latest.liveChannels.map { if (it.id == updated.id) updated else it },
+                liveFavoriteChannels = if (nextFav) {
+                    (latest.liveFavoriteChannels + updated).distinctBy { it.id }
+                } else {
+                    latest.liveFavoriteChannels.filterNot { it.id == updated.id }
+                },
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { channelDao.setFavorite(channelId = updated.id, isFavorite = nextFav) }
+        }
+        showSkipToast(if (nextFav) "Added to Favorites" else "Removed from Favorites", durationMs = 1_500L)
+    }
+
+    fun openBackupPicker() {
+        val state = _uiState.value
+        val target = state.currentLiveChannel ?: return
+        if (!state.isLive) return
+        backupLookupJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showBackupPicker = true,
+                isLoadingBackupPicker = true,
+                backupCandidates = emptyList(),
+            )
+        }
+        backupLookupJob = viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                val activeProfileId = runCatching { vaultRepository.currentSecrets().activeIptvProfileId }.getOrNull()
+                val sources = runCatching { iptvSourceDao.getAllOnce() }.getOrDefault(emptyList())
+                val scope = ActiveIptvFilter.resolveSqlSourceScope(sources, activeProfileId)
+                val catNames = runCatching { categoryDao.getAll().first().associate { it.id to it.name } }.getOrDefault(emptyMap())
+                if (scope.isEmptyMatch) {
+                    emptyList()
+                } else {
+                    ChannelBackupFinder.findBackups(
+                        targetChannel = target,
+                        channelDao = channelDao,
+                        categoryNamesById = catNames,
+                        useSourceFilter = scope.useSourceFilter,
+                        sourceIds = scope.sourceIds,
+                    )
+                }
+            }
+            _uiState.update { latest ->
+                if (!latest.showBackupPicker || latest.currentLiveChannel?.id != target.id) {
+                    latest
+                } else {
+                    latest.copy(
+                        isLoadingBackupPicker = false,
+                        backupCandidates = found,
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeBackupPicker() {
+        backupLookupJob?.cancel()
+        _uiState.update {
+            it.copy(
+                showBackupPicker = false,
+                isLoadingBackupPicker = false,
+                backupCandidates = emptyList(),
+            )
+        }
+    }
+
+    fun selectBackupChannel(channel: ChannelEntity) {
+        closeBackupPicker()
+        _uiState.update { it.copy(errorMessage = null) }
+        selectChannel(channel)
+    }
+
     fun toggleLiveDrawerFavoritesOnly() {
-        _uiState.update { it.copy(liveDrawerFavoritesOnly = !it.liveDrawerFavoritesOnly) }
+        val next = if (_uiState.value.liveDrawerTab == LiveDrawerTab.FAVORITES) {
+            LiveDrawerTab.CURRENT_GROUP
+        } else {
+            LiveDrawerTab.FAVORITES
+        }
+        selectLiveDrawerTab(next)
     }
 
     fun toggleTrackPicker(show: Boolean) {
@@ -1027,7 +1450,29 @@ class PlayerViewModel @Inject constructor(
 
     fun cycleAspectRatio() {
         aspectRatioOverriddenInSession = true
-        val next = when (_uiState.value.aspectRatioMode) {
+        val state = _uiState.value
+        if (state.isLive) {
+            val nextMode = if (state.aspectRatioMode == VideoAspectRatioMode.FIT) {
+                VideoAspectRatioMode.ZOOM
+            } else {
+                VideoAspectRatioMode.FIT
+            }
+            val storeMode = if (nextMode == VideoAspectRatioMode.ZOOM) {
+                ChannelAspectMode.FILL
+            } else {
+                ChannelAspectMode.FIT
+            }
+            _uiState.update { it.copy(aspectRatioMode = nextMode) }
+            val channelId = state.currentLiveChannel?.id
+            if (channelId != null && channelId > 0L) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    runCatching { channelAspectRatioStore.setMode(channelId, storeMode) }
+                }
+            }
+            showSkipToast(if (storeMode == ChannelAspectMode.FILL) "Aspect Ratio: Fill" else "Aspect Ratio: Fit")
+            return
+        }
+        val next = when (state.aspectRatioMode) {
             VideoAspectRatioMode.FIT -> VideoAspectRatioMode.ZOOM
             VideoAspectRatioMode.ZOOM -> VideoAspectRatioMode.FILL
             VideoAspectRatioMode.FILL -> VideoAspectRatioMode.FIT
@@ -1698,6 +2143,7 @@ class PlayerViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 runCatching { channelDao.setHidden(channelId = channel.id, isHidden = true) }
                 runCatching { channelHealthTracker.clearChannel(channel.id) }
+                runCatching { recentLiveChannelsStore.removeChannel(channel.id) }
             }
             _uiState.update {
                 it.copy(
@@ -1915,7 +2361,7 @@ class PlayerViewModel @Inject constructor(
                             errorMessage = summary,
                         )
                     }
-                    if (shouldRecordHealth && failedChannelId != null) {
+                    if (shouldRecordHealth) {
                         viewModelScope.launch {
                             val updated = withContext(Dispatchers.IO) {
                                 channelHealthTracker.recordFailure(
@@ -2009,6 +2455,13 @@ class PlayerViewModel @Inject constructor(
             videoWidth = latestVideoWidth,
             videoHeight = latestVideoHeight,
         )
+        val liveSpecsBadge = StreamSpecsFormatter.formatLiveStreamBadgeFromTracks(
+            tracks = tracks,
+            fallbackVideoFormat = exo.videoFormat,
+            fallbackAudioFormat = exo.audioFormat,
+            videoWidth = latestVideoWidth,
+            videoHeight = latestVideoHeight,
+        )
         _uiState.update {
             it.copy(
                 audioTracks = audio,
@@ -2016,6 +2469,7 @@ class PlayerViewModel @Inject constructor(
                 videoAudioBadge = badge ?: it.videoAudioBadge,
                 streamBadges = if (badges.isNotEmpty()) badges else it.streamBadges,
                 streamSpecsLine = specsLine ?: it.streamSpecsLine,
+                liveStreamSpecsBadge = liveSpecsBadge ?: it.liveStreamSpecsBadge,
             )
         }
     }
@@ -2405,11 +2859,14 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun showSkipToast(message: String) {
+    private fun showSkipToast(
+        message: String,
+        durationMs: Long = SKIP_TOAST_DURATION_MS,
+    ) {
         skipToastJob?.cancel()
         _uiState.update { it.copy(skipToastMessage = message) }
         skipToastJob = viewModelScope.launch {
-            delay(SKIP_TOAST_DURATION_MS)
+            delay(durationMs)
             _uiState.update { it.copy(skipToastMessage = null) }
         }
     }
@@ -2599,6 +3056,9 @@ class PlayerViewModel @Inject constructor(
         pollJob?.cancel()
         reconnectJob?.cancel()
         liveBannerJob?.cancel()
+        surfDebounceController.cancel()
+        surfEpgLoadJob?.cancel()
+        backupLookupJob?.cancel()
         failoverJob?.cancel()
         epgLoadJob?.cancel()
         drawerEpgLoadJob?.cancel()
@@ -2698,6 +3158,9 @@ class PlayerViewModel @Inject constructor(
 
     companion object {
         private const val MAX_ZAP_ORDER_WINDOW = 120
+        private const val MAX_DRAWER_TAB_CHANNELS = 250
+        private const val LIVE_SURF_DEBOUNCE_MS = 450L
+        private const val NO_PREVIOUS_CHANNEL_TOAST_MS = 1_500L
         private const val POSITION_POLL_INTERVAL_MS = 1_000L
         private const val LIVE_BANNER_TIMEOUT_MS = 4_000L
         private const val SKIP_TOAST_DURATION_MS = 2_000L

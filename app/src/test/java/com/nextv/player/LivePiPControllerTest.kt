@@ -6,7 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-@OptIn(UnstableApi::class)
+@androidx.annotation.OptIn(UnstableApi::class)
 class LivePiPControllerTest {
 
     private class FakeLivePlayerBackend : LivePlayerBackend {
@@ -177,18 +177,38 @@ class LivePiPControllerTest {
     }
 
     @Test
-    fun shouldRetainLivePiPForRoute_keepsOnlyTopLevelLiveTvAndEpg() {
+    fun shouldRetainLivePiPForRoute_keepsOnlyTopLevelLiveTv() {
         assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv))
-        assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv, isEpgGridRoute = true))
-        assertTrue(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Epg))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv))
-        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.LiveTv, isEpgGridRoute = true))
-        assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = true, activeRoute = com.nextv.ui.navigation.NexTVRoute.Epg))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Home))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.VodMovies))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.VodSeries))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.SearchTorrents))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Favorites))
         assertFalse(com.nextv.ui.components.shouldRetainLivePiPForRoute(isDetailRoute = false, activeRoute = com.nextv.ui.navigation.NexTVRoute.Settings))
+    }
+
+    @Test
+    fun enterEpgPiP_seedsDecodedStreamBadge_andResetsOnChannelSwapOrRelease() {
+        val backend = FakeLivePlayerBackend().apply { active = true }
+        val controller = LivePiPController(backend)
+        val ch1 = channelRequest(1L, "News HD", "https://live.example.invalid/1.m3u8")
+        val ch2 = channelRequest(2L, "Sports 4K", "https://live.example.invalid/2.m3u8")
+
+        controller.enterEpgPiP(ch1, decodedStreamBadge = "1080p · 60fps")
+        assertEquals("1080p · 60fps", controller.state.value.decodedStreamBadge)
+
+        // Same-channel update preserves decoded telemetry
+        controller.updateActiveLiveChannel(ch1, isBuffering = false, isPlaying = true)
+        assertEquals("1080p · 60fps", controller.state.value.decodedStreamBadge)
+
+        // Swapping to a different channel clears stale telemetry
+        controller.swapChannelInPiP(ch2)
+        assertEquals(null, controller.state.value.decodedStreamBadge)
+
+        controller.enterEpgPiP(ch2, decodedStreamBadge = "4K · 60fps · 5.1")
+        assertEquals("4K · 60fps · 5.1", controller.state.value.decodedStreamBadge)
+        controller.stopAndRelease()
+        assertEquals(null, controller.state.value.decodedStreamBadge)
     }
 }

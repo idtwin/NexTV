@@ -99,9 +99,10 @@ class StartupAndBackdropPolicyTest {
         assertEquals(listOf(NexTVRoute.Home, NexTVRoute.LiveTv), state.visitedRoutes)
 
         // Secondary routes never enter top-level tab list
-        state.selectTopLevel(NexTVRoute.Epg)
+        val detailRoute = NexTVRoute.VodDetail(tmdbId = 1L, mediaType = "movie")
+        state.selectTopLevel(detailRoute)
         assertEquals(NexTVRoute.Home, state.activeTopLevelRoute)
-        assertFalse(state.isTabVisited(NexTVRoute.Epg))
+        assertFalse(state.isTabVisited(detailRoute))
     }
 
     @Test

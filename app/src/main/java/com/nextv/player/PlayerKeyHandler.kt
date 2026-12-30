@@ -42,6 +42,7 @@ data class PlayerKeyContext(
     val focusedHudTarget: HudFocusTarget = HudFocusTarget.PLAY_PAUSE,
     val upNextCardVisible: Boolean = false,
     val skipIntroButtonVisible: Boolean = false,
+    val hasPendingLiveSurf: Boolean = false,
 )
 
 sealed interface PlayerKeyAction {
@@ -58,9 +59,10 @@ sealed interface PlayerKeyAction {
     data class TogglePlayPause(val wakeHud: Boolean) : PlayerKeyAction
     data class SetPlaying(val play: Boolean, val wakeHud: Boolean) : PlayerKeyAction
     data class ZapChannel(val delta: Int) : PlayerKeyAction
+    data object CommitPendingSurf : PlayerKeyAction
+    data object CancelPendingSurf : PlayerKeyAction
     data object FlipPreviousChannel : PlayerKeyAction
     data object OpenChannelSwitcher : PlayerKeyAction
-    data object OpenTvGuide : PlayerKeyAction
     data object CloseOverlay : PlayerKeyAction
     data object DismissUpNext : PlayerKeyAction
     data object DismissSkipIntro : PlayerKeyAction
@@ -174,21 +176,30 @@ object PlayerKeyRouter {
 
         if (context.isLive) {
             return when (key) {
-                PlayerKey.BACK -> PlayerKeyAction.ExitPlayer
+                PlayerKey.BACK -> if (context.hasPendingLiveSurf) {
+                    PlayerKeyAction.CancelPendingSurf
+                } else {
+                    PlayerKeyAction.ExitPlayer
+                }
                 PlayerKey.DPAD_UP -> PlayerKeyAction.ZapChannel(-1)
                 PlayerKey.DPAD_DOWN -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_UP -> PlayerKeyAction.ZapChannel(+1)
                 PlayerKey.CHANNEL_DOWN -> PlayerKeyAction.ZapChannel(-1)
-                PlayerKey.LAST_CHANNEL -> PlayerKeyAction.FlipPreviousChannel
-                PlayerKey.GUIDE -> PlayerKeyAction.OpenTvGuide
+                PlayerKey.DPAD_RIGHT,
+                PlayerKey.LAST_CHANNEL,
+                -> PlayerKeyAction.FlipPreviousChannel
                 PlayerKey.DPAD_LEFT,
                 PlayerKey.MENU,
+                PlayerKey.GUIDE,
                 -> PlayerKeyAction.OpenChannelSwitcher
-                PlayerKey.DPAD_RIGHT -> PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
                 PlayerKey.DPAD_CENTER,
                 PlayerKey.ENTER,
-                PlayerKey.MEDIA_PLAY_PAUSE,
-                -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
+                -> if (context.hasPendingLiveSurf) {
+                    PlayerKeyAction.CommitPendingSurf
+                } else {
+                    PlayerKeyAction.WakeHud(HudFocusTarget.PLAY_PAUSE)
+                }
+                PlayerKey.MEDIA_PLAY_PAUSE -> PlayerKeyAction.TogglePlayPause(wakeHud = true)
                 PlayerKey.MEDIA_PLAY -> PlayerKeyAction.SetPlaying(play = true, wakeHud = true)
                 PlayerKey.MEDIA_PAUSE -> PlayerKeyAction.SetPlaying(play = false, wakeHud = true)
                 else -> PlayerKeyAction.PassThrough(resetHudTimer = false)
@@ -267,7 +278,7 @@ object PlayerKeyRouter {
             PlayerKeyAction.PassThrough(resetHudTimer = false)
         }
         PlayerKey.GUIDE -> if (context.isLive) {
-            PlayerKeyAction.OpenTvGuide
+            PlayerKeyAction.OpenChannelSwitcher
         } else {
             PlayerKeyAction.PassThrough(resetHudTimer = false)
         }
@@ -423,16 +434,18 @@ class PlayerBackDispatchGuard(
             focusedHudTarget: HudFocusTarget = HudFocusTarget.PLAY_PAUSE,
             upNextCardVisible: Boolean = false,
             skipIntroButtonVisible: Boolean = false,
-        ): PlayerKeyAction = if (showCinemaCurtain) {
-            PlayerKeyAction.ExitPlayer
-        } else {
-            PlayerKeyRouter.route(
+            hasPendingLiveSurf: Boolean = false,
+        ): PlayerKeyAction = when {
+            isLive && hasPendingLiveSurf -> PlayerKeyAction.CancelPendingSurf
+            showCinemaCurtain -> PlayerKeyAction.ExitPlayer
+            else -> PlayerKeyRouter.route(
                 context = PlayerKeyContext(
                     mode = mode,
                     isLive = isLive,
                     focusedHudTarget = focusedHudTarget,
                     upNextCardVisible = upNextCardVisible,
                     skipIntroButtonVisible = skipIntroButtonVisible,
+                    hasPendingLiveSurf = hasPendingLiveSurf,
                 ),
                 key = PlayerKey.BACK,
             )

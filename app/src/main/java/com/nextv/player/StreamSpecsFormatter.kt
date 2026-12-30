@@ -6,6 +6,7 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import java.util.Locale
+import kotlin.math.roundToInt
 
 /**
  * Formats a concise, pill-free typographic technical specifications line for the player HUD
@@ -15,6 +16,61 @@ import java.util.Locale
 @UnstableApi
 object StreamSpecsFormatter {
     const val SEPARATOR = "  •  "
+    const val LIVE_SEPARATOR = " · "
+
+    /**
+     * Formats real decoded Media3 Live TV stream telemetry (e.g., `1080p · 60fps`,
+     * `1080p · 50fps · 5.1`, or `720p · 50fps · 5.1`), skipping bogus `<= 0` frame rates.
+     */
+    fun formatLiveStreamBadgeFromTracks(
+        tracks: Tracks,
+        fallbackVideoFormat: Format? = null,
+        fallbackAudioFormat: Format? = null,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+    ): String? {
+        val (selectedVideo, selectedAudio) = findSelectedVideoAndAudio(tracks)
+        return formatLiveStreamBadge(
+            videoFormat = selectedVideo ?: fallbackVideoFormat,
+            audioFormat = selectedAudio ?: fallbackAudioFormat,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+        )
+    }
+
+    fun formatLiveStreamBadge(
+        videoFormat: Format?,
+        audioFormat: Format?,
+        videoWidth: Int = 0,
+        videoHeight: Int = 0,
+    ): String? {
+        val width = videoFormat?.width?.takeIf { it > 0 } ?: videoWidth.takeIf { it > 0 } ?: 0
+        val height = videoFormat?.height?.takeIf { it > 0 } ?: videoHeight.takeIf { it > 0 } ?: 0
+        val resolution = formatResolution(width, height)
+        val rawFps = videoFormat?.frameRate ?: Format.NO_VALUE.toFloat()
+        val fpsLabel = if (rawFps.isFinite() && rawFps > 0f && rawFps <= 240f) {
+            rawFps.roundToInt().takeIf { it > 0 }?.let { "${it}fps" }
+        } else {
+            null
+        }
+        val surroundChannels = audioFormat?.let { format ->
+            when {
+                format.channelCount >= 8 -> "7.1"
+                format.channelCount >= 6 -> "5.1"
+                else -> null
+            }
+        }
+        val parts = buildList {
+            if (resolution != null) add(resolution)
+            if (fpsLabel != null) add(fpsLabel)
+            if (surroundChannels != null) {
+                add(surroundChannels)
+            } else if (isEmpty() && audioFormat != null) {
+                formatAudioSegment(audioFormat)?.let(::add)
+            }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString(LIVE_SEPARATOR)
+    }
 
     fun formatFromTracks(
         tracks: Tracks,
@@ -23,6 +79,16 @@ object StreamSpecsFormatter {
         videoWidth: Int = 0,
         videoHeight: Int = 0,
     ): String? {
+        val (selectedVideo, selectedAudio) = findSelectedVideoAndAudio(tracks)
+        return format(
+            videoFormat = selectedVideo ?: fallbackVideoFormat,
+            audioFormat = selectedAudio ?: fallbackAudioFormat,
+            videoWidth = videoWidth,
+            videoHeight = videoHeight,
+        )
+    }
+
+    private fun findSelectedVideoAndAudio(tracks: Tracks): Pair<Format?, Format?> {
         var selectedVideo: Format? = null
         var selectedAudio: Format? = null
         tracks.groups.forEach { group ->
@@ -45,12 +111,7 @@ object StreamSpecsFormatter {
                 }
             }
         }
-        return format(
-            videoFormat = selectedVideo ?: fallbackVideoFormat,
-            audioFormat = selectedAudio ?: fallbackAudioFormat,
-            videoWidth = videoWidth,
-            videoHeight = videoHeight,
-        )
+        return selectedVideo to selectedAudio
     }
 
     fun format(

@@ -40,7 +40,6 @@ import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import com.nextv.feature.epg.EpgScreen
 import com.nextv.feature.favorites.FavoritesScreen
 import com.nextv.feature.home.HomeScreen
 import com.nextv.feature.livetv.LiveTvScreen
@@ -61,7 +60,7 @@ import kotlinx.serialization.Serializable
 val ROUTE_RAIL_CONTENT_INSET_START = NAVIGATION_RAIL_COLLAPSED_WIDTH + 8.dp
 
 /**
- * Empty base route for the secondary pushed-route [NavHost] (`VodDetail` & optional `Epg` Grid).
+ * Empty base route for the secondary pushed-route [NavHost] (`VodDetail`).
  * When active, the retained top-level tab underneath is immediately visible with zero teardown.
  */
 @Serializable
@@ -192,7 +191,6 @@ fun contentInsetForRoute(route: NexTVRoute): PaddingValues = when (route) {
     is NexTVRoute.VodDetail,
     -> PaddingValues(0.dp)
     NexTVRoute.LiveTv,
-    NexTVRoute.Epg,
     -> PaddingValues(start = ROUTE_RAIL_CONTENT_INSET_START, top = 12.dp)
     NexTVRoute.SearchTorrents,
     NexTVRoute.Favorites,
@@ -222,10 +220,7 @@ fun NexTVNavHost(
     contentFocusRequesters: Map<NexTVRoute, FocusRequester>,
     railFocusRequesters: Map<NexTVRoute, FocusRequester>,
     detailContentFocusRequester: FocusRequester,
-    epgContentFocusRequester: FocusRequester = remember { FocusRequester() },
     onNavigateToRoute: (NexTVRoute) -> Unit,
-    onOpenEpgGrid: () -> Unit = {},
-    onNavigateBackFromEpgGrid: () -> Unit = {},
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
     onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit = onOpenVodDetail,
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit = { _, _, _ -> },
@@ -298,7 +293,6 @@ fun NexTVNavHost(
                                     contentFocusRequester = tabContentRequester,
                                     railFocusRequester = tabRailRequester,
                                     onNavigateToRoute = onNavigateToRoute,
-                                    onOpenEpgGrid = onOpenEpgGrid,
                                     onOpenVodDetail = onOpenVodDetail,
                                     onOpenVodDetailWithPicker = onOpenVodDetailWithPicker,
                                     onOpenStremioVodDetail = onOpenStremioVodDetail,
@@ -337,17 +331,6 @@ fun NexTVNavHost(
             composable<SecondaryIdleRoute> {
                 // Intentionally empty; retained top-level tab shows directly beneath.
             }
-            composable<NexTVRoute.Epg> {
-                RouteInsetContainer(route = NexTVRoute.Epg) {
-                    EpgScreen(
-                        contentFocusRequester = epgContentFocusRequester,
-                        railFocusRequester = railFocusRequesters.getValue(NexTVRoute.LiveTv),
-                        onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
-                        onNavigateBack = onNavigateBackFromEpgGrid,
-                        onLaunchPlayback = onLaunchPlayback,
-                    )
-                }
-            }
             composable<NexTVRoute.VodDetail> {
                 RouteInsetContainer(route = NexTVRoute.VodDetail(tmdbId = 0L, mediaType = "movie")) {
                     VodDetailScreen(
@@ -370,7 +353,6 @@ private fun TopLevelTabContent(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onNavigateToRoute: (NexTVRoute) -> Unit,
-    onOpenEpgGrid: () -> Unit,
     onOpenVodDetail: (tmdbId: Long, mediaType: String) -> Unit,
     onOpenVodDetailWithPicker: (tmdbId: Long, mediaType: String) -> Unit,
     onOpenStremioVodDetail: (stremioId: String, mediaType: String, addonId: String?) -> Unit,
@@ -393,7 +375,6 @@ private fun TopLevelTabContent(
                 contentFocusRequester = contentFocusRequester,
                 railFocusRequester = railFocusRequester,
                 onOpenSettings = { onNavigateToRoute(NexTVRoute.Settings) },
-                onOpenEpgGrid = onOpenEpgGrid,
                 onLaunchPlayback = onLaunchPlayback,
             )
         }
@@ -447,7 +428,6 @@ private fun TopLevelTabContent(
                 railFocusRequester = railFocusRequester,
             )
         }
-        NexTVRoute.Epg,
         is NexTVRoute.VodDetail,
         -> Unit
     }

@@ -28,9 +28,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddCircleOutline
-import androidx.compose.material.icons.rounded.CalendarViewWeek
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Search
@@ -86,6 +86,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.ChannelBackupCandidate
+import com.nextv.data.iptv.ChannelDisplayFormatter
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.data.iptv.IptvSyncProgress
 import com.nextv.data.iptv.IptvSyncState
@@ -95,6 +97,7 @@ import com.nextv.feature.epg.EpgTimelineWindow
 import com.nextv.player.LivePiPState
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.components.AssignEpgGuideDialog
+import com.nextv.ui.components.ChannelBackupPickerDialog
 import com.nextv.ui.components.ChannelQuickActionTarget
 import com.nextv.ui.components.ChannelQuickActionsSheet
 import com.nextv.ui.components.LocalIsTabActive
@@ -188,7 +191,6 @@ fun LiveTvScreen(
     contentFocusRequester: FocusRequester,
     railFocusRequester: FocusRequester,
     onOpenSettings: () -> Unit,
-    @Suppress("UNUSED_PARAMETER") onOpenEpgGrid: () -> Unit = {},
     onLaunchPlayback: (PlaybackRequest) -> Unit,
     viewModel: LiveTvViewModel = hiltViewModel(),
 ) {
@@ -259,6 +261,9 @@ fun LiveTvScreen(
     var wasManageGroupsOpen by remember { mutableStateOf(false) }
     var groupActionTarget by remember { mutableStateOf<LiveTvCategoryItem?>(null) }
     var channelQuickActionTarget by remember { mutableStateOf<ChannelQuickActionTarget?>(null) }
+    var backupPickerTarget by remember { mutableStateOf<ChannelEntity?>(null) }
+    var backupPickerLoading by remember { mutableStateOf(false) }
+    var backupCandidates by remember { mutableStateOf<List<ChannelBackupCandidate>>(emptyList()) }
     var assignEpgTarget by remember { mutableStateOf<ChannelEntity?>(null) }
     var assignEpgEntries by remember { mutableStateOf<List<XmltvChannelEntry>>(emptyList()) }
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -833,10 +838,6 @@ fun LiveTvScreen(
                 onOpenManageGroups = {
                     isManageGroupsOpen = true
                 },
-                onOpenEpgGrid = {
-                    isGroupsRailOpen = false
-                    onOpenEpgGrid()
-                },
                 onExitToNavigationRail = {
                     isGroupsRailOpen = false
                     coroutineScope.launch {
@@ -934,6 +935,20 @@ fun LiveTvScreen(
                 viewModel.toggleFavorite(target.channel.id, target.channel.isFavorite)
                 channelQuickActionTarget = null
             },
+            onFindBackup = {
+                val failedChannel = target.channel
+                channelQuickActionTarget = null
+                backupPickerTarget = failedChannel
+                backupPickerLoading = true
+                backupCandidates = emptyList()
+                coroutineScope.launch {
+                    val found = viewModel.findBackupChannels(failedChannel)
+                    if (backupPickerTarget?.id == failedChannel.id) {
+                        backupCandidates = found
+                        backupPickerLoading = false
+                    }
+                }
+            },
             onAssignEpg = {
                 channelQuickActionTarget = null
                 assignEpgTarget = target.channel
@@ -946,10 +961,33 @@ fun LiveTvScreen(
                 val nextId = uiState.channels.getOrNull(idx + 1)?.channel?.id
                     ?: uiState.channels.getOrNull(idx - 1)?.channel?.id
                 viewModel.hideChannel(target.channel.id, nextId)
-                toastMessage = "Removed \"${target.channel.effectiveName}\""
+                val cleanName = ChannelDisplayFormatter.format(target.channel.effectiveName).displayName
+                toastMessage = "Removed \"$cleanName\""
                 channelQuickActionTarget = null
             },
             onDismiss = { channelQuickActionTarget = null },
+        )
+    }
+
+    // Backup Feed Picker Dialog
+    backupPickerTarget?.let { target ->
+        ChannelBackupPickerDialog(
+            targetChannelName = target.effectiveName,
+            isLoading = backupPickerLoading,
+            candidates = backupCandidates,
+            onSelectBackup = { mirror ->
+                backupPickerTarget = null
+                launchLiveFullscreen(
+                    PlaybackRequest.LiveChannel(
+                        channelId = mirror.id,
+                        streamUrl = mirror.streamUrl,
+                        channelName = mirror.effectiveName,
+                        logoUrl = mirror.logoUrl,
+                        categoryId = mirror.categoryId,
+                    ),
+                )
+            },
+            onDismiss = { backupPickerTarget = null },
         )
     }
 
@@ -1147,14 +1185,17 @@ private fun TheaterPreviewStage(
                         )
                     }
                 } else if (stageRow != null) {
+                    val stageDisplay = remember(stageRow.channel.effectiveName) {
+                        ChannelDisplayFormatter.format(stageRow.channel.effectiveName)
+                    }
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         NexTVAsyncImage(
                             url = stageRow.channel.logoUrl,
-                            contentDescription = stageRow.channel.effectiveName,
-                            fallbackLabel = stageRow.channel.effectiveName,
+                            contentDescription = stageDisplay.displayName,
+                            fallbackLabel = stageDisplay.displayName,
                             contentScale = ContentScale.Fit,
                             filterQuality = FilterQuality.Medium,
                             containerColor = Color(0xFF141820),
@@ -1192,10 +1233,18 @@ private fun TheaterPreviewStage(
                     ?: stageRow.currentProgramDescription
                 val isCellFuture = focusedCell?.isFuture == true
 
+                val stageDisplay = remember(stageRow.channel.effectiveName) {
+                    ChannelDisplayFormatter.format(stageRow.channel.effectiveName)
+                }
+                val liveTelemetryBadge = if (isFocusedSameAsPip) {
+                    pipState.decodedStreamBadge?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
                     ) {
                         Text(
                             text = "${stageRow.displayNumber}",
@@ -1207,7 +1256,7 @@ private fun TheaterPreviewStage(
                             maxLines = 1,
                         )
                         Text(
-                            text = stageRow.channel.effectiveName,
+                            text = stageDisplay.displayName,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -1217,6 +1266,12 @@ private fun TheaterPreviewStage(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
+                        stageDisplay.qualityBadges.forEach { badge ->
+                            TheaterMutedBadgePill(label = badge)
+                        }
+                        if (liveTelemetryBadge != null) {
+                            TheaterMutedBadgePill(label = liveTelemetryBadge, isAccent = true)
+                        }
                         if (isFocusedSameAsPip) {
                             Box(
                                 modifier = Modifier
@@ -1483,6 +1538,9 @@ private fun LiveTheaterChannelRow(
             ),
             glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
         ) {
+            val rowDisplay = remember(row.channel.effectiveName) {
+                ChannelDisplayFormatter.format(row.channel.effectiveName)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1500,23 +1558,32 @@ private fun LiveTheaterChannelRow(
                     maxLines = 1,
                     modifier = Modifier.width(30.dp),
                 )
-                NexTVAsyncImage(
-                    url = row.channel.logoUrl,
-                    contentDescription = null,
-                    fallbackLabel = row.channel.effectiveName,
-                    contentScale = ContentScale.Fit,
-                    filterQuality = FilterQuality.Medium,
-                    containerColor = Color(0xFF13171F),
+                Box(
                     modifier = Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(6.dp)),
-                )
+                        .size(32.dp)
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color(0xFF13171F))
+                        .border(0.75.dp, Color(0x1AFFFFFF), RoundedCornerShape(7.dp)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    NexTVAsyncImage(
+                        url = row.channel.logoUrl,
+                        contentDescription = null,
+                        fallbackLabel = rowDisplay.displayName,
+                        contentScale = ContentScale.Fit,
+                        filterQuality = FilterQuality.Medium,
+                        containerColor = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(3.dp),
+                    )
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = row.channel.effectiveName,
+                        text = rowDisplay.displayName,
                         style = MaterialTheme.typography.bodyMedium.copy(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
@@ -1524,23 +1591,28 @@ private fun LiveTheaterChannelRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (isPreviewing) {
+                    if (isPreviewing || rowDisplay.qualityBadges.isNotEmpty()) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(TheaterAmber),
-                            )
-                            Text(
-                                text = "Previewing",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = TheaterAmber,
-                                maxLines = 1,
-                            )
+                            if (isPreviewing) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(TheaterAmber),
+                                )
+                                Text(
+                                    text = "Previewing",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = TheaterAmber,
+                                    maxLines = 1,
+                                )
+                            }
+                            rowDisplay.qualityBadges.forEach { badge ->
+                                TheaterMutedBadgePill(label = badge, compact = true)
+                            }
                         }
                     }
                 }
@@ -1727,7 +1799,6 @@ private fun GroupsSlideOverRail(
     onSelectCategory: (Long) -> Unit,
     onLongPressCategory: (LiveTvCategoryItem) -> Unit,
     onOpenManageGroups: () -> Unit,
-    onOpenEpgGrid: () -> Unit,
     onExitToNavigationRail: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1866,6 +1937,13 @@ private fun GroupsSlideOverRail(
                                         .clip(CircleShape)
                                         .background(TheaterAmber),
                                 )
+                            } else if (cat.id == LiveTvUiState.RECENT_CATEGORY_ID) {
+                                Icon(
+                                    imageVector = Icons.Rounded.History,
+                                    contentDescription = "Recent",
+                                    tint = TheaterTextMuted,
+                                    modifier = Modifier.size(13.dp),
+                                )
                             } else if (cat.isPinned) {
                                 Icon(
                                     imageVector = Icons.Rounded.PushPin,
@@ -1892,72 +1970,6 @@ private fun GroupsSlideOverRail(
                             )
                         }
                     }
-                }
-            }
-
-            // Reachable TV Guide (Grid) shortcut keeping top Theater header ultra-minimal
-            val footerShape = RoundedCornerShape(9.dp)
-            Surface(
-                onClick = onOpenEpgGrid,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .onPreviewKeyEvent { keyEvent ->
-                        if (keyEvent.type == KeyEventType.KeyDown) {
-                            when (keyEvent.key) {
-                                Key.DirectionLeft -> {
-                                    onExitToNavigationRail()
-                                    true
-                                }
-                                Key.DirectionRight -> {
-                                    onDismiss()
-                                    true
-                                }
-                                else -> false
-                            }
-                        } else {
-                            false
-                        }
-                    }
-                    .focusProperties {
-                        left = leftExitRequester
-                        right = FocusRequester.Cancel
-                    },
-                shape = ClickableSurfaceDefaults.shape(shape = footerShape),
-                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
-                colors = ClickableSurfaceDefaults.colors(
-                    containerColor = Color.Transparent,
-                    contentColor = TheaterTextSecondary,
-                    focusedContainerColor = Color.White,
-                    focusedContentColor = TheaterObsidianGround,
-                ),
-                border = ClickableSurfaceDefaults.border(
-                    border = Border(border = BorderStroke(1.dp, TheaterHairline), shape = footerShape),
-                    focusedBorder = Border(border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White), shape = footerShape),
-                ),
-                glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.CalendarViewWeek,
-                        contentDescription = null,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Text(
-                        text = "TV Guide (Grid)",
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
                 }
             }
 
@@ -2028,6 +2040,41 @@ private fun GroupsSlideOverRail(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TheaterMutedBadgePill(
+    label: String,
+    compact: Boolean = false,
+    isAccent: Boolean = false,
+) {
+    val shape = RoundedCornerShape(4.dp)
+    val bgColor = if (isAccent) Color(0x1EE5A93C) else Color(0x18FFFFFF)
+    val borderColor = if (isAccent) TheaterAmber.copy(alpha = 0.35f) else Color(0x1FFFFFFF)
+    val textColor = if (isAccent) TheaterAmber else TheaterTextSecondary
+    Box(
+        modifier = Modifier
+            .clip(shape)
+            .background(bgColor)
+            .border(0.75.dp, borderColor, shape)
+            .padding(
+                horizontal = if (compact) 4.dp else 6.dp,
+                vertical = if (compact) 1.dp else 2.dp,
+            ),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = if (compact) 8.5.sp else 9.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.3.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            color = textColor,
+            maxLines = 1,
+            softWrap = false,
+        )
     }
 }
 

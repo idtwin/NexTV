@@ -1,7 +1,6 @@
 package com.nextv.data.cache
 
 import com.nextv.data.addons.StremioCatalogOption
-import com.nextv.feature.epg.EpgUiState
 import com.nextv.feature.favorites.FavoritesUiState
 import com.nextv.feature.home.HomeBecauseYouWatchedRow
 import com.nextv.feature.home.HomeOnDemandItem
@@ -68,7 +67,7 @@ data class WarmVodHubState(
 
 /**
  * App-scoped in-memory holder preserving hydrated tab state across Navigation tab hops
- * so revisiting Home, Movies, Series, Live TV, TV Guide, or Watchlist renders populated
+ * so revisiting Home, Movies, Series, Live TV, or Watchlist renders populated
  * content on frame 1 with zero blank flash or blocking spinner.
  */
 @Singleton
@@ -93,9 +92,6 @@ class WarmTabStateStore @Inject constructor() {
 
     private val _liveTvBrowseState = MutableStateFlow(LiveTvPersistedBrowseState())
     val liveTvBrowseStateFlow: StateFlow<LiveTvPersistedBrowseState> = _liveTvBrowseState.asStateFlow()
-
-    @Volatile
-    private var epgUiState: EpgUiState? = null
 
     @Volatile
     private var favoritesUiState: FavoritesUiState? = null
@@ -244,12 +240,6 @@ class WarmTabStateStore @Inject constructor() {
                 categoryPositions = cleanedPositions,
             )
         }
-    }
-
-    fun getEpgUiState(): EpgUiState? = epgUiState
-
-    fun saveEpgUiState(state: EpgUiState) {
-        epgUiState = state.copy(futureNotice = null)
     }
 
     fun getFavoritesUiState(): FavoritesUiState? = favoritesUiState

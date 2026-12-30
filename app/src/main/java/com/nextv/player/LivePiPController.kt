@@ -2,6 +2,8 @@ package com.nextv.player
 
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.nextv.core.network.SafeNetworkError
@@ -28,6 +30,7 @@ data class LivePiPState(
     val currentProgramTitle: String? = null,
     val isBuffering: Boolean = false,
     val isPlaying: Boolean = false,
+    val decodedStreamBadge: String? = null,
     val errorMessage: String? = null,
 ) {
     val isActive: Boolean
@@ -69,13 +72,25 @@ class LivePiPController internal constructor(
     private val _activePlayer = MutableStateFlow<ExoPlayer?>(null)
     val activePlayer: StateFlow<ExoPlayer?> = _activePlayer.asStateFlow()
 
+    @Volatile
+    private var latestVideoWidth: Int = 0
+
+    @Volatile
+    private var latestVideoHeight: Int = 0
+
     private val pipPlayerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val isBuffering = playbackState == Player.STATE_BUFFERING
+            val badge = if (playbackState == Player.STATE_READY) {
+                computeLiveStreamBadge()
+            } else {
+                null
+            }
             _state.update { current ->
                 if (!current.isEpgPipActive) return@update current
                 current.copy(
                     isBuffering = isBuffering,
+                    decodedStreamBadge = badge ?: current.decodedStreamBadge,
                     errorMessage = if (playbackState == Player.STATE_READY) null else current.errorMessage,
                 )
             }
@@ -85,6 +100,26 @@ class LivePiPController internal constructor(
             _state.update { current ->
                 if (!current.isEpgPipActive) return@update current
                 current.copy(isPlaying = isPlaying)
+            }
+        }
+
+        override fun onTracksChanged(tracks: Tracks) {
+            val badge = computeLiveStreamBadge(tracks) ?: return
+            _state.update { current ->
+                if (!current.isEpgPipActive) return@update current
+                current.copy(decodedStreamBadge = badge)
+            }
+        }
+
+        override fun onVideoSizeChanged(videoSize: VideoSize) {
+            if (videoSize.width > 0 && videoSize.height > 0) {
+                latestVideoWidth = videoSize.width
+                latestVideoHeight = videoSize.height
+                val badge = computeLiveStreamBadge() ?: return
+                _state.update { current ->
+                    if (!current.isEpgPipActive) return@update current
+                    current.copy(decodedStreamBadge = badge)
+                }
             }
         }
 
@@ -98,6 +133,18 @@ class LivePiPController internal constructor(
                 )
             }
         }
+    }
+
+    private fun computeLiveStreamBadge(explicitTracks: Tracks? = null): String? {
+        val exo = playerController?.getActivePlayer() ?: return null
+        val tracks = explicitTracks ?: exo.currentTracks
+        return StreamSpecsFormatter.formatLiveStreamBadgeFromTracks(
+            tracks = tracks,
+            fallbackVideoFormat = exo.videoFormat,
+            fallbackAudioFormat = exo.audioFormat,
+            videoWidth = latestVideoWidth,
+            videoHeight = latestVideoHeight,
+        )
     }
 
     fun canReuseActiveStream(request: PlaybackRequest.LiveChannel): Boolean {
@@ -183,6 +230,13 @@ class LivePiPController internal constructor(
         val currentMode = _state.value.mode.let {
             if (it == LivePiPMode.NONE) LivePiPMode.FULLSCREEN else it
         }
+        val isSameChannel = _state.value.channelId == normalized.channelId &&
+            _state.value.streamUrl == cleanUrl
+        if (!isSameChannel) {
+            latestVideoWidth = 0
+            latestVideoHeight = 0
+        }
+        val preservedBadge = if (isSameChannel) _state.value.decodedStreamBadge else null
         _activePlayer.value = if (currentMode == LivePiPMode.EPG_PIP) {
             playerController?.getActivePlayer()
         } else {
@@ -198,16 +252,22 @@ class LivePiPController internal constructor(
             currentProgramTitle = normalized.currentProgramTitle,
             isBuffering = isBuffering,
             isPlaying = isPlaying,
+            decodedStreamBadge = preservedBadge,
             errorMessage = errorMessage,
         )
     }
 
-    fun enterEpgPiP(request: PlaybackRequest.LiveChannel) {
+    fun enterEpgPiP(
+        request: PlaybackRequest.LiveChannel,
+        decodedStreamBadge: String? = null,
+    ) {
         val cleanUrl = request.streamUrl.trim()
         val normalized = request.copy(streamUrl = cleanUrl)
         val controller = playerController
         controller?.attachListener(pipPlayerListener)
         val exo = controller?.getActivePlayer()
+        val resolvedBadge = decodedStreamBadge?.takeIf { it.isNotBlank() }
+            ?: computeLiveStreamBadge()
         _activePlayer.value = exo
         _state.value = LivePiPState(
             mode = LivePiPMode.EPG_PIP,
@@ -219,6 +279,7 @@ class LivePiPController internal constructor(
             currentProgramTitle = normalized.currentProgramTitle,
             isBuffering = exo?.playbackState == Player.STATE_BUFFERING,
             isPlaying = exo?.isPlaying == true,
+            decodedStreamBadge = resolvedBadge,
             errorMessage = null,
         )
     }
@@ -240,6 +301,8 @@ class LivePiPController internal constructor(
         ) {
             return
         }
+        latestVideoWidth = 0
+        latestVideoHeight = 0
         _state.value = LivePiPState(
             mode = LivePiPMode.EPG_PIP,
             activeRequest = normalized,
@@ -250,6 +313,7 @@ class LivePiPController internal constructor(
             currentProgramTitle = normalized.currentProgramTitle,
             isBuffering = cleanUrl.isNotEmpty(),
             isPlaying = false,
+            decodedStreamBadge = null,
             errorMessage = if (cleanUrl.isBlank()) "Stream URL is empty for this channel." else null,
         )
         if (cleanUrl.isNotBlank() && playerController != null) {
@@ -276,6 +340,8 @@ class LivePiPController internal constructor(
     }
 
     fun stopAndRelease() {
+        latestVideoWidth = 0
+        latestVideoHeight = 0
         playerController?.attachListener(null)
         backend.releasePlayer()
         _activePlayer.value = null

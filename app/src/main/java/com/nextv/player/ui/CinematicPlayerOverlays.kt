@@ -3,6 +3,7 @@ package com.nextv.player.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,13 +14,23 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Check
@@ -31,6 +42,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Subtitles
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
@@ -66,12 +78,14 @@ import com.nextv.core.crypto.SubtitleColorPreset
 import com.nextv.core.crypto.SubtitleEdgeStyle
 import com.nextv.core.crypto.SubtitleScale
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.ChannelDisplayFormatter
 import com.nextv.data.iptv.LiveErrorPrimaryAction
 import com.nextv.data.iptv.buildLiveErrorOverlayModel
 import com.nextv.data.metadata.SkipSegmentType
 import com.nextv.player.AudioDelayProcessor
 import com.nextv.player.AudioTrackUi
 import com.nextv.player.FastGuideNowPlaying
+import com.nextv.player.LiveDrawerTab
 import com.nextv.player.NextEpisodeHint
 import com.nextv.player.NextEpisodePreloadState
 import com.nextv.player.NextEpisodeStreamPickerState
@@ -85,134 +99,234 @@ import com.nextv.ui.theme.CinematicGlass
 import com.nextv.ui.theme.NexTVAmber
 import com.nextv.ui.theme.NexTVLiveRed
 
+@OptIn(ExperimentalTvMaterial3Api::class)
 @Composable
 internal fun CinematicChannelDrawer(
-    channels: List<ChannelEntity>,
+    activeTab: LiveDrawerTab,
+    groupLabel: String,
+    groupChannels: List<ChannelEntity>,
+    favoriteChannels: List<ChannelEntity>,
+    recentChannels: List<ChannelEntity>,
     activeChannelId: Long?,
-    favoritesOnly: Boolean,
     nowPlayingByChannelId: Map<Long, FastGuideNowPlaying> = emptyMap(),
     drawerActiveRequester: FocusRequester,
-    onToggleFavoritesOnly: () -> Unit,
+    onSelectTab: (LiveDrawerTab) -> Unit,
     onSelectChannel: (ChannelEntity) -> Unit,
     onClose: () -> Unit,
 ) {
-    val displayed = remember(channels, favoritesOnly) {
-        if (favoritesOnly) channels.filter { it.isFavorite } else channels
+    val availableTabs = remember(recentChannels.isNotEmpty()) {
+        buildList {
+            add(LiveDrawerTab.CURRENT_GROUP)
+            add(LiveDrawerTab.FAVORITES)
+            if (recentChannels.isNotEmpty()) add(LiveDrawerTab.RECENT)
+        }
+    }
+    val effectiveTab = if (activeTab in availableTabs) activeTab else LiveDrawerTab.CURRENT_GROUP
+    val displayed = remember(effectiveTab, groupChannels, favoriteChannels, recentChannels) {
+        when (effectiveTab) {
+            LiveDrawerTab.CURRENT_GROUP -> groupChannels
+            LiveDrawerTab.FAVORITES -> favoriteChannels
+            LiveDrawerTab.RECENT -> recentChannels
+        }
     }
     val listState = rememberLazyListState()
     val activeIdx = remember(displayed, activeChannelId) {
         displayed.indexOfFirst { it.id == activeChannelId }.coerceAtLeast(0)
     }
+    val rawPositive = remember(displayed) {
+        displayed.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
+    }
+    val rawCollapsed = remember(displayed.size, rawPositive) {
+        displayed.size > 1 && rawPositive.isNotEmpty() && rawPositive.distinct().size == 1
+    }
 
-    LaunchedEffect(displayed.size, activeIdx) {
+    var entered by remember { mutableStateOf(false) }
+    val slideOffsetX by animateDpAsState(
+        targetValue = if (entered) 0.dp else (-400).dp,
+        animationSpec = tween(durationMillis = 170),
+        label = "fullscreenChannelDrawerSlide",
+    )
+
+    LaunchedEffect(Unit) {
+        entered = true
+        withFrameNanos { }
+        runCatching { drawerActiveRequester.requestFocus() }
+    }
+
+    LaunchedEffect(effectiveTab, displayed.size, activeIdx) {
         if (displayed.isNotEmpty()) {
             listState.scrollToItem(activeIdx)
         }
     }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures { onClose() } },
     ) {
-        GlassModalSurface(
+        val drawerShape = RoundedCornerShape(topEnd = 16.dp, bottomEnd = 16.dp)
+        Column(
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 24.dp, top = 24.dp, bottom = 24.dp)
-                .width(384.dp)
-                .fillMaxHeight(),
-            shape = CinematicGlassTokens.CardShape,
+                .offset(x = slideOffsetX)
+                .width(388.dp)
+                .fillMaxHeight()
+                .clip(drawerShape)
+                .background(Color(0xE00A0C10))
+                .border(1.dp, Color(0x1FFFFFFF), drawerShape)
+                .pointerInput(Unit) { detectTapGestures { } }
+                .padding(horizontal = 16.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 18.dp, vertical = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "Channels",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = CinematicGlassTokens.GlassTextPrimary,
-                        )
-                        Text(
-                            text = "${displayed.size} channel(s)",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = CinematicGlassTokens.GlassTextSecondary,
-                        )
-                    }
+                Text(
+                    text = "Channels",
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    color = Color(0xFFF2F4F7),
+                )
+                Text(
+                    text = "${displayed.size} ch",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontSize = 11.5.sp,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = Color(0x88F2F4F7),
+                )
+            }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassPillButton(
-                            label = if (favoritesOnly) "Favorites" else "All",
-                            icon = Icons.Rounded.Star,
-                            isSelected = favoritesOnly,
-                            height = 38.dp,
-                            contentColor = if (favoritesOnly) NexTVAmber else CinematicGlassTokens.GlassTextPrimary,
-                            modifier = if (displayed.isEmpty()) Modifier.focusRequester(drawerActiveRequester) else Modifier,
-                            onClick = onToggleFavoritesOnly,
-                        )
-                        GlassPillButton(
-                            label = "Close",
-                            icon = Icons.Rounded.Close,
-                            height = 38.dp,
-                            onClick = onClose,
-                        )
+            // Quick pill tabs: Current Group | Favorites | Recent (auto-hidden when empty)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                availableTabs.forEachIndexed { idx, tab ->
+                    val isSelected = tab == effectiveTab
+                    val isRightmostTab = idx == availableTabs.lastIndex
+                    val tabLabel = when (tab) {
+                        LiveDrawerTab.CURRENT_GROUP -> groupLabel.take(14)
+                        LiveDrawerTab.FAVORITES -> "Favorites"
+                        LiveDrawerTab.RECENT -> "Recent"
                     }
-                }
-
-                if (displayed.isEmpty()) {
-                    Box(
+                    val pillShape = RoundedCornerShape(9.dp)
+                    Surface(
+                        onClick = { onSelectTab(tab) },
                         modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = if (favoritesOnly) {
-                                "No favorite channels pinned yet."
-                            } else {
-                                "No channels available."
-                            },
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = CinematicGlassTokens.GlassTextSecondary,
-                        )
-                    }
-                } else {
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth(),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        itemsIndexed(
-                            items = displayed,
-                            key = { _, ch -> ch.id },
-                        ) { index, ch ->
-                            val rawPositive = displayed.mapNotNull { it.channelNumber?.takeIf { n -> n > 0 } }
-                            val rawCollapsed = displayed.size > 1 && rawPositive.isNotEmpty() && rawPositive.distinct().size == 1
-                            val resolvedNum = ch.customNumber?.takeIf { it > 0 }
-                                ?: (if (rawCollapsed) null else ch.channelNumber?.takeIf { it > 0 })
-                                ?: (index + 1)
-                            ChannelGlassRow(
-                                channel = ch,
-                                displayNumber = resolvedNum,
-                                nowPlaying = nowPlayingByChannelId[ch.id],
-                                isActive = ch.id == activeChannelId,
-                                modifier = if (index == activeIdx) {
+                            .height(34.dp)
+                            .then(
+                                if (displayed.isEmpty() && isSelected) {
                                     Modifier.focusRequester(drawerActiveRequester)
                                 } else {
                                     Modifier
                                 },
-                                onClick = { onSelectChannel(ch) },
+                            )
+                            .onPreviewKeyEvent { keyEvent ->
+                                if (isRightmostTab &&
+                                    keyEvent.type == KeyEventType.KeyDown &&
+                                    keyEvent.key == Key.DirectionRight
+                                ) {
+                                    onClose()
+                                    true
+                                } else {
+                                    false
+                                }
+                            },
+                        shape = ClickableSurfaceDefaults.shape(shape = pillShape),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = if (isSelected) Color(0x22E5A93C) else Color(0xCC0D1015),
+                            contentColor = if (isSelected) Color(0xFFF2F4F7) else Color(0xB8F2F4F7),
+                            focusedContainerColor = Color.White,
+                            focusedContentColor = Color(0xFF08090C),
+                        ),
+                        border = ClickableSurfaceDefaults.border(
+                            border = Border(
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isSelected) NexTVAmber.copy(alpha = 0.55f) else Color(0x1FFFFFFF),
+                                ),
+                                shape = pillShape,
+                            ),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = pillShape,
+                            ),
+                        ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = tabLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
+                    }
+                }
+            }
+
+            if (displayed.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = when (effectiveTab) {
+                            LiveDrawerTab.FAVORITES -> "No favorite channels pinned yet."
+                            LiveDrawerTab.RECENT -> "No recently watched channels yet."
+                            LiveDrawerTab.CURRENT_GROUP -> "No channels available."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color(0x99F2F4F7),
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(vertical = 2.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    itemsIndexed(
+                        items = displayed,
+                        key = { _, ch -> "${effectiveTab.name}_${ch.id}" },
+                    ) { index, ch ->
+                        val resolvedNum = ch.customNumber?.takeIf { it > 0 }
+                            ?: (if (rawCollapsed) null else ch.channelNumber?.takeIf { it > 0 })
+                            ?: (index + 1)
+                        ChannelGlassRow(
+                            channel = ch,
+                            displayNumber = resolvedNum,
+                            nowPlaying = nowPlayingByChannelId[ch.id],
+                            isActive = ch.id == activeChannelId,
+                            modifier = if (index == activeIdx) {
+                                Modifier.focusRequester(drawerActiveRequester)
+                            } else {
+                                Modifier
+                            },
+                            onCloseRight = onClose,
+                            onClick = { onSelectChannel(ch) },
+                        )
                     }
                 }
             }
@@ -228,124 +342,157 @@ private fun ChannelGlassRow(
     nowPlaying: FastGuideNowPlaying? = null,
     isActive: Boolean,
     modifier: Modifier = Modifier,
+    onCloseRight: () -> Unit = {},
     onClick: () -> Unit,
 ) {
-    val hasNowPlaying = nowPlaying != null && nowPlaying.programTitle.isNotBlank()
+    val formatted = remember(channel.effectiveName) {
+        ChannelDisplayFormatter.format(channel.effectiveName)
+    }
+    val programLabel = nowPlaying?.programTitle?.takeIf { it.isNotBlank() } ?: "Live Broadcast"
+    val rowShape = RoundedCornerShape(10.dp)
     Surface(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(if (hasNowPlaying) 68.dp else 54.dp),
-        shape = ClickableSurfaceDefaults.shape(shape = CinematicGlassTokens.RowShape),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (isActive) {
-                CinematicGlassTokens.GlassFillSelected
-            } else {
-                CinematicGlassTokens.GlassFill
+            .height(60.dp)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+                    onCloseRight()
+                    true
+                } else {
+                    false
+                }
             },
-            contentColor = CinematicGlassTokens.GlassTextPrimary,
-            focusedContainerColor = CinematicGlassTokens.GlassFillFocused,
+        shape = ClickableSurfaceDefaults.shape(shape = rowShape),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (isActive) Color(0x1EE5A93C) else Color(0x99101216),
+            contentColor = Color(0xFFF2F4F7),
+            focusedContainerColor = Color(0xFF1F2430),
             focusedContentColor = Color.White,
         ),
         border = ClickableSurfaceDefaults.border(
             border = Border(
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (isActive) {
-                        CinematicGlassTokens.GlassBorderSelected
-                    } else {
-                        CinematicGlassTokens.GlassBorder
-                    },
+                    color = if (isActive) NexTVAmber.copy(alpha = 0.50f) else Color(0x16FFFFFF),
                 ),
-                shape = CinematicGlassTokens.RowShape,
+                shape = rowShape,
             ),
             focusedBorder = Border(
-                border = BorderStroke(2.dp, CinematicGlassTokens.GlassBorderFocused),
-                shape = CinematicGlassTokens.RowShape,
+                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                shape = rowShape,
             ),
         ),
-        glow = ClickableSurfaceDefaults.glow(
-            focusedGlow = Glow(
-                elevationColor = CinematicGlassTokens.GlassGlowColor,
-                elevation = 12.dp,
-            ),
-        ),
+        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
-            NexTVAsyncImage(
-                url = channel.logoUrl,
-                contentDescription = channel.effectiveName,
-                fallbackIcon = Icons.Rounded.LiveTv,
-                fallbackLabel = channel.effectiveName,
-                containerColor = CinematicGlassTokens.GlassFill,
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-            )
+            if (isActive) {
+                Box(
+                    modifier = Modifier
+                        .width(3.dp)
+                        .height(22.dp)
+                        .clip(CircleShape)
+                        .background(NexTVAmber),
+                )
+            }
             Text(
                 text = displayNumber.toString().padStart(3, '0'),
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                color = CinematicGlassTokens.GlassTextSecondary,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    fontFeatureSettings = "tnum",
+                ),
+                color = if (isActive) NexTVAmber else Color(0x88F2F4F7),
+                maxLines = 1,
             )
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(Color(0xFF13171F))
+                    .border(0.75.dp, Color(0x1AFFFFFF), RoundedCornerShape(7.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                NexTVAsyncImage(
+                    url = channel.logoUrl,
+                    contentDescription = formatted.displayName,
+                    fallbackIcon = Icons.Rounded.LiveTv,
+                    fallbackLabel = formatted.displayName,
+                    containerColor = Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(3.dp),
+                )
+            }
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text(
-                    text = channel.effectiveName,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (nowPlaying != null && nowPlaying.programTitle.isNotBlank()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = nowPlaying.programTitle,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                            color = CinematicGlassTokens.GlassTextSecondary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!nowPlaying.timeRange.isNullOrBlank()) {
-                            Text(
-                                text = nowPlaying.timeRange,
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontFeatureSettings = "tnum",
-                                ),
-                                color = CinematicGlassTokens.GlassTextSecondary.copy(alpha = 0.72f),
-                                maxLines = 1,
-                            )
-                        }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = formatted.displayName,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontSize = 13.sp,
+                            fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    formatted.qualityBadges.forEach { badge ->
+                        GlassMutedQualityPill(label = badge)
                     }
-                    if (nowPlaying.progressFraction > 0f) {
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = programLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = Color(0x99F2F4F7),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    val timeRange = nowPlaying?.timeRange
+                    if (!timeRange.isNullOrBlank()) {
+                        Text(
+                            text = timeRange,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.5.sp,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = Color(0x70F2F4F7),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                if (nowPlaying != null && nowPlaying.progressFraction > 0f) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x1FFFFFFF)),
+                    ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.5.dp)
-                                .clip(RoundedCornerShape(2.dp))
-                                .background(Color(0x1FFFFFFF)),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(nowPlaying.progressFraction.coerceIn(0f, 1f))
-                                    .fillMaxHeight()
-                                    .background(NexTVAmber),
-                            )
-                        }
+                                .fillMaxWidth(nowPlaying.progressFraction.coerceIn(0f, 1f))
+                                .fillMaxHeight()
+                                .background(NexTVAmber),
+                        )
                     }
                 }
             }
@@ -354,14 +501,15 @@ private fun ChannelGlassRow(
                     imageVector = Icons.Rounded.Star,
                     contentDescription = null,
                     tint = NexTVAmber,
-                    modifier = Modifier.size(16.dp),
+                    modifier = Modifier.size(14.dp),
                 )
             }
             if (isActive) {
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Active channel",
-                    modifier = Modifier.size(18.dp),
+                    tint = NexTVAmber,
+                    modifier = Modifier.size(16.dp),
                 )
             }
         }
@@ -1089,9 +1237,11 @@ internal fun CinematicErrorOverlay(
     isLive: Boolean = false,
     canHideChannel: Boolean = false,
     consecutiveFailureCount: Int = 0,
+    onFindBackup: (() -> Unit)? = null,
     onHideChannel: (() -> Unit)? = null,
 ) {
     val hasFailover = failoverRemainingCount > 0 && !isResolvingFailover
+    val showFindBackupButton = isLive && onFindBackup != null
     val showHideButton = isLive && canHideChannel && onHideChannel != null
     val errorModel = buildLiveErrorOverlayModel(
         isLive = isLive,
@@ -1100,6 +1250,7 @@ internal fun CinematicErrorOverlay(
         rawErrorMessage = errorMessage,
         consecutiveFailures = consecutiveFailureCount,
     )
+    val displayTitle = if (isLive) ChannelDisplayFormatter.format(title).displayName else title
     val primaryIsHide = !hasFailover && errorModel.primaryAction == LiveErrorPrimaryAction.HIDE_CHANNEL
     val primaryIsRetry = !hasFailover && !primaryIsHide && canRetry
     val primaryIsBack = !hasFailover && !primaryIsHide && !canRetry
@@ -1111,7 +1262,7 @@ internal fun CinematicErrorOverlay(
         contentAlignment = Alignment.Center,
     ) {
         GlassModalSurface(
-            modifier = Modifier.width(600.dp),
+            modifier = Modifier.width(if (showFindBackupButton) 680.dp else 600.dp),
             shape = CinematicGlassTokens.CardShape,
             borderColor = Color(0x38FFFFFF),
         ) {
@@ -1140,7 +1291,7 @@ internal fun CinematicErrorOverlay(
                 }
 
                 Text(
-                    text = title,
+                    text = displayTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = CinematicGlassTokens.GlassTextPrimary,
                     maxLines = 1,
@@ -1185,14 +1336,26 @@ internal fun CinematicErrorOverlay(
                             onClick = onRetry,
                         )
                     }
-                    if (showHideButton && onHideChannel != null) {
-                        ErrorObsidianPillButton(
-                            label = "Hide Channel",
-                            icon = Icons.Rounded.VisibilityOff,
-                            isPrimary = primaryIsHide,
-                            modifier = if (primaryIsHide) Modifier.focusRequester(primaryRequester) else Modifier,
-                            onClick = onHideChannel,
-                        )
+                    if (isLive) {
+                        onFindBackup?.let { findBackup ->
+                            ErrorObsidianPillButton(
+                                label = "Find Backup",
+                                icon = Icons.Rounded.SwapHoriz,
+                                isPrimary = false,
+                                onClick = findBackup,
+                            )
+                        }
+                    }
+                    if (isLive && canHideChannel) {
+                        onHideChannel?.let { hideChannel ->
+                            ErrorObsidianPillButton(
+                                label = "Hide Channel",
+                                icon = Icons.Rounded.VisibilityOff,
+                                isPrimary = primaryIsHide,
+                                modifier = if (primaryIsHide) Modifier.focusRequester(primaryRequester) else Modifier,
+                                onClick = hideChannel,
+                            )
+                        }
                     }
                     if (hasFailover) {
                         ErrorObsidianPillButton(

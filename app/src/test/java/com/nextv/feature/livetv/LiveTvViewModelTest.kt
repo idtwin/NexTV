@@ -8,6 +8,7 @@ import com.nextv.core.crypto.PairingSubmission
 import com.nextv.core.crypto.PlaybackPrefs
 import com.nextv.core.crypto.VaultRepository
 import com.nextv.core.crypto.VaultSecrets
+import com.nextv.data.cache.RecentLiveChannelsStore
 import com.nextv.data.db.NexTVDatabase
 import com.nextv.data.db.entity.CategoryEntity
 import com.nextv.data.db.entity.ChannelEntity
@@ -15,6 +16,9 @@ import com.nextv.data.db.entity.EpgProgramEntity
 import com.nextv.data.db.entity.IptvSourceEntity
 import com.nextv.data.iptv.EpgQueryHelper
 import com.nextv.feature.epg.EpgGridBuilder
+import kotlinx.serialization.json.Json
+import java.io.File
+import kotlin.io.path.createTempDirectory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -276,6 +280,70 @@ class LiveTvViewModelTest {
             viewModel.uiState.first { it.totalChannelCount == 2 }
         }
         assertEquals(listOf("All Channels", "Favorites", "Profile B Cat", "Visible Cat"), merged.categories.map { it.name })
+    }
+
+    @Test
+    fun recentGroup_appearsBelowFavorites_preservesRecencyOrder_andAutoHidesWhenEmpty() = runBlocking {
+        val tempDir = createTempDirectory("livetv_recent_vm_").toFile()
+        try {
+            val recentStore = RecentLiveChannelsStore(
+                storeFile = File(tempDir, RecentLiveChannelsStore.FILE_NAME),
+                json = Json { ignoreUnknownKeys = true },
+            )
+            val sourceId = database.iptvSourceDao().insert(
+                IptvSourceEntity(name = "Mock", type = "XTREAM", serverUrl = "https://mock.invalid", createdAtEpoch = 1L),
+            )
+            val newsCatId = database.categoryDao().insert(
+                CategoryEntity(sourceId = sourceId, externalId = "news", name = "News", type = "LIVE", sortOrder = 0),
+            )
+            val ids = database.channelDao().insertAll(
+                listOf(
+                    ChannelEntity(sourceId = sourceId, categoryId = newsCatId, externalId = "c1", name = "Channel One", streamUrl = "https://x.invalid/1.m3u8", sortOrder = 0),
+                    ChannelEntity(sourceId = sourceId, categoryId = newsCatId, externalId = "c2", name = "Channel Two", streamUrl = "https://x.invalid/2.m3u8", sortOrder = 1),
+                    ChannelEntity(sourceId = sourceId, categoryId = newsCatId, externalId = "c3", name = "Channel Three", streamUrl = "https://x.invalid/3.m3u8", sortOrder = 2),
+                ),
+            )
+
+            val vm = LiveTvViewModel(
+                channelDao = database.channelDao(),
+                categoryDao = database.categoryDao(),
+                epgProgramDao = database.epgProgramDao(),
+                epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
+                nowProvider = { 1_700_000_000_000L },
+                iptvSourceDao = database.iptvSourceDao(),
+                recentLiveChannelsStore = recentStore,
+            )
+
+            // Initially empty -> Recent group must be hidden
+            val emptyRecent = withTimeout(5_000L) {
+                vm.uiState.first { it.totalChannelCount == 3 && it.categories.isNotEmpty() }
+            }
+            assertEquals(listOf("All Channels", "Favorites", "News"), emptyRecent.categories.map { it.name })
+
+            // Record channel 1 then 3 -> Recent appears directly below Favorites with order [3, 1]
+            recentStore.recordTuned(ids[0])
+            recentStore.recordTuned(ids[2])
+            val withRecent = withTimeout(5_000L) {
+                vm.uiState.first { it.categories.any { c -> c.id == LiveTvUiState.RECENT_CATEGORY_ID && c.channelCount == 2 } }
+            }
+            assertEquals(listOf("All Channels", "Favorites", "Recent", "News"), withRecent.categories.map { it.name })
+
+            vm.selectCategory(LiveTvUiState.RECENT_CATEGORY_ID)
+            val recentList = withTimeout(5_000L) {
+                vm.uiState.first { it.selectedCategoryId == LiveTvUiState.RECENT_CATEGORY_ID && it.channels.size == 2 }
+            }
+            assertEquals(listOf(ids[2], ids[0]), recentList.channels.map { it.channel.id })
+
+            // Hiding both channels auto-hides the Recent group again
+            vm.hideChannel(ids[2])
+            vm.hideChannel(ids[0])
+            val afterHide = withTimeout(5_000L) {
+                vm.uiState.first { it.categories.none { c -> c.id == LiveTvUiState.RECENT_CATEGORY_ID } }
+            }
+            assertFalse(afterHide.categories.any { it.id == LiveTvUiState.RECENT_CATEGORY_ID })
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private class FakeLiveTvVault(initial: VaultSecrets) : VaultRepository {

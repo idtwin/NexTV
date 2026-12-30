@@ -32,6 +32,8 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -68,6 +70,8 @@ import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import com.nextv.data.db.entity.ChannelEntity
+import com.nextv.data.iptv.ChannelBackupCandidate
+import com.nextv.data.iptv.ChannelDisplayFormatter
 import com.nextv.data.iptv.XmltvChannelEntry
 import com.nextv.player.PlaybackRequest
 import com.nextv.ui.theme.CinematicGlass
@@ -90,6 +94,7 @@ fun ChannelQuickActionsSheet(
     target: ChannelQuickActionTarget,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onFindBackup: (() -> Unit)? = null,
     onAssignEpg: () -> Unit,
     onRemoveFromPlaylist: () -> Unit,
     onDismiss: () -> Unit,
@@ -100,34 +105,352 @@ fun ChannelQuickActionsSheet(
         !ch.epgChannelId.isNullOrBlank() -> "Auto: ${ch.epgChannelId}"
         else -> "No EPG assigned"
     }
-    val options = listOf(
-        ObsidianActionSheetOption(
-            label = "Play Channel",
-            onClick = onPlay,
-        ),
-        ObsidianActionSheetOption(
-            label = if (ch.isFavorite) "Remove from Favorites" else "Add to Favorites",
-            onClick = onToggleFavorite,
-        ),
-        ObsidianActionSheetOption(
-            label = "Assign EPG Guide...",
-            subtitle = epgSubtitle,
-            onClick = onAssignEpg,
-        ),
-        ObsidianActionSheetOption(
-            label = "Remove from Playlist",
-            subtitle = "Hide everywhere; restorable in Settings → Hidden Channels",
-            isDestructive = true,
-            onClick = onRemoveFromPlaylist,
-        ),
-    )
+    val options = buildList {
+        add(
+            ObsidianActionSheetOption(
+                label = "Play Channel",
+                onClick = onPlay,
+            ),
+        )
+        add(
+            ObsidianActionSheetOption(
+                label = if (ch.isFavorite) "Remove from Favorites" else "Add to Favorites",
+                onClick = onToggleFavorite,
+            ),
+        )
+        if (onFindBackup != null) {
+            add(
+                ObsidianActionSheetOption(
+                    label = "Find Backup",
+                    subtitle = "Search alternate feeds for this channel",
+                    onClick = onFindBackup,
+                ),
+            )
+        }
+        add(
+            ObsidianActionSheetOption(
+                label = "Assign EPG Guide...",
+                subtitle = epgSubtitle,
+                onClick = onAssignEpg,
+            ),
+        )
+        add(
+            ObsidianActionSheetOption(
+                label = "Remove from Playlist",
+                subtitle = "Hide everywhere; restorable in Settings → Hidden Channels",
+                isDestructive = true,
+                onClick = onRemoveFromPlaylist,
+            ),
+        )
+    }
 
     ObsidianActionSheetDialog(
-        title = ch.effectiveName,
+        title = ChannelDisplayFormatter.format(ch.effectiveName).displayName,
         subtitle = ch.effectiveChannelNumber?.let { "Channel %03d".format(it) },
         options = options,
         onDismiss = onDismiss,
     )
+}
+
+/**
+ * Compact True Obsidian Glass mirror picker presenting alternate live feeds matched by
+ * [com.nextv.data.iptv.ChannelBackupFinder].
+ */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+fun ChannelBackupPickerDialog(
+    targetChannelName: String,
+    isLoading: Boolean,
+    candidates: List<ChannelBackupCandidate>,
+    onSelectBackup: (ChannelEntity) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val closeRequester = remember { FocusRequester() }
+    val firstItemRequester = remember { FocusRequester() }
+    val cleanedTargetName = remember(targetChannelName) {
+        ChannelDisplayFormatter.format(targetChannelName).displayName
+    }
+
+    LaunchedEffect(isLoading, candidates.isNotEmpty()) {
+        withFrameNanos { }
+        val target = if (!isLoading && candidates.isNotEmpty()) firstItemRequester else closeRequester
+        runCatching { target.requestFocus() }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false,
+        ),
+    ) {
+        BackHandler(enabled = true) { onDismiss() }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.68f))
+                .pointerInput(Unit) { detectTapGestures { onDismiss() } },
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .width(540.dp)
+                    .heightIn(min = 240.dp, max = 480.dp)
+                    .clip(CinematicGlass.DialogShape)
+                    .background(Color(0xF5101216))
+                    .border(
+                        CinematicGlass.TopLitGlassStrokeWidth,
+                        CinematicGlass.TopLitGlassBorderBrush,
+                        CinematicGlass.DialogShape,
+                    )
+                    .pointerInput(Unit) { detectTapGestures { } }
+                    .onPreviewKeyEvent { keyEvent ->
+                        if (keyEvent.type == KeyEventType.KeyDown &&
+                            (keyEvent.key == Key.Back || keyEvent.key == Key.Escape)
+                        ) {
+                            onDismiss()
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    .padding(vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SwapHoriz,
+                            contentDescription = null,
+                            tint = NexTVAmber,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "Backup Feeds",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = ObsidianSettingsTokens.TitlePrimary,
+                            )
+                            Text(
+                                text = cleanedTargetName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ObsidianSettingsTokens.HelperText,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                    Surface(
+                        onClick = onDismiss,
+                        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(10.dp)),
+                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                        colors = ClickableSurfaceDefaults.colors(
+                            containerColor = Color(0x14FFFFFF),
+                            contentColor = ObsidianSettingsTokens.TitlePrimary,
+                            focusedContainerColor = Color.White,
+                            focusedContentColor = Color(0xFF08090C),
+                        ),
+                        border = ClickableSurfaceDefaults.border(
+                            border = Border(
+                                border = BorderStroke(CinematicGlass.TopLitGlassStrokeWidth, Color(0x22FFFFFF)),
+                                shape = RoundedCornerShape(10.dp),
+                            ),
+                            focusedBorder = Border(
+                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                shape = RoundedCornerShape(10.dp),
+                            ),
+                        ),
+                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                        modifier = Modifier
+                            .height(36.dp)
+                            .focusRequester(closeRequester),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .padding(horizontal = 14.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Close",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.75.dp)
+                        .background(ObsidianSettingsTokens.Hairline),
+                )
+
+                when {
+                    isLoading -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 20.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            CircularProgressIndicator(
+                                color = NexTVAmber,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = "Searching backup feeds...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ObsidianSettingsTokens.HelperText,
+                            )
+                        }
+                    }
+                    candidates.isEmpty() -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp, horizontal = 24.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "No backup feeds found",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ObsidianSettingsTokens.HelperText,
+                            )
+                        }
+                    }
+                    else -> {
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                        ) {
+                            itemsIndexed(
+                                items = candidates,
+                                key = { _, item -> item.channel.id },
+                            ) { index, candidate ->
+                                Column(modifier = Modifier.fillMaxWidth()) {
+                                    Surface(
+                                        onClick = {
+                                            onSelectBackup(candidate.channel)
+                                            onDismiss()
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 50.dp)
+                                            .then(
+                                                if (index == 0) Modifier.focusRequester(firstItemRequester) else Modifier,
+                                            ),
+                                        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(0.dp)),
+                                        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.0f),
+                                        colors = ClickableSurfaceDefaults.colors(
+                                            containerColor = Color.Transparent,
+                                            contentColor = ObsidianSettingsTokens.TitlePrimary,
+                                            focusedContainerColor = ObsidianSettingsTokens.RowFocused,
+                                            focusedContentColor = Color.White,
+                                        ),
+                                        border = ClickableSurfaceDefaults.border(
+                                            border = Border(
+                                                border = BorderStroke(0.dp, Color.Transparent),
+                                                shape = RoundedCornerShape(0.dp),
+                                            ),
+                                            focusedBorder = Border(
+                                                border = BorderStroke(CinematicGlass.FocusRimWidth, Color.White),
+                                                shape = RoundedCornerShape(0.dp),
+                                            ),
+                                        ),
+                                        glow = ClickableSurfaceDefaults.glow(focusedGlow = Glow.None),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 20.dp, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 10.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            ) {
+                                                Text(
+                                                    text = candidate.displayName,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                    ),
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = candidate.groupName ?: "Live TV",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ObsidianSettingsTokens.HelperText,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (candidate.qualityBadges.isNotEmpty()) {
+                                                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                                    candidate.qualityBadges.forEach { badge ->
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(4.dp))
+                                                                .background(Color(0x18FFFFFF))
+                                                                .border(0.75.dp, Color(0x22FFFFFF), RoundedCornerShape(4.dp))
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        ) {
+                                                            Text(
+                                                                text = badge,
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontSize = 9.5.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                ),
+                                                                color = ObsidianSettingsTokens.TitlePrimary.copy(alpha = 0.80f),
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if (index < candidates.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(0.75.dp)
+                                                .background(ObsidianSettingsTokens.Hairline),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 /**

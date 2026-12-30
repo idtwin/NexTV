@@ -13,8 +13,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import kotlinx.serialization.Serializable
 
 /**
- * Typed navigation destinations for the 7 top-level NexTV rail routes and secondary views
- * (`Epg` optional future-times Grid opened from `LiveTv`, and `VodDetail`).
+ * Typed navigation destinations for the 7 top-level NexTV rail routes and secondary `VodDetail`.
  */
 @Serializable
 sealed interface NexTVRoute {
@@ -23,9 +22,6 @@ sealed interface NexTVRoute {
 
     @Serializable
     data object LiveTv : NexTVRoute
-
-    @Serializable
-    data object Epg : NexTVRoute
 
     @Serializable
     data object VodMovies : NexTVRoute
@@ -69,13 +65,6 @@ val NexTVNavItems: List<NexTVNavItem> = listOf(
         icon = Icons.Rounded.Home,
     ),
     NexTVNavItem(
-        route = NexTVRoute.LiveTv,
-        label = "Live TV (IPTV)",
-        shortLabel = "Live TV",
-        icon = Icons.Rounded.LiveTv,
-        accentIsLiveRed = true,
-    ),
-    NexTVNavItem(
         route = NexTVRoute.VodMovies,
         label = "On-Demand Movies (Debrid)",
         shortLabel = "Movies",
@@ -86,6 +75,13 @@ val NexTVNavItems: List<NexTVNavItem> = listOf(
         label = "TV Series",
         shortLabel = "TV Series",
         icon = Icons.Rounded.Tv,
+    ),
+    NexTVNavItem(
+        route = NexTVRoute.LiveTv,
+        label = "Live TV (IPTV)",
+        shortLabel = "Live TV",
+        icon = Icons.Rounded.LiveTv,
+        accentIsLiveRed = true,
     ),
     NexTVNavItem(
         route = NexTVRoute.SearchTorrents,

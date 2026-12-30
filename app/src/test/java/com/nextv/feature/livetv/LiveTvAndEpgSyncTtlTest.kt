@@ -24,7 +24,6 @@ import com.nextv.data.iptv.IptvSyncManager
 import com.nextv.data.iptv.M3uStreamingParser
 import com.nextv.data.iptv.XmltvStreamingParser
 import com.nextv.data.iptv.XtreamApiClient
-import com.nextv.feature.epg.EpgViewModel
 import com.nextv.feature.favorites.FavoritesViewModel
 import com.nextv.player.PlaybackRequest
 import io.ktor.client.engine.mock.MockEngine
@@ -200,7 +199,7 @@ class LiveTvAndEpgSyncTtlTest {
     }
 
     @Test
-    fun warmTabStateStore_seedsLiveTvEpgAndFavoritesInitialUiStateImmediately() = runTest {
+    fun warmTabStateStore_seedsLiveTvAndFavoritesInitialUiStateImmediately() = runTest {
         val warmStore = WarmTabStateStore()
         val channel = ChannelEntity(
             id = 42L,
@@ -228,12 +227,6 @@ class LiveTvAndEpgSyncTtlTest {
                         ),
                     ),
                 ),
-            ),
-        )
-        warmStore.saveEpgUiState(
-            com.nextv.feature.epg.EpgUiState(
-                totalUnfilteredChannelCount = 1,
-                focusedChannel = channel,
             ),
         )
         warmStore.saveFavoritesUiState(
@@ -269,16 +262,6 @@ class LiveTvAndEpgSyncTtlTest {
         )
         assertEquals(1, liveVm.uiState.value.totalUnfilteredChannelCount)
         assertEquals("Warm Channel", liveVm.uiState.value.channels.single().channel.name)
-
-        val epgVm = EpgViewModel(
-            channelDao = database.channelDao(),
-            epgProgramDao = database.epgProgramDao(),
-            epgQueryHelper = EpgQueryHelper(database.epgProgramDao()),
-            nowProvider = { baseNowMs },
-            warmTabStateStore = warmStore,
-        )
-        assertEquals(1, epgVm.uiState.value.totalUnfilteredChannelCount)
-        assertEquals("Warm Channel", epgVm.uiState.value.focusedChannel?.name)
 
         val favVm = FavoritesViewModel(
             watchProgressDao = database.watchProgressDao(),

@@ -155,4 +155,61 @@ class StreamSpecsFormatterTest {
         val line = StreamSpecsFormatter.formatFromTracks(Tracks(listOf(videoGroup, audioGroup)))
         assertEquals("4K HEVC  •  EAC3 5.1  •  12.5 Mbps", line)
     }
+
+    @Test
+    fun formatLiveStreamBadge_formatsResolutionFpsAndSurround_andSkipsBogusFps() {
+        val v1080p60 = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setFrameRate(59.94f)
+            .build()
+        val aStereo = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AAC)
+            .setChannelCount(2)
+            .build()
+        assertEquals("1080p · 60fps", StreamSpecsFormatter.formatLiveStreamBadge(v1080p60, aStereo))
+
+        val v720p50 = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H265)
+            .setWidth(1280)
+            .setHeight(720)
+            .setFrameRate(50f)
+            .build()
+        val aSurround = Format.Builder()
+            .setSampleMimeType(MimeTypes.AUDIO_AC3)
+            .setChannelCount(6)
+            .build()
+        assertEquals("720p · 50fps · 5.1", StreamSpecsFormatter.formatLiveStreamBadge(v720p50, aSurround))
+
+        val vBogusTinyFps = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setFrameRate(0.1f)
+            .build()
+        assertEquals("1080p", StreamSpecsFormatter.formatLiveStreamBadge(vBogusTinyFps, aStereo))
+
+        val vOutOfRangeFps = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setWidth(1920)
+            .setHeight(1080)
+            .setFrameRate(999f)
+            .build()
+        assertEquals("1080p", StreamSpecsFormatter.formatLiveStreamBadge(vOutOfRangeFps, aStereo))
+
+        val vNoValueFps = Format.Builder()
+            .setSampleMimeType(MimeTypes.VIDEO_H264)
+            .setFrameRate(Format.NO_VALUE.toFloat())
+            .build()
+        assertEquals(
+            "1080p · 5.1",
+            StreamSpecsFormatter.formatLiveStreamBadge(
+                videoFormat = vNoValueFps,
+                audioFormat = aSurround,
+                videoWidth = 1920,
+                videoHeight = 1080,
+            ),
+        )
+    }
 }
